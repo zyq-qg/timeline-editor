@@ -26,6 +26,62 @@ export type BranchColor = (typeof BRANCH_COLORS)[number];
 
 export const COLOR_CHOICES = ['', ...BRANCH_COLORS] as const;
 
+export interface NodeThemeDef {
+  readonly id: string;
+  readonly label: string;
+  readonly desc: string;
+  readonly colors: readonly [string, string, string, string, string, string, string, string];
+  readonly colorLabels: readonly [string, string, string, string, string, string, string, string];
+}
+
+export const NODE_THEMES = [
+  {
+    id: 'default',
+    label: '经典柔和',
+    desc: '温润均衡的经典八色，适合大多数时间轴',
+    colors: BRANCH_COLORS,
+    colorLabels: ['珊瑚红', '杏橙', '鹅黄', '薄荷绿', '天蓝', '淡紫', '粉', '青灰'],
+  },
+  {
+    id: 'morandi',
+    label: '莫兰迪雾灰',
+    desc: '低饱和柔和灰调，适合历史、学术与档案梳理',
+    colors: ['#d69e96', '#dbb494', '#dcd09e', '#a3bfa8', '#9ab3c6', '#b3a6c4', '#cfa8b8', '#a8bdbb'],
+    colorLabels: ['雾玫瑰', '暖沙棕', '麦秆黄', '鼠尾草', '雾霾蓝', '灰薰衣草', '干枯玫瑰', '豆青灰'],
+  },
+  {
+    id: 'ocean',
+    label: '晴空海岸',
+    desc: '清爽通透的蓝绿冷调，适合研发、产品与工程路线',
+    colors: ['#6ec3d8', '#7ab2e8', '#85d1b8', '#92a8e5', '#76cfc7', '#a9b8d9', '#9ad49f', '#f2c47e'],
+    colorLabels: ['晴空青', '海湾蓝', '碧海绿', '矢车菊蓝', '松石绿', '冰川灰蓝', '海藻绿', '暖阳砂金'],
+  },
+  {
+    id: 'forest',
+    label: '山林草木',
+    desc: '自然沉稳的草木大地色，适合纪实、文化与自然脉络',
+    colors: ['#88c498', '#a8cc7c', '#74bba8', '#d9bc78', '#e09f76', '#c9938b', '#9dbba6', '#b8b094'],
+    colorLabels: ['新叶绿', '嫩苔绿', '竹青', '秋麦金', '陶土橙', '红杉木', '冷杉灰绿', '原木褐'],
+  },
+  {
+    id: 'sunset',
+    label: '暖阳秋叶',
+    desc: '温暖明快的暖色组合，适合人物传记、叙事与活动策划',
+    colors: ['#ef8a80', '#f4a46a', '#f3c96b', '#e898b0', '#d69ad8', '#e3ad8b', '#c4b87a', '#92c4b0'],
+    colorLabels: ['晚霞红', '落日橙', '琥珀黄', '山茶粉', '暮光紫', '蜜桃杏', '橄榄金', '青玉绿'],
+  },
+  {
+    id: 'vivid',
+    label: '明快活力',
+    desc: '鲜明高辨识度配色，适合汇报展示与头脑风暴',
+    colors: ['#f47973', '#f79e52', '#f5cc57', '#6fd195', '#63b4f0', '#9d8df2', '#f085b6', '#5ec9c6'],
+    colorLabels: ['亮珊瑚', '活力橙', '明黄', '翠绿', '晴天蓝', '鸢尾紫', '火龙果粉', '青碧'],
+  },
+] as const satisfies readonly NodeThemeDef[];
+
+export type NodeThemeId = (typeof NODE_THEMES)[number]['id'];
+export const DEFAULT_NODE_THEME: NodeThemeId = 'default';
+
 export const CONNECTOR_STYLES = [
   { id: 'curve', label: '曲线' },
   { id: 'rounded', label: '圆角折线' },

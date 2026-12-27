@@ -1,10 +1,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { FORMAT, MAX_EMBED_BYTES, UNDO_LIMIT, VERSION } from '../../src/core/constants.ts';
-import { branchColor, connectorStyle, shade, tint } from '../../src/core/utils/color.ts';
-import { cnNum, formatSize, safeFileName } from '../../src/core/utils/format.ts';
+import { BRANCH_COLORS, FORMAT, MAX_EMBED_BYTES, NODE_THEMES, UNDO_LIMIT, VERSION } from '../../src/core/constants.ts';
+import {
+  branchColor,
+  colorChoicesForTheme,
+  colorLabelsForTheme,
+  connectorStyle,
+  nodeThemeId,
+  shade,
+  tint,
+} from '../../src/core/utils/color.ts';
+import { mergeProjects } from '../../src/core/merge/merge.ts';
+import { cnNum, formatSize, guessMime, safeFileName } from '../../src/core/utils/format.ts';
 import { normalizeProject } from '../../src/core/model/schema.ts';
 import { emptyProject } from '../../src/core/model/tree.ts';
+import { computeMovePlan } from '../../src/core/ops/nodes.ts';
 import { createStore } from '../../src/core/store/store.ts';
 
 describe('unit-core (part 1): 工具函数、v4 结构校验与 Immer 补丁 Store (R-01 ~ R-03)', () => {
@@ -334,5 +344,300 @@ describe('unit-core (part 1): 工具函数、v4 结构校验与 Immer 补丁 Sto
     const refilledPg = s.addPage();
     assert.equal(s.findPage(refilledPg)?.title, '页面二', '删除页面二后再新建必须补回「页面二」');
     void p1;
+  });
+
+  it('BUG-P1-01 & 次要弱点 #4：markSaved 指定旧 rev 保持脏状态；500ms 内跨 origin 不误合并撤销', () => {
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n1 = s.addNodeToAxis(ax)!;
+    s.setField(n1, 'title', '初始', 'panel');
+    const oldRev = s.rev;
+
+    // 模拟保存期间产生了新的编辑（不同 origin 确保独立撤销步），随后以旧 rev 标记保存
+    s.setField(n1, 'title', '保存期间新改', 'action');
+    assert.notEqual(s.rev, oldRev);
+    s.markSaved('file', '2026-01-01T00:00:00.000Z', oldRev);
+    assert.equal(s.isDirty(), true, '以旧 rev 标记保存后，store.isDirty() 必须仍为 true');
+
+    // 撤销一次回到 oldRev，应精确命中干净保存点
+    assert.equal(s.undo(), '修改标题');
+    assert.equal(s.findNode(n1)?.title, '初始');
+    assert.equal(s.isDirty(), false, '撤销回 oldRev 后应变为干净');
+
+    // 次要弱点 #4：500ms 内来自 panel 与 action 的同节点同字段修改不得合并为一步撤销
+    s.setField(n1, 'title', '面板改一', 'panel');
+    s.setField(n1, 'title', '面板改二', 'panel');
+    s.setField(n1, 'title', '画布内联改', 'action');
+    assert.equal(s.undo(), '修改标题');
+    assert.equal(s.findNode(n1)?.title, '面板改二', 'action 的修改应独立于 panel 撤销');
+    assert.equal(s.undo(), '修改标题');
+    assert.equal(s.findNode(n1)?.title, '初始', '两次 panel 连续修改仍应在 500ms 内合并');
+  });
+
+  it('BUG-P2-01：computeMovePlan 与 store.moveNodes 多选 ≥3 项与非连续移动精确落位', () => {
+    const setupSix = () => {
+      const s = createStore();
+      const ax = s.activePage().axes[0]!.id;
+      const ids = ['A', 'B', 'C', 'D', 'E', 'F'].map((label) => {
+        const id = s.addNodeToAxis(ax)!;
+        s.setField(id, 'title', label);
+        return id;
+      });
+      return { s, ax, ids };
+    };
+
+    // 1. ['B','C','D'] -> index=5 => ['A','E','B','C','D','F']
+    {
+      const { s, ax, ids } = setupSix();
+      const [A, B, C, D, E, F] = ids as [string, string, string, string, string, string];
+      const plan = computeMovePlan(s.content, [B, C, D], ax, 5);
+      assert.deepEqual(plan?.finalList, [A, E, B, C, D, F]);
+      assert.equal(s.moveNodes([B, C, D], ax, 5), true);
+      assert.deepEqual(s.activePage().axes[0]!.nodes, [A, E, B, C, D, F]);
+    }
+
+    // 2. 非连续 ['A','E'] -> index=5 => ['B','C','D','A','E','F']
+    {
+      const { s, ax, ids } = setupSix();
+      const [A, B, C, D, E, F] = ids as [string, string, string, string, string, string];
+      const plan = computeMovePlan(s.content, [E, A], ax, 5);
+      assert.deepEqual(plan?.finalList, [B, C, D, A, E, F]);
+      assert.equal(s.moveNodes([E, A], ax, 5), true);
+      assert.deepEqual(s.activePage().axes[0]!.nodes, [B, C, D, A, E, F]);
+    }
+
+    // 3. 浅插入位 ['A','B'] -> index=2 应判定为原位不动（返回 null）
+    {
+      const { s, ax, ids } = setupSix();
+      const [A, B] = ids as [string, string, string, string, string, string];
+      assert.equal(computeMovePlan(s.content, [A, B], ax, 2), null);
+      assert.equal(s.moveNodes([A, B], ax, 2), false);
+    }
+  });
+
+  it('BUG-P2-04：200,010 节点超大树执行 moveNode 与 deleteNode 不产生双重挂载或静默孤儿', () => {
+    const TOTAL = 200_010;
+    const nodes: Record<string, { id: string; title: string; body: string; time: string; color: string; media: []; links: []; children: string[] }> = {};
+    const rootIds: string[] = new Array(TOTAL);
+    for (let i = 0; i < TOTAL; i++) {
+      const id = `n${i}`;
+      rootIds[i] = id;
+      nodes[id] = { id, title: '', body: '', time: '', color: '', media: [], links: [], children: [] };
+    }
+    const s = createStore();
+    s.load({
+      format: FORMAT,
+      version: VERSION,
+      pages: [{ id: 'p1', title: '大页', axes: [{ id: 'a1', title: '大轴', nodes: rootIds }], unfiled: [] }],
+      nodes,
+    });
+    const lastId = `n${TOTAL - 1}`;
+    const firstId = 'n0';
+
+    assert.equal(s.moveNode(lastId, firstId, 0), true);
+    assert.equal(s.findNode(firstId)?.children[0], lastId);
+    assert.equal(s.activePage().axes[0]!.nodes.length, TOTAL - 1);
+
+    assert.equal(s.deleteNode(lastId), true);
+    assert.equal(s.findNode(lastId), null);
+    assert.equal(s.findNode(firstId)?.children.length, 0);
+
+    assert.deepEqual(s.load(s.serialize()), []);
+    assert.equal(s.nodeCount(), TOTAL - 1);
+  });
+
+  it('P3-04 & P3-05 & P3-06：asset.file 唯一性与安全清洗、guessMime 防原型链、跨类型 ID 冲突与 unfiled: 保留前缀', () => {
+    // P3-04：重复与含 .. 的 asset.file 自动重建并告警
+    const dupAssetsRes = normalizeProject({
+      format: FORMAT,
+      version: VERSION,
+      assets: {
+        a1: { name: 'one.png', mime: 'image/png', mode: 'embed', file: 'assets/same.png' },
+        a2: { name: 'two.png', mime: 'image/png', mode: 'embed', file: 'assets/SAME.png' },
+        a3: { name: 'bad.png', mime: 'image/png', mode: 'embed', file: '../escape.png' },
+        a4: { name: 'drv.png', mime: 'image/png', mode: 'embed', file: 'C:/evil.png' },
+      },
+      pages: [{ id: 'p1', title: '页', axes: [{ id: 'ax1', title: '轴', nodes: [] }], unfiled: [] }],
+      nodes: {},
+    });
+    const assetFiles = Object.values(dupAssetsRes.project.assets).map((a) => a.file.toLowerCase());
+    assert.equal(new Set(assetFiles).size, 4, '重建后的 embed asset.file 必须全局唯一');
+    for (const f of assetFiles) {
+      assert.equal(f.includes('..'), false);
+      assert.equal(/^[a-z]:/.test(f), false);
+    }
+    assert.equal(dupAssetsRes.warnings.length, 3);
+
+    // P3-05：guessMime 不命中原型链属性；addAsset 传入非字符串 mime 回退默认
+    assert.equal(guessMime('a.constructor'), 'application/octet-stream');
+    assert.equal(guessMime('a.__proto__'), 'application/octet-stream');
+    assert.equal(guessMime('a.toString'), 'application/octet-stream');
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const nd = s.addNodeToAxis(ax)!;
+    s.addAsset({ id: 'as_proto', name: 'evil.constructor', mime: ({} as unknown) as string }, nd);
+    const parsed = JSON.parse(s.serialize()) as { assets: Record<string, { mime: string }> };
+    assert.equal(parsed.assets.as_proto?.mime, 'application/octet-stream');
+
+    // P3-06：跨类型重复 ID 与保留前缀 unfiled:
+    assert.throws(
+      () =>
+        normalizeProject({
+          format: FORMAT,
+          version: VERSION,
+          pages: [{ id: 'p1', title: '页', axes: [{ id: 'same_id', title: '轴', nodes: [] }], unfiled: [] }],
+          nodes: {
+            same_id: { id: 'same_id', title: '节点', body: '', time: '', color: '', media: [], links: [], children: [] },
+          },
+        }),
+      /跨类型重复的 ID/
+    );
+    assert.throws(
+      () =>
+        normalizeProject({
+          format: FORMAT,
+          version: VERSION,
+          pages: [{ id: 'p1', title: '页', axes: [{ id: 'unfiled:p1', title: '轴', nodes: [] }], unfiled: [] }],
+          nodes: {},
+        }),
+      /unfiled:/
+    );
+  });
+
+  it('节点颜色主题工具：NODE_THEMES、nodeThemeId、branchColor 与主题色板选项', () => {
+    assert.equal(NODE_THEMES.length, 6);
+    for (const theme of NODE_THEMES) {
+      assert.equal(theme.colors.length, 8);
+      assert.equal(theme.colorLabels.length, 8);
+      for (const c of theme.colors) assert.match(c, /^#[0-9a-f]{6}$/i);
+      for (const lbl of theme.colorLabels) assert.equal(lbl.length > 0, true);
+    }
+    assert.deepEqual(NODE_THEMES[0].colors, BRANCH_COLORS);
+
+    assert.equal(nodeThemeId('ocean'), 'ocean');
+    assert.equal(nodeThemeId('unknown-theme'), 'default');
+    assert.equal(nodeThemeId(null), 'default');
+
+    const ocean = NODE_THEMES.find((t) => t.id === 'ocean')!;
+    assert.equal(branchColor(0, 'ocean'), ocean.colors[0]);
+    assert.equal(branchColor(-1, 'ocean'), ocean.colors[7]);
+    assert.equal(branchColor(8, 'ocean'), ocean.colors[0]);
+    assert.equal(branchColor(2, 'nonexistent'), BRANCH_COLORS[2]);
+
+    assert.deepEqual(colorChoicesForTheme('ocean'), ['', ...ocean.colors]);
+    assert.deepEqual(colorLabelsForTheme('ocean'), ['自动', ...ocean.colorLabels]);
+  });
+
+  it('store.setTheme / getTheme：瞬态不标脏、不清重做栈，且在序列化与三方合并中保留', () => {
+    const s = createStore();
+    assert.equal(s.getTheme(), 'default');
+
+    const ax = s.activePage().axes[0]!.id;
+    const n1 = s.addNodeToAxis(ax)!;
+    s.setField(n1, 'title', '节点一');
+    s.markSaved('file');
+    assert.equal(s.isDirty(), false);
+
+    // 切换主题为瞬态操作：不标脏，重复设同值或未知值（已为 default 时）返回合理布尔值
+    assert.equal(s.setTheme('ocean'), true);
+    assert.equal(s.getTheme(), 'ocean');
+    assert.equal(s.setTheme('ocean'), false);
+    assert.equal(s.isDirty(), false);
+
+    // 编辑 -> 撤销 -> 切主题，不得清空重做栈
+    s.setField(n1, 'title', '节点一-改');
+    assert.equal(s.undo(), '修改标题');
+    assert.equal(s.canRedo(), true);
+    assert.equal(s.setTheme('morandi'), true);
+    assert.equal(s.canRedo(), true);
+    assert.equal(s.redo(), '修改标题');
+    assert.equal(s.getTheme(), 'morandi');
+
+    // serialize -> load 保留主题
+    const saved = s.serialize();
+    const s2 = createStore();
+    assert.deepEqual(s2.load(saved), []);
+    assert.equal(s2.getTheme(), 'morandi');
+
+    // mergeProjects 保留主题（优先 draft，缺省回退 local）
+    const base = JSON.parse(saved);
+    const local = JSON.parse(saved);
+    const draft = JSON.parse(saved);
+    local.viewState.theme = 'forest';
+    draft.viewState.theme = 'sunset';
+    const mergedDraft = mergeProjects(base, local, draft);
+    assert.equal(mergedDraft.project.viewState?.theme, 'sunset');
+
+    delete draft.viewState;
+    const mergedLocalFallback = mergeProjects(base, local, draft);
+    assert.equal(mergedLocalFallback.project.viewState?.theme, 'forest');
+  });
+
+  it('store 时间轴收藏：瞬态无脏标记、未知 ID 安全返回、删轴删页自动清理、序列化与合并保留', () => {
+    const s = createStore();
+    const p1 = s.activePage().id;
+    const ax1 = s.activePage().axes[0]!.id;
+    const ax2 = s.addAxis(p1, '辅轴')!;
+    const p2 = s.addPage('第二页');
+    const p2Ax = s.findPage(p2)!.axes[0]!.id;
+    s.setActivePage(p1);
+    s.markSaved('file');
+
+    // 未知时间轴 ID
+    assert.equal(s.isFavoriteAxis('missing-axis'), false);
+    assert.equal(s.toggleFavoriteAxis('missing-axis'), false);
+    assert.deepEqual(s.favoriteAxisIds(), []);
+
+    // 收藏/取消收藏不标脏，也不清空重做栈
+    assert.equal(s.toggleFavoriteAxis(ax1), true);
+    assert.equal(s.isFavoriteAxis(ax1), true);
+    assert.deepEqual(s.favoriteAxisIds(), [ax1]);
+    assert.equal(s.isDirty(), false);
+
+    const n = s.addNodeToAxis(ax1)!;
+    assert.equal(s.undo(), '新增节点');
+    assert.equal(s.canRedo(), true);
+    assert.equal(s.toggleFavoriteAxis(ax2), true);
+    assert.equal(s.canRedo(), true);
+    assert.equal(s.redo(), '新增节点');
+    assert.deepEqual(s.favoriteAxisIds(), [ax1, ax2]);
+
+    // 再收藏 p2Ax，然后删除 ax2 与 p2，过期收藏应自动裁剪
+    assert.equal(s.toggleFavoriteAxis(p2Ax), true);
+    assert.deepEqual(s.favoriteAxisIds(), [ax1, ax2, p2Ax]);
+
+    assert.equal(s.deleteAxis(ax2), true);
+    assert.equal(s.isFavoriteAxis(ax2), false);
+    assert.deepEqual(s.favoriteAxisIds(), [ax1, p2Ax]);
+
+    assert.equal(s.deletePage(p2), true);
+    assert.equal(s.isFavoriteAxis(p2Ax), false);
+    assert.deepEqual(s.favoriteAxisIds(), [ax1]);
+
+    // serialize -> load 保留收藏（且自动过滤失效收藏）
+    const saved = s.serialize();
+    const s2 = createStore();
+    assert.deepEqual(s2.load(saved), []);
+    assert.equal(s2.isFavoriteAxis(ax1), true);
+    assert.deepEqual(s2.favoriteAxisIds(), [ax1]);
+
+    // mergeProjects 合并双方收藏、去重并剔除已删除的时间轴
+    const baseProj = JSON.parse(saved);
+    const localStore = createStore();
+    localStore.load(saved);
+    const localAx = localStore.addAxis(p1, '本地新轴')!;
+    localStore.toggleFavoriteAxis(localAx);
+
+    const draftStore = createStore();
+    draftStore.load(saved);
+    const draftAx = draftStore.addAxis(p1, '草稿新轴')!;
+    draftStore.toggleFavoriteAxis(draftAx);
+
+    const merged = mergeProjects(
+      baseProj,
+      JSON.parse(localStore.serialize()),
+      JSON.parse(draftStore.serialize())
+    );
+    assert.deepEqual(merged.project.viewState?.favoriteAxes, [ax1, draftAx, localAx]);
   });
 });

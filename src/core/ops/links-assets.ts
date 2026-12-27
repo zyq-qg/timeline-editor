@@ -1,4 +1,5 @@
 import { LINK_TYPES, MAX_EMBED_BYTES, type AssetMode, type LinkType } from '../constants.ts';
+import { sanitizeWebTarget } from '../markdown/escape.ts';
 import { ext, guessMime, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import { assetUsage, findAxis, findNode, locateNode } from '../model/tree.ts';
@@ -21,6 +22,9 @@ export function linkIsValid(
   }
   if (type === 'axis') {
     return findAxis(content, target) !== null;
+  }
+  if (type === 'web') {
+    return sanitizeWebTarget(target) !== null;
   }
   return true;
 }
@@ -138,7 +142,7 @@ export function prepareAddAsset(
     };
   }
 
-  const mime = info.mime || guessMime(info.name);
+  const mime = typeof info.mime === 'string' && info.mime ? info.mime : guessMime(info.name);
   const label = /^image\//.test(mime) ? '添加图片' : '添加媒体';
   return {
     id,
@@ -157,7 +161,7 @@ export function applyAddAsset(
 ): void {
   if (!hasOwn(draft.assets, preparedId)) {
     const name = info.name || preparedId;
-    const mime = info.mime || guessMime(name);
+    const mime = typeof info.mime === 'string' && info.mime ? info.mime : guessMime(name);
     const mode: AssetMode = info.mode === 'path' ? 'path' : 'embed';
     const path = info.path || '';
     const file = mode === 'path' ? '' : `assets/${preparedId}.${ext(name) || 'bin'}`;

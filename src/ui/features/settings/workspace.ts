@@ -202,6 +202,8 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   let initPromise: Promise<AppSettings> | null = null;
   // 串行化写入队列：避免并发 saveSettings 基于同一份旧快照互相覆盖（如排版角色连续触发 change）
   let saveQueue: Promise<unknown> = Promise.resolve();
+  // 单调递增写入序号：防止异步 readFromRoot 完成后用旧磁盘快照覆盖新保存的内存设置
+  let mutationSeq = 0;
 
   const listeners = new Set<(state: WorkspaceStateSnapshot) => void>();
 
@@ -335,8 +337,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     if (!handle) {
       throw new WorkspaceError('NO_WORKSPACE', '尚未绑定应用根目录');
     }
+    const startSeq = mutationSeq;
     const dir = handle;
     const canRead = await ensurePermission('read', false);
+    if (mutationSeq !== startSeq) {
+      return settings;
+    }
     if (!canRead) {
       status = 'denied';
       error = '需要授权才能读取应用根目录';
@@ -348,6 +354,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     try {
       parsed = await readSettingsFromDir(dir);
     } catch (err) {
+      if (mutationSeq !== startSeq) {
+        return settings;
+      }
       if (err instanceof InvalidSettingsError) {
         status = 'error';
         invalidSettingsFile = true;
@@ -367,12 +376,19 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       throw new WorkspaceError('IO_ERROR', error);
     }
 
+    if (mutationSeq !== startSeq) {
+      return settings;
+    }
+
     let resolved: AppSettings;
     if (parsed === null) {
       // 文件不存在：以当前内存配置（启动时通常为默认值）写入初始 settings.json
       resolved = normalizeAppSettings(settings);
       if (readOpts.create) {
         const writable = await ensurePermission('readwrite', true);
+        if (mutationSeq !== startSeq) {
+          return settings;
+        }
         if (!writable) {
           status = 'denied';
           error = DENIED_SAVE_MESSAGE;
@@ -380,12 +396,19 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           throw new WorkspaceError('DENIED', error);
         }
         await ensureFontsDir(dir);
+        if (mutationSeq !== startSeq) {
+          return settings;
+        }
         const json = await writeSettingsToDir(dir, resolved);
         await saveWorkspaceSettingsSnapshot(json);
       }
     } else {
       resolved = parsed;
       await saveWorkspaceSettingsSnapshot(serializeAppSettings(resolved));
+    }
+
+    if (mutationSeq !== startSeq) {
+      return settings;
     }
 
     status = 'ready';
@@ -583,6 +606,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   function saveSettings(mutatorOrNext: AppSettings | SettingsMutator): Promise<boolean> {
+    mutationSeq++;
     const task = saveQueue.then(
       () => performSaveSettings(mutatorOrNext),
       () => performSaveSettings(mutatorOrNext)

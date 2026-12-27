@@ -53,6 +53,33 @@ export interface ZipWriteOptions {
 
 export interface ZipReadOptions {
   useWebWorkers?: boolean;
+  /** 条目数量上限 */
+  maxEntries?: number;
+  /** 单条目解压体积上限（字节） */
+  maxEntryBytes?: number;
+  /** 累计解压总体积上限（字节） */
+  maxTotalBytes?: number;
+  /** 单条目压缩比上限（仅在解压体积 >= 1 MiB 且 compressedSize > 0 时检查） */
+  maxCompressionRatio?: number;
+}
+
+const DEFAULT_OPEN_MAX_ENTRIES = 10_000;
+const DEFAULT_OPEN_MAX_ENTRY_BYTES = 512 * 1024 * 1024; // 512 MiB
+const DEFAULT_OPEN_MAX_TOTAL_BYTES = 1024 * 1024 * 1024; // 1 GiB
+const DEFAULT_READ_MAX_ENTRIES = 2_000;
+const DEFAULT_READ_MAX_TOTAL_BYTES = 256 * 1024 * 1024; // 256 MiB
+const DEFAULT_MAX_COMPRESSION_RATIO = 200;
+const RATIO_CHECK_MIN_BYTES = 1024 * 1024; // 1 MiB
+
+/** 检查压缩包条目路径是否存在路径穿越、绝对路径、盘符或控制字符风险 */
+export function isUnsafeZipPath(name: string): boolean {
+  if (typeof name !== 'string' || !name) return true;
+  if (/[\x00-\x1f]/.test(name)) return true;
+  const normalized = name.replace(/\\/g, '/');
+  if (normalized.startsWith('/')) return true;
+  if (/^[a-zA-Z]:/.test(normalized)) return true;
+  const segments = normalized.split('/');
+  return segments.includes('..');
 }
 
 const CRC_TABLE = (() => {
@@ -171,7 +198,7 @@ function createEntryReader(
 
 /**
  * 流式写出 ZIP64 包到任意 WritableStream（如 FileSystemWritableFileStream）。
- * 采用存储模式（level: 0），支持重名条目按序写出。
+ * 采用存储模式（level: 0），条目名须唯一（zip.js 不支持重名条目）。
  */
 export async function writeZipToStream(
   writable: WritableStream<Uint8Array>,
@@ -186,15 +213,22 @@ export async function writeZipToStream(
     level: 0,
     useWebWorkers,
     keepOrder: true,
+    preventClose: true,
   });
 
-  // 先预校验所有输入，避免写到一半抛错
-  const prepared = files.map((file) => ({
-    name: String(file.name),
-    source: createEntryReader(file.bytes),
-  }));
-
   try {
+    // 先预校验所有输入，避免写到一半抛错
+    const prepared = files.map((file) => {
+      const name = String(file.name);
+      if (isUnsafeZipPath(name)) {
+        throw new Error(`压缩包内包含不安全的文件路径：${name}`);
+      }
+      return {
+        name,
+        source: createEntryReader(file.bytes),
+      };
+    });
+
     for (const item of prepared) {
       await writer.add(item.name, item.source, {
         level: 0,
@@ -203,9 +237,30 @@ export async function writeZipToStream(
       });
     }
     await writer.close();
+    if ('close' in writable && typeof (writable as { close?: unknown }).close === 'function') {
+      await (writable as { close: () => Promise<void> }).close();
+    } else {
+      const w = writable.getWriter();
+      try {
+        await w.close();
+      } finally {
+        w.releaseLock();
+      }
+    }
   } catch (err) {
-    await writer.close().catch(() => {});
-    throw err;
+    // 绝不调用 writer.close() 提交半截 zip，显式 abort 底层 writable
+    if ('abort' in writable && typeof (writable as { abort?: unknown }).abort === 'function') {
+      await (writable as { abort: (reason?: unknown) => Promise<void> }).abort(err).catch(() => {});
+    } else if (typeof writable.getWriter === 'function' && !writable.locked) {
+      const w = writable.getWriter();
+      await w.abort(err).catch(() => {});
+      try {
+        w.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+    throw translateZipError(err);
   }
 }
 
@@ -226,19 +281,30 @@ export async function writeZipBlob(
     keepOrder: true,
   });
 
-  const prepared = files.map((file) => ({
-    name: String(file.name),
-    source: createEntryReader(file.bytes),
-  }));
-
-  for (const item of prepared) {
-    await writer.add(item.name, item.source, {
-      level: 0,
-      zip64,
-      useWebWorkers,
+  try {
+    const prepared = files.map((file) => {
+      const name = String(file.name);
+      if (isUnsafeZipPath(name)) {
+        throw new Error(`压缩包内包含不安全的文件路径：${name}`);
+      }
+      return {
+        name,
+        source: createEntryReader(file.bytes),
+      };
     });
+
+    for (const item of prepared) {
+      await writer.add(item.name, item.source, {
+        level: 0,
+        zip64,
+        useWebWorkers,
+      });
+    }
+    return await writer.close();
+  } catch (err) {
+    await writer.close().catch(() => {});
+    throw translateZipError(err);
   }
-  return await writer.close();
 }
 
 /**
@@ -302,19 +368,67 @@ export async function openZipArchive(
     throw translateZipError(err);
   }
 
+  const maxEntries = opts?.maxEntries ?? DEFAULT_OPEN_MAX_ENTRIES;
+  const maxEntryBytes = opts?.maxEntryBytes ?? DEFAULT_OPEN_MAX_ENTRY_BYTES;
+  const maxTotalBytes = opts?.maxTotalBytes ?? DEFAULT_OPEN_MAX_TOTAL_BYTES;
+  const maxCompressionRatio = opts?.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO;
+
+  if (rawEntries.length > maxEntries) {
+    await reader.close().catch(() => {});
+    throw new Error(`压缩包条目数过多（${rawEntries.length} > 上限 ${maxEntries}）`);
+  }
+
+  let totalReadBytes = 0;
   const entries: LazyZipEntry[] = [];
   for (const entry of rawEntries) {
     if (!isFileEntry(entry)) continue;
+    if (isUnsafeZipPath(entry.filename)) {
+      await reader.close().catch(() => {});
+      throw new Error(`压缩包内包含不安全的文件路径：${entry.filename}`);
+    }
     const fileEntry = entry;
     const readBytes = async (): Promise<Uint8Array> => {
+      const declaredSize = fileEntry.uncompressedSize;
+      const compressedSize = fileEntry.compressedSize;
+      if (declaredSize > maxEntryBytes) {
+        throw new Error(`压缩包条目「${fileEntry.filename}」解压体积超限`);
+      }
+      if (
+        declaredSize >= RATIO_CHECK_MIN_BYTES &&
+        compressedSize > 0 &&
+        declaredSize / compressedSize > maxCompressionRatio
+      ) {
+        throw new Error(`压缩包条目「${fileEntry.filename}」压缩比异常，疑似压缩炸弹`);
+      }
+      if (totalReadBytes + declaredSize > maxTotalBytes) {
+        throw new Error('压缩包总解压体积超限');
+      }
+
+      let bytes: Uint8Array;
       try {
-        return await fileEntry.getData(new Uint8ArrayWriter(), {
+        bytes = await fileEntry.getData(new Uint8ArrayWriter(), {
           checkSignature: true,
           useWebWorkers,
         });
       } catch (err) {
         throw translateZipError(err, fileEntry.filename);
       }
+
+      if (bytes.byteLength > maxEntryBytes) {
+        throw new Error(`压缩包条目「${fileEntry.filename}」解压体积超限`);
+      }
+      if (
+        bytes.byteLength >= RATIO_CHECK_MIN_BYTES &&
+        compressedSize > 0 &&
+        bytes.byteLength / compressedSize > maxCompressionRatio
+      ) {
+        throw new Error(`压缩包条目「${fileEntry.filename}」压缩比异常，疑似压缩炸弹`);
+      }
+      if (totalReadBytes + bytes.byteLength > maxTotalBytes) {
+        throw new Error('压缩包总解压体积超限');
+      }
+      totalReadBytes += bytes.byteLength;
+      return bytes;
     };
     entries.push({
       name: fileEntry.filename,
@@ -343,7 +457,13 @@ export async function readZip(
   input: unknown,
   opts?: ZipReadOptions
 ): Promise<ZipOutputEntry[]> {
-  const archive = await openZipArchive(input, opts);
+  const archive = await openZipArchive(input, {
+    ...opts,
+    maxEntries: opts?.maxEntries ?? DEFAULT_READ_MAX_ENTRIES,
+    maxEntryBytes: opts?.maxEntryBytes ?? DEFAULT_OPEN_MAX_ENTRY_BYTES,
+    maxTotalBytes: opts?.maxTotalBytes ?? DEFAULT_READ_MAX_TOTAL_BYTES,
+    maxCompressionRatio: opts?.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO,
+  });
   try {
     const out: ZipOutputEntry[] = [];
     for (const entry of archive.entries) {

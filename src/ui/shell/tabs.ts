@@ -2,10 +2,13 @@ import type { TimelineStore } from '../../core/index.ts';
 import { clear, h } from '../dom.ts';
 import type { UiActionHooks } from '../types.ts';
 
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
+
 export interface PageTabsApi {
   render(): void;
   startRename(pageId: string): void;
   commitRename(): boolean;
+  destroy?(): void;
 }
 
 /**
@@ -19,6 +22,18 @@ export function createPageTabs(
 ): PageTabsApi {
   const labelByPageId = new Map<string, HTMLButtonElement>();
   let activeRename: ((save: boolean) => boolean) | null = null;
+  let lastActivePageId: string | null = null;
+
+  function onWheel(ev: WheelEvent): void {
+    if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
+    const raw = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+    if (!raw) return;
+    const unit = ev.deltaMode === 1 ? 20 : ev.deltaMode === 2 ? tabsEl.clientWidth : 1;
+    ev.preventDefault();
+    tabsEl.scrollLeft += raw * unit;
+  }
+
+  tabsEl.addEventListener('wheel', onWheel, { passive: false });
 
   function beginRename(pageId: string, labelEl: HTMLButtonElement): void {
     const page = store.findPage(pageId);
@@ -59,6 +74,7 @@ export function createPageTabs(
     };
 
     input.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (isImeComposing(ev)) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
         finish(true);
@@ -89,6 +105,7 @@ export function createPageTabs(
     const project = store.project;
     const activePageId = store.viewState.activePage;
     const showClose = project.pages.length > 1;
+    let activeTabEl: HTMLElement | null = null;
 
     for (const page of project.pages) {
       const isActive = page.id === activePageId;
@@ -143,6 +160,9 @@ export function createPageTabs(
         ]
       );
 
+      if (isActive) {
+        activeTabEl = tab;
+      }
       tabsEl.appendChild(tab);
     }
 
@@ -161,6 +181,17 @@ export function createPageTabs(
         '＋'
       )
     );
+
+    if (activePageId !== lastActivePageId) {
+      lastActivePageId = activePageId;
+      if (activeTabEl && typeof activeTabEl.scrollIntoView === 'function') {
+        try {
+          activeTabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch {
+          // 忽略不支持 scrollIntoView 选项的环境
+        }
+      }
+    }
   }
 
   function startRename(pageId: string): void {
@@ -174,5 +205,9 @@ export function createPageTabs(
     return activeRename(true);
   }
 
-  return { render, startRename, commitRename };
+  function destroy(): void {
+    tabsEl.removeEventListener('wheel', onWheel);
+  }
+
+  return { render, startRename, commitRename, destroy };
 }

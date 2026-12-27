@@ -63,7 +63,11 @@ export function cnNum(n: number): string {
 
 export function guessMime(name?: string | null, fallback?: string): string {
   const extension = ext(name);
-  return (extension && MIME_MAP[extension]) || fallback || 'application/octet-stream';
+  if (extension && hasOwn(MIME_MAP, extension)) {
+    const hit = MIME_MAP[extension];
+    if (typeof hit === 'string') return hit;
+  }
+  return fallback || 'application/octet-stream';
 }
 
 export function isImageMime(mime?: string | null): boolean {

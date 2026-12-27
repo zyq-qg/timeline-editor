@@ -305,9 +305,17 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     });
 
     if (choice === 'import') {
-      await openImportFlow();
+      try {
+        await openImportFlow();
+      } catch (err) {
+        await dialog.alert({ title: '导入 Markdown 失败', message: errorMessage(err) });
+      }
     } else if (choice === 'export') {
-      await openExportModal();
+      try {
+        await openExportModal();
+      } catch (err) {
+        await dialog.alert({ title: '导出 Markdown 失败', message: errorMessage(err) });
+      }
     }
   }
 
@@ -680,20 +688,28 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     });
   }
 
-  async function readPickedMediaMap(): Promise<Map<string, ImportMediaFileInput> | null> {
+  async function readPickedMediaMap(): Promise<{
+    map: Map<string, ImportMediaFileInput>;
+    failedFiles: string[];
+  } | null> {
     const picked = await chooseMediaFiles();
     if (picked.length === 0) return null;
     const map = new Map<string, ImportMediaFileInput>();
+    const failedFiles: string[] = [];
     for (const file of picked) {
-      const bytes = await readBytesFile(file);
-      const entry: ImportMediaFileInput = {
-        name: file.name,
-        bytes,
-        mime: file.type || guessMime(file.name),
-      };
-      map.set(file.name.toLowerCase(), entry);
+      try {
+        const bytes = await readBytesFile(file);
+        const entry: ImportMediaFileInput = {
+          name: file.name,
+          bytes,
+          mime: file.type || guessMime(file.name),
+        };
+        map.set(file.name.toLowerCase(), entry);
+      } catch {
+        failedFiles.push(file.name || '未知文件');
+      }
     }
-    return map;
+    return { map, failedFiles };
   }
 
   async function askTimelineTarget(
@@ -920,6 +936,7 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
 
     let mediaStrategy: ImportMediaStrategy = 'embed';
     let mediaFiles: Map<string, ImportMediaFileInput> | undefined;
+    let failedMediaFiles: string[] = [];
 
     if (refs.length > 0) {
       const mediaChoice = await askMediaChoice(refs);
@@ -930,7 +947,8 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
         const picked = await readPickedMediaMap();
         if (!picked) return null;
         mediaStrategy = 'embed';
-        mediaFiles = picked;
+        mediaFiles = picked.map;
+        failedMediaFiles = picked.failedFiles;
       }
     }
 
@@ -973,7 +991,18 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
       items.length === 1 && items[0]
         ? `已导入时间轴《${items[0].title}》`
         : `已导入 ${items.length} 条时间轴`;
-    return reportImport(prepared, summaryTitle);
+    const extraWarnings =
+      failedMediaFiles.length > 0
+        ? [`以下媒体文件读取失败，已跳过：${failedMediaFiles.join('、')}`]
+        : undefined;
+    const outcome = await reportImport(prepared, summaryTitle, extraWarnings);
+    if (failedMediaFiles.length > 0) {
+      toast.show(`以下媒体文件读取失败，已跳过：${failedMediaFiles.join('、')}`, {
+        kind: 'warn',
+        duration: 6000,
+      });
+    }
+    return outcome;
   }
 
   async function importFiles(
@@ -1031,7 +1060,15 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
         }
       }
       if (items.length > 0) {
-        results.push(await handleBareMarkdowns(items));
+        try {
+          results.push(await handleBareMarkdowns(items));
+        } catch (err) {
+          await dialog.alert({
+            title: '导入 Markdown 失败',
+            message: errorMessage(err),
+          });
+          return results;
+        }
       }
     }
 

@@ -9,6 +9,8 @@ export interface InlineRenameApi {
   readonly isRenaming: boolean;
 }
 
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
+
 function escapeAttrValue(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
     return CSS.escape(value);
@@ -81,6 +83,7 @@ export function createInlineRename(
     }
 
     input.addEventListener('keydown', (event) => {
+      if (isImeComposing(event)) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         finish(true);
@@ -148,7 +151,7 @@ export function createInlineRename(
       { width: `${widthPx}px` },
       (trimmed) => {
         if (trimmed !== originalTitle && store.findAxis(axisId)) {
-          return store.setAxisTitle(axisId, trimmed);
+          return store.setAxisTitle(axisId, trimmed, 'action');
         }
         return false;
       },

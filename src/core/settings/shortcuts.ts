@@ -112,6 +112,7 @@ export const RESERVED_SHORTCUTS: readonly string[] = [
   'Ctrl+Shift+N',
   'Ctrl+Tab',
   'Ctrl+Shift+Tab',
+  'Ctrl+F5',
   'Alt+F4',
   'F5',
   'F11',
@@ -303,6 +304,13 @@ export function findShortcutConflict(
     const bound = hasOwn(map, action.id) ? map[action.id] : undefined;
     if (bound && normalizeCombo(bound) === c) {
       return action.id;
+    }
+    if (action.aliases) {
+      for (const alias of action.aliases) {
+        if (normalizeCombo(alias) === c) {
+          return action.id;
+        }
+      }
     }
   }
   return null;

@@ -1,6 +1,8 @@
 import { h } from '../dom.ts';
 import type { ContextMenuApi, MenuItem } from '../types.ts';
 
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
+
 const VIEWPORT_MARGIN = 8;
 
 /**
@@ -31,9 +33,10 @@ export function createContextMenu(): ContextMenuApi {
 
   function onKeyDown(ev: KeyboardEvent): void {
     if (!menuEl) return;
+    if (isImeComposing(ev)) return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      ev.stopPropagation();
+      ev.stopImmediatePropagation();
       close();
       return;
     }

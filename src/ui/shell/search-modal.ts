@@ -8,6 +8,8 @@ import {
 } from '../../core/index.ts';
 import { clear, h } from '../dom.ts';
 
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
+
 export interface SearchModalApi {
   open(): void;
   close(): void;
@@ -85,13 +87,14 @@ export function createSearchModal(
 
   function onKeyDown(ev: KeyboardEvent): void {
     if (!overlayEl) return;
+    if (isImeComposing(ev)) return;
     if (ev.key === 'Escape') {
+      if (document.querySelector('.menu')) return;
       ev.preventDefault();
-      ev.stopPropagation();
+      ev.stopImmediatePropagation();
       close();
       return;
     }
-    if (ev.isComposing) return;
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
       ev.stopPropagation();

@@ -3,6 +3,7 @@ import {
   connectorStyle,
   formatCombo,
   formatTime,
+  getNodeTheme,
   type ShortcutActionId,
   type ShortcutBindings,
   type StoreChangeInfo,
@@ -10,6 +11,8 @@ import {
 } from '../../core/index.ts';
 import { clear, h } from '../dom.ts';
 import type { AssetRuntimeProvider } from '../types.ts';
+
+const HIDE_TIPS_STORAGE_KEY = 'timeline-edit.ui.hideStatusTips';
 
 export interface TopbarStatusOptions {
   store: TimelineStore;
@@ -23,6 +26,23 @@ export interface TopbarStatusOptions {
 export interface TopbarStatusApi {
   render(info?: StoreChangeInfo): void;
   syncShortcutTitles(): void;
+  destroy(): void;
+}
+
+function loadTipsHidden(): boolean {
+  try {
+    return window.localStorage.getItem(HIDE_TIPS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveTipsHidden(hidden: boolean): void {
+  try {
+    window.localStorage.setItem(HIDE_TIPS_STORAGE_KEY, hidden ? '1' : '0');
+  } catch {
+    // 忽略受限环境下的 localStorage 写入失败
+  }
 }
 
 /**
@@ -37,20 +57,33 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
   const btnNew = document.getElementById('btn-new') as HTMLButtonElement | null;
   const btnOpen = document.getElementById('btn-open') as HTMLButtonElement | null;
   const btnSave = document.getElementById('btn-save') as HTMLButtonElement | null;
+  const btnFileSave = document.getElementById('btn-file-save') as HTMLButtonElement | null;
   const btnSaveAs = document.getElementById('btn-save-as') as HTMLButtonElement | null;
   const btnDrafts = document.getElementById('btn-drafts') as HTMLButtonElement | null;
   const btnUndo = document.getElementById('btn-undo') as HTMLButtonElement | null;
   const btnRedo = document.getElementById('btn-redo') as HTMLButtonElement | null;
   const btnSearch = document.getElementById('btn-search') as HTMLButtonElement | null;
+  const searchKbdHint = document.getElementById('search-kbd-hint');
   const btnVertical = document.getElementById('btn-vertical') as HTMLButtonElement | null;
   const btnHorizontal = document.getElementById('btn-horizontal') as HTMLButtonElement | null;
   const selConnector = document.getElementById('sel-connector') as HTMLSelectElement | null;
+  const fileMenuPopover = document.getElementById('file-menu-popover');
+  const viewMenuPopover = document.getElementById('view-menu-popover');
+  const currentThemeLabel = document.getElementById('current-theme-label');
+  const currentThemeDots = document.getElementById('current-theme-dots');
+  const btnFavorites = document.getElementById('btn-favorites') as HTMLButtonElement | null;
+  const favoritesCountEl = document.getElementById('favorites-count');
   const btnZoomOut = document.getElementById('btn-zoom-out') as HTMLButtonElement | null;
   const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement | null;
   const btnZoomReset = document.getElementById('btn-zoom-reset') as HTMLButtonElement | null;
   const btnHelp = document.getElementById('btn-help') as HTMLButtonElement | null;
   const btnPrint = document.getElementById('btn-print') as HTMLButtonElement | null;
   const statusEl = document.getElementById('status');
+  const statusHelpEl = document.getElementById('statusbar-help');
+  const btnTipsClose = document.getElementById('btn-status-tips-close') as HTMLButtonElement | null;
+  const btnTipsShow = document.getElementById('btn-status-tips-show') as HTMLButtonElement | null;
+
+  let tipsHidden = loadTipsHidden();
 
   // 初始化连接线下拉选项
   if (selConnector) {
@@ -112,10 +145,72 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
     }
   }
 
+  function tip(key: string, label: string): HTMLElement {
+    return h('span', { class: 'status-tip' }, [h('kbd', null, key), h('span', null, label)]);
+  }
+
+  function syncTipsVisibility(): void {
+    if (statusHelpEl) statusHelpEl.hidden = tipsHidden;
+    if (btnTipsClose) btnTipsClose.hidden = tipsHidden;
+    if (btnTipsShow) btnTipsShow.hidden = !tipsHidden;
+  }
+
+  function renderStatusTips(): void {
+    syncTipsVisibility();
+    if (!statusHelpEl || tipsHidden) return;
+
+    clear(statusHelpEl);
+
+    const addAfter = shortcutText('node.addAfter');
+    const addChild = shortcutText('node.addChild');
+    const del = shortcutText('node.delete');
+    const moveUp = shortcutText('node.moveUp');
+    const moveDown = shortcutText('node.moveDown');
+    const clearSel = shortcutText('selection.clear');
+
+    const selCount = store.selectedIds().length;
+    const items: HTMLElement[] = [];
+
+    if (selCount >= 2) {
+      items.push(tip('拖拽', '批量移动'));
+      if (moveUp && moveDown) {
+        items.push(tip(`${moveUp}/${moveDown}`, '同级排序'));
+      }
+      if (del) {
+        items.push(tip(del, '批量删除'));
+      }
+      if (clearSel) {
+        items.push(tip(clearSel, '取消选择'));
+      }
+    } else if (selCount === 1) {
+      if (addAfter) {
+        items.push(tip(addAfter, '新增同级'));
+      }
+      if (addChild) {
+        items.push(tip(addChild, '新增子级'));
+      }
+      items.push(tip('双击', '重命名'));
+      items.push(tip('拖拽', '移动排序'));
+      if (del) {
+        items.push(tip(del, '删除'));
+      }
+    } else {
+      items.push(tip('点击', '选中节点'));
+      items.push(tip('Ctrl+点击', '多选'));
+      items.push(tip('Alt+悬停', '插入节点'));
+      items.push(tip('右键', '菜单'));
+    }
+
+    for (const item of items) {
+      statusHelpEl.appendChild(item);
+    }
+  }
+
   function syncShortcutTitles(): void {
     if (btnNew) btnNew.title = withShortcut('新建项目', 'project.new');
     if (btnOpen) btnOpen.title = withShortcut('打开本地项目', 'project.open');
     if (btnSave) btnSave.title = withShortcut('保存', 'project.save');
+    if (btnFileSave) btnFileSave.title = withShortcut('保存', 'project.save');
     if (btnSaveAs) btnSaveAs.title = withShortcut('另存为', 'project.saveAs');
     if (btnDrafts) {
       btnDrafts.title = withShortcut(
@@ -124,12 +219,28 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       );
     }
     if (btnSearch) btnSearch.title = withShortcut('搜索节点', 'search.open');
+    if (searchKbdHint) {
+      const searchSc = shortcutText('search.open');
+      searchKbdHint.textContent = searchSc;
+      searchKbdHint.hidden = !searchSc;
+    }
+    if (fileMenuPopover) {
+      fileMenuPopover
+        .querySelectorAll<HTMLElement>('.popover-shortcut[data-sc]')
+        .forEach((el) => {
+          const actionId = el.dataset.sc as ShortcutActionId | undefined;
+          const text = actionId ? shortcutText(actionId) : '';
+          el.textContent = text;
+          el.hidden = !text;
+        });
+    }
     if (btnZoomIn) btnZoomIn.title = withShortcut('放大', 'zoom.in');
     if (btnZoomOut) btnZoomOut.title = withShortcut('缩小', 'zoom.out');
     if (btnPrint) btnPrint.title = withShortcut('生成打印视图', 'print.open');
     if (btnHelp) btnHelp.title = withShortcut('功能介绍与界面布局', 'help.open');
     syncUndoRedoTitles();
     syncZoomLabel();
+    renderStatusTips();
   }
 
   function renderToolbar(): void {
@@ -146,8 +257,40 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       btnHorizontal.setAttribute('aria-pressed', String(view === 'horizontal'));
     }
 
+    const activeConnector = connectorStyle(store.viewState.connector);
     if (selConnector) {
-      selConnector.value = connectorStyle(store.viewState.connector);
+      selConnector.value = activeConnector;
+    }
+    if (viewMenuPopover) {
+      viewMenuPopover
+        .querySelectorAll<HTMLButtonElement>('[data-connector-opt]')
+        .forEach((btn) => {
+          const active = btn.dataset.connectorOpt === activeConnector;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+    }
+
+    const theme = getNodeTheme(store.viewState.theme);
+    if (currentThemeLabel) {
+      currentThemeLabel.textContent = theme.label;
+    }
+    if (currentThemeDots) {
+      clear(currentThemeDots);
+      for (const color of theme.colors.slice(0, 6)) {
+        currentThemeDots.appendChild(
+          h('span', { class: 'theme-dot', style: { background: color } })
+        );
+      }
+    }
+
+    const favCount = store.favoriteAxisIds().length;
+    if (btnFavorites) {
+      btnFavorites.classList.toggle('has-favorites', favCount > 0);
+    }
+    if (favoritesCountEl) {
+      favoritesCountEl.textContent = String(favCount);
+      favoritesCountEl.hidden = favCount === 0;
     }
 
     const fileName = getFileName();
@@ -228,9 +371,30 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
 
     renderToolbar();
     renderStatus();
+    renderStatusTips();
   }
+
+  function onCloseTipsClick(): void {
+    tipsHidden = true;
+    saveTipsHidden(true);
+    syncTipsVisibility();
+  }
+
+  function onShowTipsClick(): void {
+    tipsHidden = false;
+    saveTipsHidden(false);
+    renderStatusTips();
+  }
+
+  btnTipsClose?.addEventListener('click', onCloseTipsClick);
+  btnTipsShow?.addEventListener('click', onShowTipsClick);
 
   syncShortcutTitles();
 
-  return { render, syncShortcutTitles };
+  function destroy(): void {
+    btnTipsClose?.removeEventListener('click', onCloseTipsClick);
+    btnTipsShow?.removeEventListener('click', onShowTipsClick);
+  }
+
+  return { render, syncShortcutTitles, destroy };
 }

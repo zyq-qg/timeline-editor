@@ -7,6 +7,7 @@ import {
   type LinkRef,
   type MediaKind,
   type MediaRef,
+  type TimelineNode,
   type TimelineStore,
   type TypographyRole,
   type TypographyRolesMap,
@@ -38,6 +39,7 @@ export interface PrintFeatureApi {
   close(): void;
   printNow(): Promise<void>;
   exportPng(): Promise<ExportOutlinePngResult | null>;
+  renderTo(container: HTMLElement, targetStore?: TimelineStore, scope?: PrintScope): void;
   destroy(): void;
 }
 
@@ -97,21 +99,13 @@ function renderMediaFigure(
   return figure;
 }
 
-function renderOutlineNode(
+function createPrintNodeElement(
   store: TimelineStore,
   assets: AssetRuntimeProvider,
-  nodeId: string,
-  inheritedColor: string,
-  visited: Set<string>
-): HTMLElement | null {
-  if (visited.has(nodeId)) return null;
-  const node = store.findNode(nodeId);
-  if (!node) return null;
-  visited.add(nodeId);
-
-  const color = node.color || inheritedColor;
-
-  const item = h(
+  node: TimelineNode,
+  color: string
+): HTMLElement {
+  return h(
     'li',
     {
       class: 'print-node',
@@ -146,17 +140,62 @@ function renderOutlineNode(
         : null,
     ]
   );
+}
 
-  if (node.children.length > 0) {
-    const childNodes = node.children
-      .map((cid) => renderOutlineNode(store, assets, cid, color, visited))
-      .filter((el): el is HTMLElement => el !== null);
-    if (childNodes.length > 0) {
-      item.appendChild(h('ol', { class: 'print-children' }, childNodes));
+function renderOutlineNode(
+  store: TimelineStore,
+  assets: AssetRuntimeProvider,
+  rootId: string,
+  rootInheritedColor: string,
+  visited: Set<string>
+): HTMLElement | null {
+  interface ChildListHolder {
+    parentItem: HTMLElement;
+    list: HTMLElement | null;
+  }
+  interface RenderFrame {
+    nodeId: string;
+    inheritedColor: string;
+    parentHolder: ChildListHolder | null;
+  }
+
+  let rootEl: HTMLElement | null = null;
+  const stack: RenderFrame[] = [
+    { nodeId: rootId, inheritedColor: rootInheritedColor, parentHolder: null },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (visited.has(frame.nodeId)) continue;
+    const node = store.findNode(frame.nodeId);
+    if (!node) continue;
+    visited.add(frame.nodeId);
+
+    const color = node.color || frame.inheritedColor;
+    const item = createPrintNodeElement(store, assets, node, color);
+
+    if (frame.parentHolder) {
+      if (!frame.parentHolder.list) {
+        frame.parentHolder.list = h('ol', { class: 'print-children' });
+        frame.parentHolder.parentItem.appendChild(frame.parentHolder.list);
+      }
+      frame.parentHolder.list.appendChild(item);
+    } else {
+      rootEl = item;
+    }
+
+    if (node.children.length > 0) {
+      const holder: ChildListHolder = { parentItem: item, list: null };
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        const cid = node.children[i];
+        if (cid) {
+          stack.push({ nodeId: cid, inheritedColor: color, parentHolder: holder });
+        }
+      }
     }
   }
 
-  return item;
+  return rootEl;
 }
 
 function renderOutlineAxis(
@@ -166,7 +205,9 @@ function renderOutlineAxis(
   visited: Set<string>
 ): HTMLElement {
   const nodes = axis.nodes
-    .map((nid, idx) => renderOutlineNode(store, assets, nid, branchColor(idx), visited))
+    .map((nid, idx) =>
+      renderOutlineNode(store, assets, nid, branchColor(idx, store.viewState.theme), visited)
+    )
     .filter((el): el is HTMLElement => el !== null);
 
   return h('section', { class: 'print-axis' }, [
@@ -456,7 +497,7 @@ export function createPrintFeature(opts: CreatePrintFeatureOptions): PrintFeatur
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err ?? '未知错误');
-      toast.show(`导出 PNG 失败：${msg}`, { kind: 'error' });
+      toast.show(`导出 PNG 失败：${msg}`, { kind: 'error', duration: 6000 });
       return null;
     } finally {
       exportingPng = false;
@@ -513,6 +554,9 @@ export function createPrintFeature(opts: CreatePrintFeatureOptions): PrintFeatur
     close,
     printNow,
     exportPng,
+    renderTo(container: HTMLElement, targetStore?: TimelineStore, scope?: PrintScope): void {
+      renderPrintOutline(container, targetStore ?? store, assets, scope);
+    },
     destroy,
   };
 }

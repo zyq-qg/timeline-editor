@@ -518,6 +518,81 @@ async function main(): Promise<void> {
         );
         assert.strictEqual(renamingAfterChip, false, '双击链接芯片绝不进入改名');
       });
+
+      await suite.check('BUG-P2-05：节点改名框、页签改名框、Dialog 输入框在 IME 组合态下按 Enter/Escape 不误提交/不误关闭', async () => {
+        const { a } = await setupRename();
+
+        // 1) 节点改名框
+        await hlp.dblclick(`li.node[data-node-id="${a}"] .node-title`);
+        await hlp.waitFor('!!document.querySelector(".node-card .rename-input")', '节点改名框出现');
+        const nodeIme = await page.evaluate<{ stillOpen: boolean; titleUnchanged: boolean }>(
+          `const inp = document.querySelector('.node-card .rename-input');` +
+            `inp.value = '拼写中';` +
+            `inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));` +
+            `inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));` +
+            `const e229 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });` +
+            `Object.defineProperty(e229, 'keyCode', { value: 229 });` +
+            `inp.dispatchEvent(e229);` +
+            `const esc229 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });` +
+            `Object.defineProperty(esc229, 'keyCode', { value: 229 });` +
+            `inp.dispatchEvent(esc229);` +
+            `return {` +
+            `  stillOpen: !!document.querySelector('.node-card .rename-input'),` +
+            `  titleUnchanged: TL.store.findNode(${JSON.stringify(a)})?.title === '初始标题',` +
+            `};`,
+        );
+        assert.strictEqual(nodeIme.stillOpen, true, '节点改名框 IME 组合态 Enter/Escape 不应关闭');
+        assert.strictEqual(nodeIme.titleUnchanged, true, '节点改名框 IME 组合态 Enter 不应提交');
+        await hlp.key('Escape', 'Escape', 27);
+        await hlp.waitFor('!document.querySelector(".node-card .rename-input")', '退出节点改名');
+
+        // 2) 页签改名框
+        await hlp.dblclick('#page-tabs .tab:nth-child(1) .tab-label');
+        await hlp.waitFor('!!document.querySelector(".tab-rename")', '页签改名框出现');
+        const tabIme = await page.evaluate<{ stillOpen: boolean; titleUnchanged: boolean }>(
+          `const inp = document.querySelector('.tab-rename');` +
+            `const orig = TL.store.activePage().title;` +
+            `inp.value = '页签拼写中';` +
+            `inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));` +
+            `inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));` +
+            `const e229 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });` +
+            `Object.defineProperty(e229, 'keyCode', { value: 229 });` +
+            `inp.dispatchEvent(e229);` +
+            `const esc229 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });` +
+            `Object.defineProperty(esc229, 'keyCode', { value: 229 });` +
+            `inp.dispatchEvent(esc229);` +
+            `return {` +
+            `  stillOpen: !!document.querySelector('.tab-rename'),` +
+            `  titleUnchanged: TL.store.activePage().title === orig,` +
+            `};`,
+        );
+        assert.strictEqual(tabIme.stillOpen, true, '页签改名框 IME 组合态 Enter/Escape 不应关闭');
+        assert.strictEqual(tabIme.titleUnchanged, true, '页签改名框 IME 组合态 Enter 不应提交');
+        await hlp.key('Escape', 'Escape', 27);
+        await hlp.waitFor('!document.querySelector(".tab-rename")', '退出页签改名');
+
+        // 3) Dialog 输入框
+        const dialogIme = await page.evaluate<{ stillOpen: boolean; openCount: number }>(
+          `const inp = document.createElement('input');` +
+            `inp.setAttribute('data-autofocus', '');` +
+            `void TL.ui.dialog.open({` +
+            `  title: 'IME 弹窗测试',` +
+            `  content: inp,` +
+            `  actions: [{ label: '取消', value: false }, { label: '确定', value: true, primary: true }],` +
+            `  dismissValue: false,` +
+            `});` +
+            `await new Promise((r) => requestAnimationFrame(r));` +
+            `inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));` +
+            `const esc229 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });` +
+            `Object.defineProperty(esc229, 'keyCode', { value: 229 });` +
+            `inp.dispatchEvent(esc229);` +
+            `const res = { stillOpen: !!document.querySelector('.overlay .dialog'), openCount: TL.ui.dialog.openCount };` +
+            `TL.ui.dialog.closeAll();` +
+            `return res;`,
+        );
+        assert.strictEqual(dialogIme.stillOpen, true, 'Dialog IME 组合态 Escape 不应关闭弹窗');
+        assert.strictEqual(dialogIme.openCount, 1);
+      });
     });
 
     /* ================================================================ *
@@ -1053,6 +1128,218 @@ async function main(): Promise<void> {
         await nextFrames(page);
         assert.strictEqual(await page.evaluate<number>('return TL.store.nodeCount();'), before);
       });
+
+      await suite.check('BUG-P2-06：Dialog aria-labelledby、背景 inert、Tab/Shift+Tab 焦点圈定、三层 Esc 逐层关闭、删除确认实时复算', async () => {
+        // 1) aria-labelledby、背景 inert、Tab/Shift+Tab 焦点循环
+        const openState = await page.evaluate<{
+          labelledby: string | null;
+          titleId: string | null;
+          titleText: string | null;
+          hasModal: boolean;
+          workspaceInert: boolean;
+          topbarInert: boolean;
+        }>(
+          `void TL.ui.dialog.confirm({ title: '焦点圈定测试', message: '请验证 Tab 循环', okLabel: '确定', cancelLabel: '取消' });` +
+            `await new Promise((r) => requestAnimationFrame(r));` +
+            `const dlg = document.querySelector('.overlay .dialog');` +
+            `const title = dlg.querySelector('.dialog-title');` +
+            `return {` +
+            `  labelledby: dlg.getAttribute('aria-labelledby'),` +
+            `  titleId: title?.id || null,` +
+            `  titleText: title?.textContent ?? null,` +
+            `  hasModal: document.body.classList.contains('has-modal'),` +
+            `  workspaceInert: Boolean(document.querySelector('.workspace')?.inert),` +
+            `  topbarInert: Boolean(document.querySelector('.topbar')?.inert),` +
+            `};`,
+        );
+        assert.ok(openState.labelledby, 'Dialog 应设置 aria-labelledby');
+        assert.strictEqual(openState.labelledby, openState.titleId, 'aria-labelledby 应指向标题 id');
+        assert.strictEqual(openState.titleText, '焦点圈定测试');
+        assert.strictEqual(openState.hasModal, true);
+        assert.strictEqual(openState.workspaceInert, true, '背景工作区应设为 inert');
+        assert.strictEqual(openState.topbarInert, true, '背景顶栏应设为 inert');
+
+        // 真实 CDP Tab / Shift+Tab 循环（confirm 含 [取消, 确定] 两个按钮，初始聚焦「确定」）
+        const sendTab = async (shift: boolean): Promise<string> => {
+          await page.call('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Tab',
+            code: 'Tab',
+            windowsVirtualKeyCode: 9,
+            modifiers: shift ? 8 : 0,
+          });
+          await page.call('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Tab',
+            code: 'Tab',
+            windowsVirtualKeyCode: 9,
+            modifiers: shift ? 8 : 0,
+          });
+          await sleep(40);
+          return page.evaluate<string>(
+            `const ae = document.activeElement;` +
+              `const inDlg = Boolean(document.querySelector('.overlay .dialog')?.contains(ae));` +
+              `return inDlg ? (ae.textContent ?? '') : '__ESCAPED__';`,
+          );
+        };
+        const afterTab1 = await sendTab(false);
+        assert.strictEqual(afterTab1, '取消', '末项 Tab 应绕回首项「取消」');
+        const afterShiftTab = await sendTab(true);
+        assert.strictEqual(afterShiftTab, '确定', '首项 Shift+Tab 应绕回末项「确定」');
+
+        // 2) Dialog + Search + Menu 三层同开，3 次真实 CDP Escape 严格逐层关闭
+        await page.evaluate(
+          `TL.search.open();` +
+            `TL.menu.open(40, 40, [{ label: '顶层菜单项', onClick: () => {} }]);` +
+            `await new Promise((r) => requestAnimationFrame(r));` +
+            `return true;`,
+        );
+        const sendEsc = async (): Promise<void> => {
+          await page.call('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Escape',
+            code: 'Escape',
+            windowsVirtualKeyCode: 27,
+          });
+          await page.call('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Escape',
+            code: 'Escape',
+            windowsVirtualKeyCode: 27,
+          });
+          await sleep(50);
+        };
+
+        await sendEsc();
+        const afterEsc1 = await page.evaluate<{ menu: boolean; search: boolean; dialog: boolean }>(
+          `return {` +
+            `  menu: !!document.querySelector('.menu'),` +
+            `  search: !!document.querySelector('.search-overlay'),` +
+            `  dialog: !!document.querySelector('.overlay .dialog'),` +
+            `};`,
+        );
+        assert.deepStrictEqual(afterEsc1, { menu: false, search: true, dialog: true }, '第 1 次 Esc 只应关闭菜单');
+
+        await sendEsc();
+        const afterEsc2 = await page.evaluate<{ menu: boolean; search: boolean; dialog: boolean }>(
+          `return {` +
+            `  menu: !!document.querySelector('.menu'),` +
+            `  search: !!document.querySelector('.search-overlay'),` +
+            `  dialog: !!document.querySelector('.overlay .dialog'),` +
+            `};`,
+        );
+        assert.deepStrictEqual(afterEsc2, { menu: false, search: false, dialog: true }, '第 2 次 Esc 只应关闭搜索弹窗');
+
+        await sendEsc();
+        const afterEsc3 = await page.evaluate<{
+          dialog: boolean;
+          hasModal: boolean;
+          workspaceInert: boolean;
+        }>(
+          `return {` +
+            `  dialog: !!document.querySelector('.overlay .dialog'),` +
+            `  hasModal: document.body.classList.contains('has-modal'),` +
+            `  workspaceInert: Boolean(document.querySelector('.workspace')?.inert),` +
+            `};`,
+        );
+        assert.deepStrictEqual(
+          afterEsc3,
+          { dialog: false, hasModal: false, workspaceInert: false },
+          '第 3 次 Esc 应关闭 Dialog 并恢复背景交互',
+        );
+
+        // 3) 子树 >5 节点删除确认弹窗期间新增 2 个子节点，点确认后实删 9 个且 Toast 显示「已删除 9 个节点」
+        const setupInfo = await page.evaluate<{ rootId: string; totalBefore: number }>(
+          `TL.store.reset();` +
+            `const ax = TL.store.activePage().axes[0].id;` +
+            `const rootId = TL.store.addNodeToAxis(ax);` +
+            `TL.store.setField(rootId, 'title', '实时复算根');` +
+            `for (let i = 0; i < 6; i++) TL.store.addChild(rootId);` +
+            `TL.store.select(rootId);` +
+            `document.activeElement?.blur?.();` +
+            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return { rootId, totalBefore: TL.store.nodeCount() };`,
+        );
+        assert.strictEqual(setupInfo.totalBefore, 7);
+
+        await hlp.press('Delete');
+        await hlp.waitFor('!!document.querySelector(".overlay .dialog-actions .btn-danger")', '删除确认弹窗出现');
+        await page.evaluate(
+          `TL.store.addChild(${JSON.stringify(setupInfo.rootId)});` +
+            `TL.store.addChild(${JSON.stringify(setupInfo.rootId)});` +
+            `return true;`,
+        );
+        await hlp.click('.overlay .dialog-actions .btn-danger');
+        await hlp.waitFor('!document.querySelector(".overlay")', '删除确认弹窗关闭');
+
+        const liveDel = await page.evaluate<{ countAfter: number; toastText: string }>(
+          `return {` +
+            `  countAfter: TL.store.nodeCount(),` +
+            `  toastText: document.getElementById('toast')?.textContent ?? '',` +
+            `};`,
+        );
+        assert.strictEqual(liveDel.countAfter, 0, '应实际删除含新增节点在内的全部 9 个节点');
+        assert.match(liveDel.toastText, /已删除 9 个节点/);
+      });
+
+      await suite.check('BUG-P2-07：删除节点后修改其他节点自动收起旧撤销 Toast；模态框打开时 Toast 不拦截点击', async () => {
+        const ids = await page.evaluate<{ a: string; b: string }>(
+          `TL.store.reset();` +
+            `const ax = TL.store.activePage().axes[0].id;` +
+            `const a = TL.store.addNodeToAxis(ax); TL.store.setField(a, 'title', '待删A');` +
+            `const b = TL.store.addNodeToAxis(ax); TL.store.setField(b, 'title', '保留B');` +
+            `TL.store.select(a);` +
+            `document.activeElement?.blur?.();` +
+            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return { a, b };`,
+        );
+
+        // 1) 删除 A 弹出撤销 Toast，然后修改 B 标题 -> 旧撤销 Toast 自动隐藏
+        await hlp.press('Delete');
+        await hlp.waitFor('document.getElementById("toast")?.classList.contains("is-visible")', '出现撤销 Toast');
+        await page.evaluate(`TL.store.setField(${JSON.stringify(ids.b)}, 'title', '新标题B', 'action'); return true;`);
+        await nextFrames(page);
+        const afterEditB = await page.evaluate<{ toastVisible: boolean; bTitle: string; aAlive: boolean }>(
+          `return {` +
+            `  toastVisible: Boolean(document.getElementById('toast')?.classList.contains('is-visible')),` +
+            `  bTitle: TL.store.findNode(${JSON.stringify(ids.b)})?.title ?? '',` +
+            `  aAlive: Boolean(TL.store.findNode(${JSON.stringify(ids.a)})),` +
+            `};`,
+        );
+        assert.strictEqual(afterEditB.toastVisible, false, '修改节点 B 后旧删除撤销 Toast 应自动隐藏');
+        assert.strictEqual(afterEditB.bTitle, '新标题B');
+        assert.strictEqual(afterEditB.aAlive, false);
+
+        // 2) 有撤销 Toast 时打开模态框，elementFromPoint 在 Toast 按钮中心应命中 .overlay 而非 .toast-action
+        await page.evaluate(`TL.store.select(${JSON.stringify(ids.b)}); document.activeElement?.blur?.(); return true;`);
+        await hlp.press('Delete');
+        await hlp.waitFor('!!document.querySelector("#toast .toast-action")', '再次出现撤销按钮');
+        const hitInfo = await page.evaluate<{
+          hitIsToastAction: boolean;
+          hitInsideOverlay: boolean;
+          hitClass: string;
+          toastPointerEvents: string;
+        }>(
+          `const btn = document.querySelector('#toast .toast-action');` +
+            `const r = btn.getBoundingClientRect();` +
+            `const x = r.left + r.width / 2;` +
+            `const y = r.top + r.height / 2;` +
+            `void TL.ui.dialog.confirm({ title: '防点穿测试', message: 'Toast 应处于模态框之下' });` +
+            `await new Promise((res) => requestAnimationFrame(res));` +
+            `const hit = document.elementFromPoint(x, y);` +
+            `const res = {` +
+            `  hitIsToastAction: Boolean(hit?.closest('.toast-action')),` +
+            `  hitInsideOverlay: Boolean(hit?.closest('.overlay')),` +
+            `  hitClass: hit?.className ?? '',` +
+            `  toastPointerEvents: getComputedStyle(document.getElementById('toast')).pointerEvents,` +
+            `};` +
+            `TL.ui.dialog.closeAll();` +
+            `return res;`,
+        );
+        assert.strictEqual(hitInfo.hitIsToastAction, false, '模态框打开时不得命中 .toast-action');
+        assert.strictEqual(hitInfo.hitInsideOverlay, true, '模态框打开时 Toast 坐标应命中 .overlay');
+        assert.strictEqual(hitInfo.toastPointerEvents, 'none');
+      });
     });
 
     /* ================================================================ *
@@ -1345,6 +1632,367 @@ async function main(): Promise<void> {
           await tabsPage.evaluate<number>('return TL.store.selectedIds().length;'),
           2,
         );
+      });
+
+      await suite.check('顶栏现代布局与防溢出 + 三大浮层互斥开关', async () => {
+        await tabsPage.evaluate('TL.store.reset(); return true;');
+        await nextFrames(tabsPage);
+
+        const layout = await tabsPage.evaluate<{
+          innerWidth: number;
+          scrollWidth: number;
+          clientWidth: number;
+          helpRight: number;
+        }>(
+          `const topbar = document.getElementById('topbar');` +
+            `const btnHelp = document.getElementById('btn-help');` +
+            `return {` +
+            `  innerWidth: window.innerWidth,` +
+            `  scrollWidth: topbar.scrollWidth,` +
+            `  clientWidth: topbar.clientWidth,` +
+            `  helpRight: btnHelp.getBoundingClientRect().right,` +
+            `};`,
+        );
+        assert.ok(layout.innerWidth >= 1280, `期望视口宽度 >= 1280，实际为 ${layout.innerWidth}`);
+        assert.ok(
+          layout.scrollWidth <= layout.clientWidth,
+          `顶栏不应横向溢出: scrollWidth=${layout.scrollWidth}, clientWidth=${layout.clientWidth}`,
+        );
+        assert.ok(
+          layout.helpRight <= layout.innerWidth + 1,
+          `帮助按钮不应超出视口右边界: right=${layout.helpRight}, innerWidth=${layout.innerWidth}`,
+        );
+
+        await tb.click('#btn-file-menu');
+        await tb.waitFor('!document.getElementById("file-menu-popover").hidden', '打开文件菜单浮层');
+        const fileState = await tabsPage.evaluate<{ hasPrint: boolean }>(
+          `const pop = document.getElementById('file-menu-popover');` +
+            `return { hasPrint: !!pop.querySelector('#btn-print') };`,
+        );
+        assert.strictEqual(fileState.hasPrint, true);
+
+        await tb.click('#btn-view-menu');
+        await tb.waitFor('!document.getElementById("view-menu-popover").hidden', '打开视图菜单浮层');
+        const viewState = await tabsPage.evaluate<{ fileHidden: boolean; viewHidden: boolean }>(
+          `return {` +
+            `  fileHidden: document.getElementById('file-menu-popover').hidden,` +
+            `  viewHidden: document.getElementById('view-menu-popover').hidden,` +
+            `};`,
+        );
+        assert.strictEqual(viewState.fileHidden, true);
+        assert.strictEqual(viewState.viewHidden, false);
+
+        await tb.click('#btn-favorites');
+        await tb.waitFor('!document.getElementById("favorites-popover").hidden', '打开收藏浮层');
+        const favState = await tabsPage.evaluate<{
+          fileHidden: boolean;
+          viewHidden: boolean;
+          favHidden: boolean;
+        }>(
+          `return {` +
+            `  fileHidden: document.getElementById('file-menu-popover').hidden,` +
+            `  viewHidden: document.getElementById('view-menu-popover').hidden,` +
+            `  favHidden: document.getElementById('favorites-popover').hidden,` +
+            `};`,
+        );
+        assert.strictEqual(favState.fileHidden, true);
+        assert.strictEqual(favState.viewHidden, true);
+        assert.strictEqual(favState.favHidden, false);
+
+        await tb.key('Escape', 'Escape', 27);
+        await tb.waitFor('document.getElementById("favorites-popover").hidden', 'Esc 关闭顶栏浮层');
+      });
+
+      await suite.check('视图菜单：节点颜色主题切换与画布/属性面板联动', async () => {
+        const nodeId = await tabsPage.evaluate<string>(
+          `TL.store.reset();` +
+            `TL.store.setTheme('default');` +
+            `const ax = TL.store.activePage().axes[0].id;` +
+            `const n1 = TL.store.addNodeToAxis(ax);` +
+            `const n2 = TL.store.addNodeToAxis(ax);` +
+            `TL.store.setField(n1, 'title', '主题节点1');` +
+            `TL.store.setField(n2, 'title', '主题节点2');` +
+            `TL.store.select(n1);` +
+            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return n1;`,
+        );
+
+        await tb.click('#btn-view-menu');
+        await tb.waitFor('!document.getElementById("view-menu-popover").hidden', '打开视图菜单');
+        await tb.click('#btn-theme');
+        await tb.waitFor('document.querySelectorAll(".overlay .dialog .theme-card").length === 6', '节点主题选择弹窗');
+
+        await tb.click('.overlay .dialog .theme-card[data-theme-id="ocean"]');
+        await nextFrames(tabsPage);
+
+        const themeCheck = await tabsPage.evaluate<{
+          themeId: string;
+          branchVar: string;
+          expected0: string;
+          swatches: string[];
+          expectedPalette: string[];
+        }>(
+          `const li = document.querySelector('li.node[data-node-id=' + ${JSON.stringify(nodeId)} + ']');` +
+            `const swatches = Array.from(document.querySelectorAll('#panel .swatches .swatch'))` +
+            `  .slice(1)` +
+            `  .map((el) => el.style.getPropertyValue('--swatch').trim().toLowerCase());` +
+            `return {` +
+            `  themeId: TL.store.getTheme(),` +
+            `  branchVar: li ? li.style.getPropertyValue('--branch').trim().toLowerCase() : '',` +
+            `  expected0: TL.core.branchColor(0, 'ocean').toLowerCase(),` +
+            `  swatches,` +
+            `  expectedPalette: Array.from(TL.core.colorChoicesForTheme('ocean').slice(1)).map((c) => c.toLowerCase()),` +
+            `};`,
+        );
+        assert.strictEqual(themeCheck.themeId, 'ocean');
+        assert.strictEqual(themeCheck.branchVar, themeCheck.expected0);
+        assert.deepStrictEqual(themeCheck.swatches, themeCheck.expectedPalette);
+
+        await tb.click('.overlay .dialog-actions .btn-primary');
+        await tb.waitFor('!document.querySelector(".overlay")', '关闭节点主题弹窗');
+        await tabsPage.evaluate('TL.store.setTheme("default"); TL.store.reset(); return true;');
+        await nextFrames(tabsPage);
+      });
+
+      await suite.check('时间轴收藏与顶栏快捷跨页跳转', async () => {
+        const ids = await tabsPage.evaluate<{ p1: string; p2: string; ax2: string }>(
+          `TL.store.reset();` +
+            `const p1 = TL.store.activePage().id;` +
+            `const p2 = TL.store.addPage('收藏目标页');` +
+            `const ax2 = TL.store.findPage(p2).axes[0].id;` +
+            `TL.store.setAxisTitle(ax2, '目标收藏轴');` +
+            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return { p1, p2, ax2 };`,
+        );
+
+        await tb.click('section.axis .axis-fav-btn');
+        await nextFrames(tabsPage);
+        assert.strictEqual(
+          await tabsPage.evaluate<boolean>(`return TL.store.isFavoriteAxis(${JSON.stringify(ids.ax2)});`),
+          true,
+        );
+
+        await tabsPage.evaluate(`TL.store.setActivePage(${JSON.stringify(ids.p1)}); return true;`);
+        await nextFrames(tabsPage);
+
+        const badge = await tabsPage.evaluate<{ text: string; hidden: boolean }>(
+          `const el = document.getElementById('favorites-count');` +
+            `return { text: el.textContent ?? '', hidden: el.hidden };`,
+        );
+        assert.strictEqual(badge.text, '1');
+        assert.strictEqual(badge.hidden, false);
+
+        await tb.click('#btn-favorites');
+        await tb.waitFor('!document.getElementById("favorites-popover").hidden', '打开收藏时间轴浮层');
+        const favText = await tabsPage.evaluate<string>(
+          'return document.getElementById("favorites-popover")?.textContent ?? "";',
+        );
+        assert.match(favText, /目标收藏轴/);
+
+        await tb.click('#favorites-popover .fav-item-main');
+        await tb.waitFor('document.getElementById("favorites-popover").hidden', '点击收藏项后关闭浮层');
+        await nextFrames(tabsPage);
+
+        const jumped = await tabsPage.evaluate<{ activePageId: string; selectedAxisId: string | null }>(
+          `return {` +
+            `  activePageId: TL.store.activePage().id,` +
+            `  selectedAxisId: TL.store.selection.axisId,` +
+            `};`,
+        );
+        assert.strictEqual(jumped.activePageId, ids.p2);
+        assert.strictEqual(jumped.selectedAxisId, ids.ax2);
+
+        await tabsPage.evaluate(`TL.store.toggleFavoriteAxis(${JSON.stringify(ids.ax2)}); TL.store.reset(); return true;`);
+        await nextFrames(tabsPage);
+      });
+
+      await suite.check('页面标签栏：消除无意义纵向滚轴 + 鼠标滚轮横向滚动', async () => {
+        await tabsPage.evaluate(
+          `TL.store.reset();` +
+            `for (let i = 2; i <= 16; i++) {` +
+            `  TL.store.addPage('超长页面标签名称用于触发横向滚动_' + i);` +
+            `}` +
+            `return true;`,
+        );
+        await nextFrames(tabsPage);
+
+        const wheelRes = await tabsPage.evaluate<{
+          overflowX: boolean;
+          overflowYStyle: string;
+          scrollHeight: number;
+          clientHeight: number;
+          afterScrollLeft: number;
+        }>(
+          `const tabs = document.getElementById('page-tabs');` +
+            `const overflowX = tabs.scrollWidth > tabs.clientWidth;` +
+            `const overflowYStyle = getComputedStyle(tabs).overflowY;` +
+            `const scrollHeight = tabs.scrollHeight;` +
+            `const clientHeight = tabs.clientHeight;` +
+            `tabs.scrollLeft = 0;` +
+            `tabs.dispatchEvent(new WheelEvent('wheel', { deltaY: 240, cancelable: true, bubbles: true }));` +
+            `return {` +
+            `  overflowX,` +
+            `  overflowYStyle,` +
+            `  scrollHeight,` +
+            `  clientHeight,` +
+            `  afterScrollLeft: tabs.scrollLeft,` +
+            `};`,
+        );
+        assert.strictEqual(wheelRes.overflowX, true, '16 个长标题页签应触发横向滚动空间');
+        assert.strictEqual(wheelRes.overflowYStyle, 'hidden');
+        assert.ok(
+          wheelRes.scrollHeight <= wheelRes.clientHeight,
+          `标签栏不应出现纵向溢出: scrollHeight=${wheelRes.scrollHeight}, clientHeight=${wheelRes.clientHeight}`,
+        );
+        assert.ok(wheelRes.afterScrollLeft > 0, `滚轮 deltaY 后 scrollLeft 应大于 0，实际为 ${wheelRes.afterScrollLeft}`);
+
+        await tabsPage.evaluate('TL.store.reset(); return true;');
+        await nextFrames(tabsPage);
+      });
+
+      await suite.check('右侧面板：拖拽调节宽度、双击复位、一键折叠/展开与 localStorage 持久化', async () => {
+        const panelState = await tabsPage.evaluate<{
+          initialWidth: number;
+          draggedWidth: number;
+          savedWidth: number;
+          savedCollapsed: boolean;
+          resetWidth: number;
+          collapsedClass: boolean;
+          collapsedWidth: number;
+          btnLeft: number;
+          btnRight: number;
+          innerWidth: number;
+          reexpandedWidth: number;
+        }>(
+          `localStorage.removeItem('timeline-edit.ui.panelLayout');` +
+            `const ws = document.getElementById('workspace');` +
+            `const resizer = document.getElementById('panel-resizer');` +
+            `const toggle = document.getElementById('btn-panel-toggle');` +
+            `const panel = document.getElementById('panel');` +
+            `resizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));` +
+            `const initialWidth = Math.round(panel.getBoundingClientRect().width);` +
+            `const r = resizer.getBoundingClientRect();` +
+            `const startX = r.left + r.width / 2;` +
+            `const startY = r.top + 20;` +
+            `resizer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: startX, clientY: startY }));` +
+            `resizer.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: startX - 100, clientY: startY }));` +
+            `resizer.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: startX - 100, clientY: startY }));` +
+            `const draggedWidth = Math.round(panel.getBoundingClientRect().width);` +
+            `const saved = JSON.parse(localStorage.getItem('timeline-edit.ui.panelLayout') || '{}');` +
+            `resizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));` +
+            `const resetWidth = Math.round(panel.getBoundingClientRect().width);` +
+            `toggle.click();` +
+            `const collapsedClass = ws.classList.contains('is-panel-collapsed');` +
+            `const collapsedWidth = Math.round(panel.getBoundingClientRect().width);` +
+            `const btnRect = toggle.getBoundingClientRect();` +
+            `toggle.click();` +
+            `const reexpandedWidth = Math.round(panel.getBoundingClientRect().width);` +
+            `localStorage.removeItem('timeline-edit.ui.panelLayout');` +
+            `return {` +
+            `  initialWidth,` +
+            `  draggedWidth,` +
+            `  savedWidth: saved.width,` +
+            `  savedCollapsed: saved.collapsed,` +
+            `  resetWidth,` +
+            `  collapsedClass,` +
+            `  collapsedWidth,` +
+            `  btnLeft: btnRect.left,` +
+            `  btnRight: btnRect.right,` +
+            `  innerWidth: window.innerWidth,` +
+            `  reexpandedWidth,` +
+            `};`,
+        );
+
+        assert.strictEqual(panelState.initialWidth, 320);
+        assert.ok(
+          panelState.draggedWidth >= 400 && panelState.draggedWidth <= 720,
+          `拖拽加宽后应在 [400, 720]，实际为 ${panelState.draggedWidth}`,
+        );
+        assert.strictEqual(panelState.savedWidth, panelState.draggedWidth);
+        assert.strictEqual(panelState.savedCollapsed, false);
+        assert.strictEqual(panelState.resetWidth, 320);
+        assert.strictEqual(panelState.collapsedClass, true);
+        assert.strictEqual(panelState.collapsedWidth, 0);
+        assert.ok(
+          panelState.btnLeft >= 0 && panelState.btnRight <= panelState.innerWidth + 1,
+          `折叠按钮不得被裁出视口: left=${panelState.btnLeft}, right=${panelState.btnRight}`,
+        );
+        assert.strictEqual(panelState.reexpandedWidth, 320);
+      });
+
+      await suite.check('状态栏：上下文键帽提示 + 用户自主关闭与重新开启', async () => {
+        await tabsPage.evaluate(
+          `localStorage.removeItem('timeline-edit.ui.hideStatusTips');` +
+            `TL.store.reset();` +
+            `TL.store.select(null);` +
+            `return true;`,
+        );
+        await nextFrames(tabsPage);
+
+        const emptySel = await tabsPage.evaluate<{ kbdCount: number; text: string; hidden: boolean }>(
+          `const help = document.getElementById('statusbar-help');` +
+            `return {` +
+            `  kbdCount: help.querySelectorAll('kbd').length,` +
+            `  text: help.textContent ?? '',` +
+            `  hidden: help.hidden,` +
+            `};`,
+        );
+        assert.strictEqual(emptySel.hidden, false);
+        assert.ok(emptySel.kbdCount > 0);
+        assert.match(emptySel.text, /选中节点/);
+
+        await tabsPage.evaluate(
+          `const ax = TL.store.activePage().axes[0].id;` +
+            `const nid = TL.store.addNodeToAxis(ax);` +
+            `TL.store.select(nid);` +
+            `return true;`,
+        );
+        await nextFrames(tabsPage);
+
+        const singleSelText = await tabsPage.evaluate<string>(
+          'return document.getElementById("statusbar-help")?.textContent ?? "";',
+        );
+        assert.match(singleSelText, /新增同级/);
+        assert.match(singleSelText, /重命名/);
+
+        await tb.click('#btn-status-tips-close');
+        const closedState = await tabsPage.evaluate<{
+          helpHidden: boolean;
+          showHidden: boolean;
+          stored: string | null;
+        }>(
+          `return {` +
+            `  helpHidden: document.getElementById('statusbar-help').hidden,` +
+            `  showHidden: document.getElementById('btn-status-tips-show').hidden,` +
+            `  stored: localStorage.getItem('timeline-edit.ui.hideStatusTips'),` +
+            `};`,
+        );
+        assert.strictEqual(closedState.helpHidden, true);
+        assert.strictEqual(closedState.showHidden, false);
+        assert.strictEqual(closedState.stored, '1');
+
+        await tb.click('#btn-status-tips-show');
+        const reopenedState = await tabsPage.evaluate<{
+          helpHidden: boolean;
+          showHidden: boolean;
+          stored: string | null;
+        }>(
+          `return {` +
+            `  helpHidden: document.getElementById('statusbar-help').hidden,` +
+            `  showHidden: document.getElementById('btn-status-tips-show').hidden,` +
+            `  stored: localStorage.getItem('timeline-edit.ui.hideStatusTips'),` +
+            `};`,
+        );
+        assert.strictEqual(reopenedState.helpHidden, false);
+        assert.strictEqual(reopenedState.showHidden, true);
+        assert.strictEqual(reopenedState.stored, '0');
+
+        await tabsPage.evaluate(
+          `localStorage.removeItem('timeline-edit.ui.hideStatusTips');` +
+            `TL.store.reset();` +
+            `return true;`,
+        );
+        await nextFrames(tabsPage);
       });
     });
 

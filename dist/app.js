@@ -5681,6 +5681,7 @@ var TimelineApp = (() => {
     CONNECTOR_STYLES: () => CONNECTOR_STYLES,
     DEFAULT_CONNECTOR: () => DEFAULT_CONNECTOR,
     DEFAULT_FONT_STACK: () => DEFAULT_FONT_STACK,
+    DEFAULT_NODE_THEME: () => DEFAULT_NODE_THEME,
     DEFAULT_TYPOGRAPHY: () => DEFAULT_TYPOGRAPHY,
     DRAFT_DEBOUNCE_MS: () => DRAFT_DEBOUNCE_MS,
     FONT_CSS_FORMAT_MAP: () => FONT_CSS_FORMAT_MAP,
@@ -5697,6 +5698,7 @@ var TimelineApp = (() => {
     MEDIA_EXT_RE: () => MEDIA_EXT_RE,
     MEDIA_LABEL: () => MEDIA_LABEL,
     NODE_CLIP_PREFIX: () => NODE_CLIP_PREFIX,
+    NODE_THEMES: () => NODE_THEMES,
     PICKER_ID_PROJECT: () => PICKER_ID_PROJECT,
     PICKER_ID_WORKSPACE: () => PICKER_ID_WORKSPACE,
     RESERVED_SHORTCUTS: () => RESERVED_SHORTCUTS,
@@ -5737,6 +5739,8 @@ var TimelineApp = (() => {
     cleanEntryName: () => cleanEntryName,
     cnNum: () => cnNum,
     collectMediaRefs: () => collectMediaRefs,
+    colorChoicesForTheme: () => colorChoicesForTheme,
+    colorLabelsForTheme: () => colorLabelsForTheme,
     comboFromEvent: () => comboFromEvent,
     computeDeleteAxisPlan: () => computeDeleteAxisPlan,
     computeDeletePagePlan: () => computeDeletePagePlan,
@@ -5786,6 +5790,7 @@ var TimelineApp = (() => {
     formatTargetLocation: () => formatTargetLocation,
     formatTime: () => formatTime,
     fromFileUrl: () => fromFileUrl,
+    getNodeTheme: () => getNodeTheme,
     guessMime: () => guessMime,
     hasOwn: () => hasOwn,
     indexProject: () => indexProject,
@@ -5807,6 +5812,7 @@ var TimelineApp = (() => {
     isModifierKey: () => isModifierKey,
     isReservedShortcut: () => isReservedShortcut,
     isRiskyShortcut: () => isRiskyShortcut,
+    isUnsafeZipPath: () => isUnsafeZipPath,
     isVideoMime: () => isVideoMime,
     keywords: () => keywords,
     lineDiff: () => lineDiff2,
@@ -5821,6 +5827,7 @@ var TimelineApp = (() => {
     mergeProjects: () => mergeProjects,
     nextPageTitle: () => nextPageTitle,
     nodePath: () => nodePath,
+    nodeThemeId: () => nodeThemeId,
     normalizeAppSettings: () => normalizeAppSettings,
     normalizeCombo: () => normalizeCombo,
     normalizeNewlines: () => normalizeNewlines,
@@ -5845,6 +5852,7 @@ var TimelineApp = (() => {
     resolveRelativePath: () => resolveRelativePath,
     safeFileName: () => safeFileName,
     safeMdName: () => safeMdName,
+    sanitizeWebTarget: () => sanitizeWebTarget,
     searchNodes: () => searchNodes,
     serializeAppSettings: () => serializeAppSettings,
     setOwn: () => setOwn,
@@ -5901,6 +5909,51 @@ var TimelineApp = (() => {
     // 青灰
   ];
   var COLOR_CHOICES = ["", ...BRANCH_COLORS];
+  var NODE_THEMES = [
+    {
+      id: "default",
+      label: "经典柔和",
+      desc: "温润均衡的经典八色，适合大多数时间轴",
+      colors: BRANCH_COLORS,
+      colorLabels: ["珊瑚红", "杏橙", "鹅黄", "薄荷绿", "天蓝", "淡紫", "粉", "青灰"]
+    },
+    {
+      id: "morandi",
+      label: "莫兰迪雾灰",
+      desc: "低饱和柔和灰调，适合历史、学术与档案梳理",
+      colors: ["#d69e96", "#dbb494", "#dcd09e", "#a3bfa8", "#9ab3c6", "#b3a6c4", "#cfa8b8", "#a8bdbb"],
+      colorLabels: ["雾玫瑰", "暖沙棕", "麦秆黄", "鼠尾草", "雾霾蓝", "灰薰衣草", "干枯玫瑰", "豆青灰"]
+    },
+    {
+      id: "ocean",
+      label: "晴空海岸",
+      desc: "清爽通透的蓝绿冷调，适合研发、产品与工程路线",
+      colors: ["#6ec3d8", "#7ab2e8", "#85d1b8", "#92a8e5", "#76cfc7", "#a9b8d9", "#9ad49f", "#f2c47e"],
+      colorLabels: ["晴空青", "海湾蓝", "碧海绿", "矢车菊蓝", "松石绿", "冰川灰蓝", "海藻绿", "暖阳砂金"]
+    },
+    {
+      id: "forest",
+      label: "山林草木",
+      desc: "自然沉稳的草木大地色，适合纪实、文化与自然脉络",
+      colors: ["#88c498", "#a8cc7c", "#74bba8", "#d9bc78", "#e09f76", "#c9938b", "#9dbba6", "#b8b094"],
+      colorLabels: ["新叶绿", "嫩苔绿", "竹青", "秋麦金", "陶土橙", "红杉木", "冷杉灰绿", "原木褐"]
+    },
+    {
+      id: "sunset",
+      label: "暖阳秋叶",
+      desc: "温暖明快的暖色组合，适合人物传记、叙事与活动策划",
+      colors: ["#ef8a80", "#f4a46a", "#f3c96b", "#e898b0", "#d69ad8", "#e3ad8b", "#c4b87a", "#92c4b0"],
+      colorLabels: ["晚霞红", "落日橙", "琥珀黄", "山茶粉", "暮光紫", "蜜桃杏", "橄榄金", "青玉绿"]
+    },
+    {
+      id: "vivid",
+      label: "明快活力",
+      desc: "鲜明高辨识度配色，适合汇报展示与头脑风暴",
+      colors: ["#f47973", "#f79e52", "#f5cc57", "#6fd195", "#63b4f0", "#9d8df2", "#f085b6", "#5ec9c6"],
+      colorLabels: ["亮珊瑚", "活力橙", "明黄", "翠绿", "晴天蓝", "鸢尾紫", "火龙果粉", "青碧"]
+    }
+  ];
+  var DEFAULT_NODE_THEME = "default";
   var CONNECTOR_STYLES = [
     { id: "curve", label: "曲线" },
     { id: "rounded", label: "圆角折线" },
@@ -6012,7 +6065,11 @@ var TimelineApp = (() => {
   }
   function guessMime(name, fallback) {
     const extension = ext(name);
-    return extension && MIME_MAP[extension] || fallback || "application/octet-stream";
+    if (extension && hasOwn(MIME_MAP, extension)) {
+      const hit = MIME_MAP[extension];
+      if (typeof hit === "string") return hit;
+    }
+    return fallback || "application/octet-stream";
   }
   function isImageMime(mime) {
     return /^image\//.test(mime || "");
@@ -6057,10 +6114,25 @@ var TimelineApp = (() => {
   }
 
   // src/core/utils/color.ts
-  function branchColor(index) {
-    const len = BRANCH_COLORS.length;
+  function nodeThemeId(value) {
+    const found = NODE_THEMES.find((t3) => t3.id === value);
+    return found ? found.id : DEFAULT_NODE_THEME;
+  }
+  function getNodeTheme(themeId) {
+    const id = nodeThemeId(themeId);
+    return NODE_THEMES.find((t3) => t3.id === id) ?? NODE_THEMES[0];
+  }
+  function branchColor(index, themeId) {
+    const colors = getNodeTheme(themeId).colors;
+    const len = colors.length;
     const idx = (index % len + len) % len;
-    return BRANCH_COLORS[idx] ?? BRANCH_COLORS[0];
+    return colors[idx] ?? colors[0];
+  }
+  function colorChoicesForTheme(themeId) {
+    return ["", ...getNodeTheme(themeId).colors];
+  }
+  function colorLabelsForTheme(themeId) {
+    return ["自动", ...getNodeTheme(themeId).colorLabels];
   }
   function mixColor(hex, target, amount) {
     const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
@@ -6115,7 +6187,8 @@ var TimelineApp = (() => {
   var bus = createBus();
 
   // src/core/model/tree.ts
-  var MAX_TRAVERSAL_STEPS = 2e5;
+  var MAX_TRAVERSAL_STEPS = 5e6;
+  var TRAVERSAL_LIMIT_ERROR = "节点层级或数量超出安全上限，操作已中止";
   function emptyProject(nowIso3) {
     const now = nowIso3 || (/* @__PURE__ */ new Date()).toISOString();
     const pageId = uid("pg");
@@ -6132,7 +6205,9 @@ var TimelineApp = (() => {
         view: "vertical",
         activePage: pageId,
         connector: DEFAULT_CONNECTOR,
-        collapsed: {}
+        collapsed: {},
+        theme: DEFAULT_NODE_THEME,
+        favoriteAxes: []
       },
       assets: {},
       pages: [
@@ -6201,6 +6276,7 @@ var TimelineApp = (() => {
         pageId: page.id,
         unfiled: true
       });
+      const seen = /* @__PURE__ */ new Set();
       let steps = 0;
       while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
         const frame = stack.pop();
@@ -6217,7 +6293,8 @@ var TimelineApp = (() => {
         }
         for (let i2 = frame.list.length - 1; i2 >= 0; i2--) {
           const childId = frame.list[i2];
-          if (!childId || !hasOwn(content.nodes, childId)) continue;
+          if (!childId || seen.has(childId) || !hasOwn(content.nodes, childId)) continue;
+          seen.add(childId);
           const childNode = content.nodes[childId];
           if (childNode && childNode.children.length > 0) {
             stack.push({
@@ -6229,6 +6306,9 @@ var TimelineApp = (() => {
             });
           }
         }
+      }
+      if (stack.length > 0) {
+        throw new Error(TRAVERSAL_LIMIT_ERROR);
       }
     }
     return null;
@@ -6267,6 +6347,9 @@ var TimelineApp = (() => {
         }
       }
     }
+    if (stack.length > 0) {
+      throw new Error(TRAVERSAL_LIMIT_ERROR);
+    }
     return result;
   }
   function isInside(content, nodeId, ancestorId) {
@@ -6288,6 +6371,9 @@ var TimelineApp = (() => {
         }
       }
     }
+    if (stack.length > 0) {
+      throw new Error(TRAVERSAL_LIMIT_ERROR);
+    }
     return false;
   }
   function pageOrder(content, pageId) {
@@ -6300,16 +6386,22 @@ var TimelineApp = (() => {
         const r2 = roots[i2];
         if (r2) stack.push(r2);
       }
+      const seen = /* @__PURE__ */ new Set();
       let steps = 0;
       while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
         const id = stack.pop();
+        if (seen.has(id)) continue;
         const node = findNode(content, id);
         if (!node) continue;
+        seen.add(id);
         order.push(id);
         for (let i2 = node.children.length - 1; i2 >= 0; i2--) {
           const cid = node.children[i2];
           if (cid) stack.push(cid);
         }
+      }
+      if (stack.length > 0) {
+        throw new Error(TRAVERSAL_LIMIT_ERROR);
       }
     };
     for (const axis of page.axes) {
@@ -6631,6 +6723,382 @@ var TimelineApp = (() => {
     };
   }
 
+  // src/core/markdown/escape.ts
+  var LINK_LABEL = "**链接：**";
+  var MEDIA_LABEL = "**媒体：**";
+  var LINK_LABEL_RE = /^[ ]{0,3}\*\*(链接|媒体)[：:]?\*\*[ \t]*$/;
+  var MEDIA_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|ogv|mkv|mp3|wav|ogg|m4a|aac|flac|opus)$/i;
+  var ESCAPE_HEAD_RE = /^( {0,3})([#>`~=+\-*_\\\[!<])/;
+  var ESCAPE_BODY_RE = /^( {0,3})\\([#>`~=+\-*_\\\[!<])/;
+  var BROKEN_LINK_PREFIX = "〔失效链接：";
+  var BROKEN_LINK_SUFFIX = "〕";
+  var BROKEN_LINK_RE = /^([\s\S]*?)〔失效链接：([\s\S]+)〕$/;
+  function normalizeNewlines(text) {
+    return String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  }
+  function trimBlankLines(text) {
+    const lines = text.split("\n");
+    while (lines.length > 0 && !(lines[0] ?? "").trim()) lines.shift();
+    while (lines.length > 0 && !(lines[lines.length - 1] ?? "").trim()) lines.pop();
+    return lines.join("\n");
+  }
+  function stripMdExt(name) {
+    return String(name ?? "").replace(/\.(md|markdown)$/i, "");
+  }
+  function isMarkdownName(name) {
+    return /\.(md|markdown)$/i.test(String(name ?? ""));
+  }
+  function baseName(name) {
+    const parts = String(name ?? "").replace(/\\/g, "/").split("/");
+    return parts[parts.length - 1] ?? "";
+  }
+  function cleanEntryName(name) {
+    const normalized = String(name ?? "").replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+    if (!normalized) return "";
+    if (/^[a-zA-Z]:/.test(normalized)) return "";
+    const segments = normalized.split("/");
+    if (segments.includes("..")) return "";
+    return normalized;
+  }
+  function mediaKindFromName(name) {
+    const kind = mediaKind(guessMime(name));
+    return kind === "other" ? "file" : kind;
+  }
+  var CONTROL_CHARS_RE = /[\r\n\t\x00-\x1f]/g;
+  var EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+  var HTTP_SCHEME_RE = /^https?:/i;
+  function escapeHeadingTitle(title) {
+    const s = String(title ?? "").replace(/\r\n?/g, " ").replace(/\n/g, " ").trim();
+    return s.replace(/\\/g, "\\\\").replace(/#/g, "\\#");
+  }
+  function unescapeHeadingTitle(title) {
+    const s = String(title ?? "");
+    let out = "";
+    for (let i2 = 0; i2 < s.length; i2++) {
+      const ch = s.charAt(i2);
+      if (ch === "\\" && i2 + 1 < s.length) {
+        const next = s.charAt(i2 + 1);
+        if (next === "\\" || next === "#") {
+          out += next;
+          i2++;
+          continue;
+        }
+      }
+      out += ch;
+    }
+    return out;
+  }
+  function escapeLinkText(text) {
+    return String(text ?? "").replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]").replace(/\r\n?/g, " ").replace(/\n/g, " ");
+  }
+  function unescapeLinkText(text) {
+    const s = String(text ?? "");
+    let out = "";
+    for (let i2 = 0; i2 < s.length; i2++) {
+      const ch = s.charAt(i2);
+      if (ch === "\\" && i2 + 1 < s.length) {
+        const next = s.charAt(i2 + 1);
+        if (next === "\\" || next === "[" || next === "]") {
+          out += next;
+          i2++;
+          continue;
+        }
+      }
+      out += ch;
+    }
+    return out;
+  }
+  function escapePlainLine(line) {
+    const m = ESCAPE_HEAD_RE.exec(line);
+    if (!m) return line;
+    const lead = m[1] ?? "";
+    return `${lead}\\${line.slice(lead.length)}`;
+  }
+  function unescapePlainLine(line) {
+    const m = ESCAPE_BODY_RE.exec(line);
+    if (!m) return line;
+    const lead = m[1] ?? "";
+    return `${lead}${line.slice(lead.length + 1)}`;
+  }
+  function escapeMarkdownBody(text) {
+    return String(text ?? "").replace(/\r\n?/g, "\n").split("\n").map(escapePlainLine).join("\n");
+  }
+  function unescapeMarkdownBody(text) {
+    return String(text ?? "").replace(/\r\n?/g, "\n").split("\n").map(unescapePlainLine).join("\n");
+  }
+  function renderDowngradedTitle(title) {
+    const t3 = String(title || "未命名节点").replace(/\r\n?/g, " ").replace(/\n/g, " ").replace(/\*/g, "\\*");
+    const line = `**${t3}**`;
+    return LINK_LABEL_RE.test(line) ? `\\${line}` : line;
+  }
+  function formatTargetLocation(info) {
+    if (info.kind === "node") {
+      const where = info.unfiled ? "未归类节点" : info.axisTitle ? `时间轴《${info.axisTitle}》${info.pageTitle ? `（页面《${info.pageTitle}》）` : ""}` : "";
+      return `节点「${info.title}」${where ? `（${where}）` : ""}`;
+    }
+    return `时间轴《${info.axisTitle || info.title}》${info.pageTitle ? `（页面《${info.pageTitle}》）` : ""}`;
+  }
+  function formatBrokenLinkReason(detail) {
+    switch (detail.kind) {
+      case "deep-target":
+        return `目标已降级为正文 → 节点「${detail.targetTitle}」（时间轴《${detail.targetAxisTitle}》）`;
+      case "broken-node":
+        return "目标节点不存在";
+      case "external-node":
+        return `目标未导出 → ${formatTargetLocation({
+          kind: "node",
+          title: detail.targetTitle,
+          axisTitle: detail.targetAxisTitle,
+          pageTitle: detail.targetPageTitle,
+          unfiled: detail.targetUnfiled
+        })}`;
+      case "external-axis":
+        return `目标未导出 → ${formatTargetLocation({
+          kind: "axis",
+          title: detail.targetAxisTitle,
+          axisTitle: detail.targetAxisTitle,
+          pageTitle: detail.targetPageTitle
+        })}`;
+      case "unimported-file":
+        return `目标文件未一并导入（${detail.path}）`;
+      case "missing-anchor":
+        return `找不到标题锚点 #${detail.slug}`;
+      case "missing-file-anchor":
+        return `目标文件中找不到标题锚点 #${detail.slug}`;
+      case "self-link":
+        return "不能链接到节点自身";
+      case "empty-target":
+        return "链接地址为空";
+      case "unknown-type":
+        return "未知的链接类型";
+    }
+  }
+  function formatBrokenLinkText(label, reasonOrDetail) {
+    const reason = typeof reasonOrDetail === "string" ? reasonOrDetail : formatBrokenLinkReason(reasonOrDetail);
+    return `${label}${BROKEN_LINK_PREFIX}${reason}${BROKEN_LINK_SUFFIX}`;
+  }
+  function isBrokenLinkText(text) {
+    return parseBrokenLinkText(text) !== null;
+  }
+  function parseBrokenLinkText(text) {
+    const s = String(text ?? "");
+    const m = BROKEN_LINK_RE.exec(s);
+    if (!m || !m[2]) return null;
+    return {
+      label: m[1] ?? "",
+      reason: m[2]
+    };
+  }
+  function encodeDestPath(path) {
+    return String(path ?? "").split("/").map((seg) => {
+      if (seg === "." || seg === "..") return seg;
+      return seg.replace(/%/g, "%25").replace(/[ ()<>#?\[\]`"]/g, (ch) => {
+        return `%${`0${ch.charCodeAt(0).toString(16).toUpperCase()}`.slice(-2)}`;
+      });
+    }).join("/");
+  }
+  function decodeDestPath(dest) {
+    const s = String(dest ?? "");
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  }
+  function sanitizeWebTarget(raw) {
+    const cleaned = String(raw ?? "").replace(CONTROL_CHARS_RE, "").trim();
+    if (!cleaned) return null;
+    if (EXPLICIT_SCHEME_RE.test(cleaned) && !HTTP_SCHEME_RE.test(cleaned)) {
+      return null;
+    }
+    return cleaned;
+  }
+  function encodeWebDest(url) {
+    const safe = sanitizeWebTarget(url);
+    if (!safe) return "";
+    return safe.replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
+  }
+  function normalizeWebTarget(target) {
+    const s = sanitizeWebTarget(target);
+    if (!s) return "";
+    if (HTTP_SCHEME_RE.test(s)) return s;
+    return `https://${s.replace(/^\/+/, "")}`;
+  }
+  function encodePathForUrl(path) {
+    return String(path || "").replace(/\\/g, "/").split("/").map((seg, i2) => {
+      if (i2 === 0 && /^[A-Za-z]:$/.test(seg)) return seg;
+      return encodeURIComponent(seg);
+    }).join("/");
+  }
+  function toFileUrl(path) {
+    const p = String(path ?? "").replace(/\\/g, "/");
+    if (/^[A-Za-z]:\//.test(p)) return `file:///${encodePathForUrl(p)}`;
+    if (p.startsWith("//")) return `file:${encodePathForUrl(p)}`;
+    if (p.startsWith("/")) return `file://${encodePathForUrl(p)}`;
+    return `file:///${encodePathForUrl(p)}`;
+  }
+  function fromFileUrl(dest) {
+    const raw = String(dest ?? "");
+    const host = /^file:\/\/([^/].*)$/i.exec(raw);
+    if (host && host[1]) {
+      return `\\\\${decodeDestPath(host[1]).replace(/\//g, "\\")}`;
+    }
+    let s = raw.replace(/^file:\/\//i, "");
+    if (s.startsWith("/")) s = s.slice(1);
+    const decoded = decodeDestPath(s);
+    if (/^[A-Za-z]:\//.test(decoded)) return decoded.replace(/\//g, "\\");
+    return decoded.startsWith("/") ? decoded : `/${decoded}`;
+  }
+  function isAbsoluteLocalPath(dest) {
+    const s = String(dest ?? "");
+    return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\/.test(s) || s.startsWith("/") && !s.startsWith("//");
+  }
+  function relativePath(fromFile, toFile) {
+    const fromDir = String(fromFile || "").split("/").slice(0, -1);
+    const to = String(toFile || "").split("/");
+    let common = 0;
+    while (common < fromDir.length && common < to.length - 1 && fromDir[common] === to[common]) {
+      common++;
+    }
+    const up = fromDir.length - common;
+    const out = [];
+    for (let i2 = 0; i2 < up; i2++) out.push("..");
+    const rest = to.slice(common).join("/");
+    return `${out.length > 0 ? `${out.join("/")}/` : "./"}${rest}`;
+  }
+  function resolveRelativePath(fromFile, rel) {
+    const base = String(fromFile || "").split("/").slice(0, -1);
+    const parts = String(rel || "").replace(/\\/g, "/").split("/");
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (part === "..") base.pop();
+      else base.push(part);
+    }
+    return base.join("/");
+  }
+  function parseInlineLinkAt(text, start) {
+    const image = text.charAt(start) === "!";
+    const open = image ? start + 1 : start;
+    if (text.charAt(open) !== "[") return null;
+    let i2 = open + 1;
+    let label = "";
+    let closed = false;
+    for (; i2 < text.length; i2++) {
+      const ch = text.charAt(i2);
+      if (ch === "\\" && i2 + 1 < text.length) {
+        label += ch + text.charAt(i2 + 1);
+        i2++;
+        continue;
+      }
+      if (ch === "[") return null;
+      if (ch === "]") {
+        closed = true;
+        break;
+      }
+      label += ch;
+    }
+    if (!closed) return null;
+    i2++;
+    if (text.charAt(i2) !== "(") return null;
+    i2++;
+    while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
+    let dest = "";
+    if (text.charAt(i2) === "<") {
+      i2++;
+      let angleClosed = false;
+      for (; i2 < text.length; i2++) {
+        const ac = text.charAt(i2);
+        if (ac === "\\" && i2 + 1 < text.length) {
+          dest += text.charAt(i2 + 1);
+          i2++;
+          continue;
+        }
+        if (ac === ">") {
+          angleClosed = true;
+          i2++;
+          break;
+        }
+        if (ac === "\n") return null;
+        dest += ac;
+      }
+      if (!angleClosed) return null;
+    } else {
+      let depth = 0;
+      for (; i2 < text.length; i2++) {
+        const c = text.charAt(i2);
+        if (c === "\\" && i2 + 1 < text.length) {
+          dest += text.charAt(i2 + 1);
+          i2++;
+          continue;
+        }
+        if (c === "(") {
+          depth++;
+          dest += c;
+          continue;
+        }
+        if (c === ")") {
+          if (depth === 0) break;
+          depth--;
+          dest += c;
+          continue;
+        }
+        if (/\s/.test(c)) break;
+        dest += c;
+      }
+    }
+    while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
+    const q = text.charAt(i2);
+    if (q === '"' || q === "'") {
+      i2++;
+      while (i2 < text.length && text.charAt(i2) !== q) {
+        if (text.charAt(i2) === "\\" && i2 + 1 < text.length) i2++;
+        i2++;
+      }
+      if (text.charAt(i2) === q) i2++;
+      while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
+    }
+    if (text.charAt(i2) !== ")") return null;
+    i2++;
+    return { image, label, dest, start, end: i2 };
+  }
+  function parseLinkLine(line) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return null;
+    const parsed = parseInlineLinkAt(trimmed, 0);
+    if (!parsed) return null;
+    if (trimmed.slice(parsed.end).trim()) return null;
+    return parsed;
+  }
+  function findInlineRefs(text) {
+    const out = [];
+    let i2 = 0;
+    while (i2 < text.length) {
+      const ch = text.charAt(i2);
+      if ((ch === "!" || ch === "[") && (i2 === 0 || text.charAt(i2 - 1) !== "\\")) {
+        const parsed = parseInlineLinkAt(text, i2);
+        if (parsed) {
+          out.push(parsed);
+          i2 = parsed.end;
+          continue;
+        }
+      }
+      i2++;
+    }
+    return out;
+  }
+  function isLocalMediaDest(dest) {
+    const d = String(dest ?? "");
+    if (/^(https?:|data:|blob:)/i.test(d)) return false;
+    const clean = d.split("#")[0]?.split("?")[0] ?? "";
+    return MEDIA_EXT_RE.test(clean);
+  }
+  function mediaKindFromLabel(label) {
+    const s = String(label ?? "").trim();
+    if (/^视频(?:[：:]|$)/.test(s)) return "video";
+    if (/^音频(?:[：:]|$)/.test(s)) return "audio";
+    return "";
+  }
+
   // src/core/model/schema.ts
   var PlainObjectSchema = custom(
     (input) => typeof input === "object" && input !== null && !Array.isArray(input),
@@ -6685,32 +7153,64 @@ var TimelineApp = (() => {
       updatedAt
     };
     const assets = {};
+    const usedAssetFiles = /* @__PURE__ */ new Set();
+    const isUnsafeAssetFile = (file) => {
+      if (!file || /[\x00-\x1f]/.test(file) || file.includes("\\")) return true;
+      if (file.startsWith("/") || /^[a-zA-Z]:/.test(file)) return true;
+      return file.split("/").includes("..");
+    };
     if (isPlainObject2(raw.assets)) {
       for (const id of Object.keys(raw.assets)) {
         if (!id) continue;
         const item = raw.assets[id];
         if (!isPlainObject2(item)) continue;
         const name = asString(item.name, id) || id;
-        const mime = asString(item.mime, "") || guessMime(name);
+        const mime = typeof item.mime === "string" && item.mime || guessMime(name);
         const mode = item.mode === "path" ? "path" : "embed";
         const path = asString(item.path, "");
-        const rawFile = asString(item.file, "");
-        const file = mode === "path" ? "" : rawFile || `assets/${id}.${ext(name) || "bin"}`;
+        const rawFile = typeof item.file === "string" ? item.file : "";
+        let file = "";
+        if (mode === "embed") {
+          const unsafe = isUnsafeAssetFile(rawFile);
+          const dup = !unsafe && usedAssetFiles.has(rawFile.toLowerCase());
+          if (!rawFile || unsafe || dup) {
+            const safeBase = id.replace(/[^a-zA-Z0-9_-]/g, "_") || "asset";
+            const fileExt = (ext(name) || "bin").replace(/[^a-zA-Z0-9]/g, "") || "bin";
+            let candidate = `assets/${safeBase}.${fileExt}`;
+            let seq = 2;
+            while (usedAssetFiles.has(candidate.toLowerCase())) {
+              candidate = `assets/${safeBase}-${seq}.${fileExt}`;
+              seq++;
+            }
+            file = candidate;
+            if (rawFile) {
+              warnings.push(`素材「${name}」的包内路径无效或重复，已自动修正为「${file}」`);
+            }
+          } else {
+            file = rawFile;
+          }
+          usedAssetFiles.add(file.toLowerCase());
+        }
         setOwn(assets, id, { name, mime, mode, path, file });
       }
     }
     const nodes = {};
     const legacyCollapsed = {};
+    const allEntityIds = /* @__PURE__ */ new Set();
     if (raw.nodes !== void 0 && raw.nodes !== null) {
       if (!isPlainObject2(raw.nodes)) {
         throw new Error("项目节点表（nodes）的数据无效");
       }
       for (const id of Object.keys(raw.nodes)) {
         if (!id) continue;
+        if (id.startsWith("unfiled:")) {
+          throw new Error("实体 ID 不能使用保留前缀 unfiled:");
+        }
         const item = raw.nodes[id];
         if (!isPlainObject2(item)) {
           throw new Error(`节点「${id}」的数据无效`);
         }
+        allEntityIds.add(id);
         const media = [];
         if (Array.isArray(item.media)) {
           for (const m of item.media) {
@@ -6768,22 +7268,44 @@ var TimelineApp = (() => {
       for (let pi = 0; pi < raw.pages.length; pi++) {
         const rp = raw.pages[pi];
         if (!isPlainObject2(rp)) continue;
-        const pageId = asString(rp.id, "") || uid("pg");
+        let pageId = asString(rp.id, "");
+        if (!pageId) {
+          pageId = uid("pg");
+          while (allEntityIds.has(pageId)) pageId = uid("pg");
+        }
+        if (pageId.startsWith("unfiled:")) {
+          throw new Error("实体 ID 不能使用保留前缀 unfiled:");
+        }
         if (seenPages.has(pageId)) {
           throw new Error(`页面 ID 重复：${pageId}`);
         }
+        if (allEntityIds.has(pageId)) {
+          throw new Error(`项目结构已损坏：存在跨类型重复的 ID「${pageId}」`);
+        }
         seenPages.add(pageId);
+        allEntityIds.add(pageId);
         const pageTitle = asString(rp.title, "") || `页面${cnNum(pages.length + 1)}`;
         const axes = [];
         if (Array.isArray(rp.axes)) {
           for (let ai = 0; ai < rp.axes.length; ai++) {
             const ra = rp.axes[ai];
             if (!isPlainObject2(ra)) continue;
-            const axisId = asString(ra.id, "") || uid("ax");
+            let axisId = asString(ra.id, "");
+            if (!axisId) {
+              axisId = uid("ax");
+              while (allEntityIds.has(axisId)) axisId = uid("ax");
+            }
+            if (axisId.startsWith("unfiled:")) {
+              throw new Error("实体 ID 不能使用保留前缀 unfiled:");
+            }
             if (seenAxes.has(axisId)) {
               throw new Error(`时间轴 ID 重复：${axisId}`);
             }
+            if (allEntityIds.has(axisId)) {
+              throw new Error(`项目结构已损坏：存在跨类型重复的 ID「${axisId}」`);
+            }
             seenAxes.add(axisId);
+            allEntityIds.add(axisId);
             const defaultAxisTitle = axes.length === 0 ? "主时间轴" : `时间轴 ${axes.length + 1}`;
             const axisTitle = asString(ra.title, "") || defaultAxisTitle;
             const axisNodes = [];
@@ -6799,8 +7321,11 @@ var TimelineApp = (() => {
         }
         if (axes.length === 0) {
           let fallbackAxisId = uid("ax");
-          while (seenAxes.has(fallbackAxisId)) fallbackAxisId = uid("ax");
+          while (seenAxes.has(fallbackAxisId) || allEntityIds.has(fallbackAxisId)) {
+            fallbackAxisId = uid("ax");
+          }
           seenAxes.add(fallbackAxisId);
+          allEntityIds.add(fallbackAxisId);
           axes.push({ id: fallbackAxisId, title: "主时间轴", nodes: [] });
         }
         const unfiled = [];
@@ -6904,6 +7429,14 @@ var TimelineApp = (() => {
             droppedLinks++;
             continue;
           }
+        } else if (link2.type === "web") {
+          const cleaned = sanitizeWebTarget(link2.target);
+          if (!cleaned) {
+            droppedLinks++;
+            continue;
+          }
+          kept.push({ ...link2, target: cleaned });
+          continue;
         }
         kept.push(link2);
       }
@@ -6915,6 +7448,7 @@ var TimelineApp = (() => {
     const rawView = isPlainObject2(raw.viewState) ? raw.viewState : isPlainObject2(raw.settings) ? raw.settings : {};
     const view = rawView.view === "horizontal" ? "horizontal" : "vertical";
     const connector = connectorStyle(rawView.connector);
+    const theme = nodeThemeId(rawView.theme);
     const rawActivePage = asString(rawView.activePage, "");
     const activePage = pages.some((p) => p.id === rawActivePage) ? rawActivePage : pages[0].id;
     const collapsed = { ...legacyCollapsed };
@@ -6930,11 +7464,23 @@ var TimelineApp = (() => {
         delete collapsed[id];
       }
     }
+    const favoriteAxes = [];
+    if (Array.isArray(rawView.favoriteAxes)) {
+      const seenFav = /* @__PURE__ */ new Set();
+      for (const id of rawView.favoriteAxes) {
+        if (typeof id === "string" && id && !seenFav.has(id) && findAxis(contentRef, id)) {
+          seenFav.add(id);
+          favoriteAxes.push(id);
+        }
+      }
+    }
     const viewState = {
       view,
       activePage,
       connector,
-      collapsed
+      collapsed,
+      theme,
+      favoriteAxes
     };
     return {
       project: {
@@ -6963,6 +7509,9 @@ var TimelineApp = (() => {
     }
     if (type === "axis") {
       return findAxis(content, target) !== null;
+    }
+    if (type === "web") {
+      return sanitizeWebTarget(target) !== null;
     }
     return true;
   }
@@ -7036,7 +7585,7 @@ var TimelineApp = (() => {
         label: "引用已有素材"
       };
     }
-    const mime = info.mime || guessMime(info.name);
+    const mime = typeof info.mime === "string" && info.mime ? info.mime : guessMime(info.name);
     const label = /^image\//.test(mime) ? "添加图片" : "添加媒体";
     return {
       id,
@@ -7049,7 +7598,7 @@ var TimelineApp = (() => {
   function applyAddAsset(draft, info, preparedId, nodeId) {
     if (!hasOwn(draft.assets, preparedId)) {
       const name = info.name || preparedId;
-      const mime = info.mime || guessMime(name);
+      const mime = typeof info.mime === "string" && info.mime ? info.mime : guessMime(name);
       const mode = info.mode === "path" ? "path" : "embed";
       const path = info.path || "";
       const file = mode === "path" ? "" : `assets/${preparedId}.${ext(name) || "bin"}`;
@@ -7156,11 +7705,12 @@ var TimelineApp = (() => {
     const sortedTops = [...tops].sort(
       (a, b2) => (orderMap.get(a) ?? Number.MAX_SAFE_INTEGER) - (orderMap.get(b2) ?? Number.MAX_SAFE_INTEGER)
     );
-    let to = Math.max(0, Math.min(index, target.length));
+    const rawTo = Math.max(0, Math.min(index, target.length));
+    let to = rawTo;
     const topSet = new Set(sortedTops);
     for (const id of sortedTops) {
       const at = target.indexOf(id);
-      if (at >= 0 && at < to) {
+      if (at >= 0 && at < rawTo) {
         to--;
       }
     }
@@ -7180,9 +7730,10 @@ var TimelineApp = (() => {
     const topSet = new Set(tops);
     for (const id of tops) {
       const loc = locateNode(draft, id);
-      if (loc) {
-        loc.list.splice(loc.index, 1);
+      if (!loc) {
+        throw new Error(`找不到待移动的节点「${id}」`);
       }
+      loc.list.splice(loc.index, 1);
     }
     const target = containerList(draft, containerId);
     if (!target) return;
@@ -7447,7 +7998,9 @@ var TimelineApp = (() => {
       view: vs.view,
       activePage: vs.activePage,
       connector: vs.connector,
-      collapsed: { ...vs.collapsed }
+      collapsed: { ...vs.collapsed },
+      theme: nodeThemeId(vs.theme),
+      favoriteAxes: Array.isArray(vs.favoriteAxes) ? [...vs.favoriteAxes] : []
     };
   }
   function createStore() {
@@ -7505,6 +8058,17 @@ var TimelineApp = (() => {
       if (selection.axisId && !findAxis(content, selection.axisId)) {
         selection.axisId = null;
       }
+      const nextFav = [];
+      const seenFav = /* @__PURE__ */ new Set();
+      if (Array.isArray(viewState.favoriteAxes)) {
+        for (const id of viewState.favoriteAxes) {
+          if (typeof id === "string" && !seenFav.has(id) && findAxis(content, id)) {
+            seenFav.add(id);
+            nextFav.push(id);
+          }
+        }
+      }
+      viewState.favoriteAxes = nextFav;
     }
     function emit(partial) {
       const payload = {
@@ -7573,7 +8137,8 @@ var TimelineApp = (() => {
         return true;
       }
       const now = Date.now();
-      const coalesce = opts?.coalesce ?? null;
+      const effectiveOrigin = opts?.origin ?? "action";
+      const coalesce = opts?.coalesce ? `${effectiveOrigin}:${opts.coalesce}` : null;
       const canMerge = coalesce !== null && coalesce === lastCoalesceKey && now - lastCoalesceTime < COALESCE_MS && undoStack.length > 0;
       if (canMerge) {
         const top = undoStack[undoStack.length - 1];
@@ -7839,9 +8404,15 @@ var TimelineApp = (() => {
     }
     function addLink(nodeId, link2) {
       if (!findNode(content, nodeId)) return false;
+      let target = String(link2.target || "").trim();
+      if (link2.type === "web") {
+        const cleaned = sanitizeWebTarget(target);
+        if (!cleaned) return false;
+        target = cleaned;
+      }
       const clean = {
         type: link2.type,
-        target: String(link2.target || "").trim(),
+        target,
         label: String(link2.label || "")
       };
       if (!linkIsValid(content, clean, nodeId)) return false;
@@ -7853,9 +8424,15 @@ var TimelineApp = (() => {
       const node = findNode(content, nodeId);
       const existing = node?.links[index];
       if (!node || !existing) return false;
+      let target = String(link2.target || "").trim();
+      if (link2.type === "web") {
+        const cleaned = sanitizeWebTarget(target);
+        if (!cleaned) return false;
+        target = cleaned;
+      }
       const clean = {
         type: link2.type,
-        target: String(link2.target || "").trim(),
+        target,
         label: String(link2.label || "")
       };
       if (!linkIsValid(content, clean, nodeId)) return false;
@@ -8021,6 +8598,45 @@ var TimelineApp = (() => {
       viewState.connector = normalized;
       emit({ label: "修改连接线样式", origin: "view", transient: true });
       return true;
+    }
+    function getTheme() {
+      return nodeThemeId(viewState.theme);
+    }
+    function setTheme(theme) {
+      const normalized = nodeThemeId(theme);
+      if (getTheme() === normalized && viewState.theme === normalized) return false;
+      viewState.theme = normalized;
+      emit({ label: "修改节点配色主题", origin: "view", transient: true });
+      return true;
+    }
+    function isFavoriteAxis(axisId) {
+      return Boolean(
+        Array.isArray(viewState.favoriteAxes) && viewState.favoriteAxes.includes(axisId) && findAxis(content, axisId)
+      );
+    }
+    function toggleFavoriteAxis(axisId) {
+      if (!findAxis(content, axisId)) return false;
+      const list2 = Array.isArray(viewState.favoriteAxes) ? [...viewState.favoriteAxes] : [];
+      const idx = list2.indexOf(axisId);
+      let nextState;
+      if (idx >= 0) {
+        list2.splice(idx, 1);
+        nextState = false;
+      } else {
+        list2.push(axisId);
+        nextState = true;
+      }
+      viewState.favoriteAxes = list2;
+      emit({
+        label: nextState ? "收藏时间轴" : "取消收藏时间轴",
+        origin: "view",
+        transient: true
+      });
+      return nextState;
+    }
+    function favoriteAxisIds() {
+      if (!Array.isArray(viewState.favoriteAxes)) return [];
+      return viewState.favoriteAxes.filter((id) => Boolean(findAxis(content, id)));
     }
     function select(nodeId, axisId, opts) {
       if (nodeId && hasOwn(content.nodes, nodeId)) {
@@ -8197,8 +8813,8 @@ var TimelineApp = (() => {
       lastSavedKind = "";
       emit({ label: "新建项目", origin: "io" });
     }
-    function markSaved(kind = "file", whenIso) {
-      savedRev = currentRev;
+    function markSaved(kind = "file", whenIso, savedAtRev) {
+      savedRev = typeof savedAtRev === "number" ? savedAtRev : currentRev;
       lastSavedAt = whenIso || (/* @__PURE__ */ new Date()).toISOString();
       lastSavedKind = kind;
       lastCoalesceKey = null;
@@ -8232,6 +8848,9 @@ var TimelineApp = (() => {
       },
       get clipboard() {
         return clipboard;
+      },
+      get rev() {
+        return currentRev;
       },
       get lastSavedAt() {
         return lastSavedAt;
@@ -8298,6 +8917,11 @@ var TimelineApp = (() => {
       setActivePage,
       setView,
       setConnector,
+      getTheme,
+      setTheme,
+      isFavoriteAxis,
+      toggleFavoriteAxis,
+      favoriteAxisIds,
       select,
       selectAll,
       // 剪贴板
@@ -11638,6 +12262,22 @@ var TimelineApp = (() => {
   e(setDefaultConfiguration);
 
   // src/core/zip/zip.ts
+  var DEFAULT_OPEN_MAX_ENTRIES = 1e4;
+  var DEFAULT_OPEN_MAX_ENTRY_BYTES = 512 * 1024 * 1024;
+  var DEFAULT_OPEN_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
+  var DEFAULT_READ_MAX_ENTRIES = 2e3;
+  var DEFAULT_READ_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+  var DEFAULT_MAX_COMPRESSION_RATIO = 200;
+  var RATIO_CHECK_MIN_BYTES = 1024 * 1024;
+  function isUnsafeZipPath(name) {
+    if (typeof name !== "string" || !name) return true;
+    if (/[\x00-\x1f]/.test(name)) return true;
+    const normalized = name.replace(/\\/g, "/");
+    if (normalized.startsWith("/")) return true;
+    if (/^[a-zA-Z]:/.test(normalized)) return true;
+    const segments = normalized.split("/");
+    return segments.includes("..");
+  }
   var CRC_TABLE = (() => {
     const table = new Uint32Array(256);
     for (let n3 = 0; n3 < 256; n3++) {
@@ -11734,13 +12374,20 @@ var TimelineApp = (() => {
       zip64,
       level: 0,
       useWebWorkers,
-      keepOrder: true
+      keepOrder: true,
+      preventClose: true
     });
-    const prepared = files.map((file) => ({
-      name: String(file.name),
-      source: createEntryReader(file.bytes)
-    }));
     try {
+      const prepared = files.map((file) => {
+        const name = String(file.name);
+        if (isUnsafeZipPath(name)) {
+          throw new Error(`压缩包内包含不安全的文件路径：${name}`);
+        }
+        return {
+          name,
+          source: createEntryReader(file.bytes)
+        };
+      });
       for (const item of prepared) {
         await writer.add(item.name, item.source, {
           level: 0,
@@ -11749,10 +12396,30 @@ var TimelineApp = (() => {
         });
       }
       await writer.close();
+      if ("close" in writable && typeof writable.close === "function") {
+        await writable.close();
+      } else {
+        const w = writable.getWriter();
+        try {
+          await w.close();
+        } finally {
+          w.releaseLock();
+        }
+      }
     } catch (err) {
-      await writer.close().catch(() => {
-      });
-      throw err;
+      if ("abort" in writable && typeof writable.abort === "function") {
+        await writable.abort(err).catch(() => {
+        });
+      } else if (typeof writable.getWriter === "function" && !writable.locked) {
+        const w = writable.getWriter();
+        await w.abort(err).catch(() => {
+        });
+        try {
+          w.releaseLock();
+        } catch {
+        }
+      }
+      throw translateZipError(err);
     }
   }
   async function writeZipBlob(files, opts) {
@@ -11765,18 +12432,30 @@ var TimelineApp = (() => {
       useWebWorkers,
       keepOrder: true
     });
-    const prepared = files.map((file) => ({
-      name: String(file.name),
-      source: createEntryReader(file.bytes)
-    }));
-    for (const item of prepared) {
-      await writer.add(item.name, item.source, {
-        level: 0,
-        zip64,
-        useWebWorkers
+    try {
+      const prepared = files.map((file) => {
+        const name = String(file.name);
+        if (isUnsafeZipPath(name)) {
+          throw new Error(`压缩包内包含不安全的文件路径：${name}`);
+        }
+        return {
+          name,
+          source: createEntryReader(file.bytes)
+        };
       });
+      for (const item of prepared) {
+        await writer.add(item.name, item.source, {
+          level: 0,
+          zip64,
+          useWebWorkers
+        });
+      }
+      return await writer.close();
+    } catch (err) {
+      await writer.close().catch(() => {
+      });
+      throw translateZipError(err);
     }
-    return await writer.close();
   }
   async function writeZip(files, opts) {
     const blob = await writeZipBlob(files, opts);
@@ -11807,19 +12486,57 @@ var TimelineApp = (() => {
       });
       throw translateZipError(err);
     }
+    const maxEntries = opts?.maxEntries ?? DEFAULT_OPEN_MAX_ENTRIES;
+    const maxEntryBytes = opts?.maxEntryBytes ?? DEFAULT_OPEN_MAX_ENTRY_BYTES;
+    const maxTotalBytes = opts?.maxTotalBytes ?? DEFAULT_OPEN_MAX_TOTAL_BYTES;
+    const maxCompressionRatio = opts?.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO;
+    if (rawEntries.length > maxEntries) {
+      await reader.close().catch(() => {
+      });
+      throw new Error(`压缩包条目数过多（${rawEntries.length} > 上限 ${maxEntries}）`);
+    }
+    let totalReadBytes = 0;
     const entries = [];
     for (const entry of rawEntries) {
       if (!isFileEntry(entry)) continue;
+      if (isUnsafeZipPath(entry.filename)) {
+        await reader.close().catch(() => {
+        });
+        throw new Error(`压缩包内包含不安全的文件路径：${entry.filename}`);
+      }
       const fileEntry = entry;
       const readBytes = async () => {
+        const declaredSize = fileEntry.uncompressedSize;
+        const compressedSize = fileEntry.compressedSize;
+        if (declaredSize > maxEntryBytes) {
+          throw new Error(`压缩包条目「${fileEntry.filename}」解压体积超限`);
+        }
+        if (declaredSize >= RATIO_CHECK_MIN_BYTES && compressedSize > 0 && declaredSize / compressedSize > maxCompressionRatio) {
+          throw new Error(`压缩包条目「${fileEntry.filename}」压缩比异常，疑似压缩炸弹`);
+        }
+        if (totalReadBytes + declaredSize > maxTotalBytes) {
+          throw new Error("压缩包总解压体积超限");
+        }
+        let bytes;
         try {
-          return await fileEntry.getData(new Uint8ArrayWriter(), {
+          bytes = await fileEntry.getData(new Uint8ArrayWriter(), {
             checkSignature: true,
             useWebWorkers
           });
         } catch (err) {
           throw translateZipError(err, fileEntry.filename);
         }
+        if (bytes.byteLength > maxEntryBytes) {
+          throw new Error(`压缩包条目「${fileEntry.filename}」解压体积超限`);
+        }
+        if (bytes.byteLength >= RATIO_CHECK_MIN_BYTES && compressedSize > 0 && bytes.byteLength / compressedSize > maxCompressionRatio) {
+          throw new Error(`压缩包条目「${fileEntry.filename}」压缩比异常，疑似压缩炸弹`);
+        }
+        if (totalReadBytes + bytes.byteLength > maxTotalBytes) {
+          throw new Error("压缩包总解压体积超限");
+        }
+        totalReadBytes += bytes.byteLength;
+        return bytes;
       };
       entries.push({
         name: fileEntry.filename,
@@ -11840,7 +12557,13 @@ var TimelineApp = (() => {
     };
   }
   async function readZip(input, opts) {
-    const archive = await openZipArchive(input, opts);
+    const archive = await openZipArchive(input, {
+      ...opts,
+      maxEntries: opts?.maxEntries ?? DEFAULT_READ_MAX_ENTRIES,
+      maxEntryBytes: opts?.maxEntryBytes ?? DEFAULT_OPEN_MAX_ENTRY_BYTES,
+      maxTotalBytes: opts?.maxTotalBytes ?? DEFAULT_READ_MAX_TOTAL_BYTES,
+      maxCompressionRatio: opts?.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO
+    });
     try {
       const out = [];
       for (const entry of archive.entries) {
@@ -11891,17 +12614,26 @@ var TimelineApp = (() => {
   }
   function excerpt(text, words) {
     if (!text) return "";
-    const lower = text.toLowerCase();
-    let at = -1;
+    let lower = "";
+    const lowerToOrig = [];
+    for (let i2 = 0; i2 < text.length; i2++) {
+      const part = text[i2].toLowerCase();
+      for (let j = 0; j < part.length; j++) {
+        lowerToOrig.push(i2);
+      }
+      lower += part;
+    }
+    let lowerAt = -1;
     for (const word of words) {
       if (!word) continue;
       const found = lower.indexOf(word);
       if (found >= 0) {
-        at = found;
+        lowerAt = found;
         break;
       }
     }
-    if (at < 0) return text.slice(0, 60);
+    if (lowerAt < 0) return text.slice(0, 60);
+    const at = lowerToOrig[lowerAt] ?? 0;
     const start = Math.max(0, at - 20);
     const piece = text.slice(start, start + 70);
     return (start > 0 ? "…" : "") + piece + (start + 70 < text.length ? "…" : "");
@@ -11973,6 +12705,69 @@ var TimelineApp = (() => {
   // src/core/paste/parse-paste.ts
   var NODE_CLIP_PREFIX = "timeline-edit:node:";
   var BULLET_PREFIX_RE = /^[\s\u3000]*(?:[-*+]|\d+[.)]|[一二三四五六七八九十]+[、.])\s+/;
+  var LOCAL_FILE_EXTENSIONS = /* @__PURE__ */ new Set([
+    "md",
+    "markdown",
+    "txt",
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "csv",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "log",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg",
+    "bmp",
+    "ico",
+    "mp4",
+    "webm",
+    "mov",
+    "mkv",
+    "avi",
+    "mp3",
+    "wav",
+    "ogg",
+    "flac",
+    "m4a",
+    "aac",
+    "zip",
+    "rar",
+    "7z",
+    "tar",
+    "gz",
+    "ts",
+    "js",
+    "tsx",
+    "jsx",
+    "py",
+    "rs",
+    "go",
+    "java",
+    "c",
+    "cpp",
+    "h",
+    "css",
+    "scss",
+    "less",
+    "xml",
+    "sql",
+    "exe",
+    "dll",
+    "bat",
+    "ps1"
+  ]);
   function encodeNodeClipMarker(ids) {
     return NODE_CLIP_PREFIX + ids.join(",");
   }
@@ -11980,13 +12775,18 @@ var TimelineApp = (() => {
     if (typeof text !== "string" || !text.startsWith(NODE_CLIP_PREFIX)) {
       return null;
     }
-    return text.slice(NODE_CLIP_PREFIX.length).split(",").map((s) => s.trim()).filter(Boolean);
+    const ids = text.slice(NODE_CLIP_PREFIX.length).split(",").map((s) => s.trim()).filter(Boolean);
+    return ids.length > 0 ? ids : null;
   }
   function asUrl(text) {
     const trimmed = String(text ?? "").trim();
     if (!trimmed || /\s/.test(trimmed)) return null;
     if (/^https?:\/\/[^\s]+$/i.test(trimmed)) return trimmed;
     if (/^[\w-]+(\.[\w-]+)+(\/[^\s]*)?$/.test(trimmed) && !/^[a-z]:\\/i.test(trimmed)) {
+      const hostPart = trimmed.split("/")[0] ?? "";
+      const dotIdx = hostPart.lastIndexOf(".");
+      const hostExt = dotIdx >= 0 ? hostPart.slice(dotIdx + 1).toLowerCase() : "";
+      if (hostExt && LOCAL_FILE_EXTENSIONS.has(hostExt)) return null;
       return `https://${trimmed}`;
     }
     return null;
@@ -11996,7 +12796,9 @@ var TimelineApp = (() => {
     if (!trimmed || /\n/.test(trimmed)) return null;
     if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return trimmed;
     if (/^\\\\[\w.-]+\\/.test(trimmed)) return trimmed;
-    if (/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(trimmed) && trimmed.length > 1) return trimmed;
+    if (trimmed.length > 1 && /^\/(?!\/|\s)[^\r\n\x00:*?"<>|]+$/.test(trimmed) && !/\s$/.test(trimmed)) {
+      return trimmed;
+    }
     return null;
   }
   function parseOutline(text) {
@@ -12035,7 +12837,7 @@ var TimelineApp = (() => {
     const roots = [];
     const stack = [];
     for (const row of rows) {
-      const depth = Math.max(0, Math.floor(row.depth));
+      const depth = Number.isFinite(row.depth) ? Math.max(0, Math.floor(row.depth)) : 0;
       stack.length = Math.min(stack.length, depth);
       const node = {
         title: row.title,
@@ -12496,6 +13298,75 @@ var TimelineApp = (() => {
     }
     return true;
   }
+  function hashDigest(str) {
+    let h1 = 2166136261;
+    let h2 = 2654435769;
+    for (let i2 = 0; i2 < str.length; i2++) {
+      const code = str.charCodeAt(i2);
+      h1 ^= code;
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= code + (h1 >>> 16);
+      h2 = Math.imul(h2, 2246822507);
+    }
+    return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}:${str.length}`;
+  }
+  function precomputeNodeSignatures(idx) {
+    const allIds = Object.keys(idx.nodes);
+    for (const id of allIds) {
+      const node = idx.nodes[id];
+      const container = hasOwn(idx.placements, id) ? idx.placements[id]?.container ?? null : null;
+      idx.ownNodeSig.set(
+        id,
+        JSON.stringify({
+          id: node.id,
+          title: node.title,
+          body: node.body,
+          time: node.time,
+          color: node.color,
+          media: node.media,
+          links: node.links,
+          container,
+          children: node.children
+        })
+      );
+    }
+    const active = /* @__PURE__ */ new Set();
+    const stack = [];
+    for (const rootId of allIds) {
+      if (idx.subtreeSig.has(rootId)) continue;
+      stack.push({ id: rootId, expanded: false });
+      while (stack.length > 0) {
+        const frame = stack.pop();
+        if (idx.subtreeSig.has(frame.id)) continue;
+        if (!hasOwn(idx.nodes, frame.id)) continue;
+        const node = idx.nodes[frame.id];
+        if (!frame.expanded) {
+          if (active.has(frame.id)) continue;
+          active.add(frame.id);
+          stack.push({ id: frame.id, expanded: true });
+          for (let i2 = node.children.length - 1; i2 >= 0; i2--) {
+            const cid = node.children[i2];
+            if (cid && hasOwn(idx.nodes, cid) && !idx.subtreeSig.has(cid) && !active.has(cid)) {
+              stack.push({ id: cid, expanded: false });
+            }
+          }
+        } else {
+          active.delete(frame.id);
+          const own = idx.ownNodeSig.get(frame.id) ?? "";
+          let combined = own;
+          if (node.children.length > 0) {
+            const childParts = new Array(node.children.length);
+            for (let i2 = 0; i2 < node.children.length; i2++) {
+              const cid = node.children[i2];
+              childParts[i2] = idx.subtreeSig.get(cid) ?? `cycle:${cid}`;
+            }
+            combined = `${own}|[${childParts.join(",")}]`;
+          }
+          idx.subtreeSig.set(frame.id, hashDigest(combined));
+        }
+      }
+    }
+  }
   function indexProject(project) {
     const idx = {
       pages: {},
@@ -12503,7 +13374,9 @@ var TimelineApp = (() => {
       nodes: {},
       assets: {},
       containers: {},
-      placements: {}
+      placements: {},
+      ownNodeSig: /* @__PURE__ */ new Map(),
+      subtreeSig: /* @__PURE__ */ new Map()
     };
     if (!project) return idx;
     const pageIds = [];
@@ -12552,6 +13425,7 @@ var TimelineApp = (() => {
       if (!asset) continue;
       setOwn(idx.assets, id, asset);
     }
+    precomputeNodeSignatures(idx);
     return idx;
   }
   function getEntityMap(idx, type) {
@@ -12563,77 +13437,36 @@ var TimelineApp = (() => {
   function hasEntity(idx, type, id) {
     return hasOwn(getEntityMap(idx, type), id);
   }
-  function nodeSignatureObj(idx, rootId) {
-    if (!hasOwn(idx.nodes, rootId)) return null;
-    const resultMap = /* @__PURE__ */ new Map();
-    const active = /* @__PURE__ */ new Set();
-    const stack = [{ id: rootId, expanded: false }];
-    while (stack.length > 0) {
-      const frame = stack.pop();
-      if (resultMap.has(frame.id)) continue;
-      const node = hasOwn(idx.nodes, frame.id) ? idx.nodes[frame.id] : void 0;
-      if (!node) {
-        resultMap.set(frame.id, null);
-        continue;
-      }
-      if (!frame.expanded) {
-        if (active.has(frame.id)) {
-          resultMap.set(frame.id, { cycle: frame.id });
-          continue;
-        }
-        active.add(frame.id);
-        stack.push({ id: frame.id, expanded: true });
-        for (let i2 = node.children.length - 1; i2 >= 0; i2--) {
-          const cid = node.children[i2];
-          if (cid && !resultMap.has(cid) && !active.has(cid)) {
-            stack.push({ id: cid, expanded: false });
-          }
-        }
-      } else {
-        active.delete(frame.id);
-        const container = hasOwn(idx.placements, frame.id) ? idx.placements[frame.id]?.container ?? null : null;
-        const childrenSigs = node.children.map(
-          (cid) => resultMap.has(cid) ? resultMap.get(cid) : { cycle: cid }
-        );
-        resultMap.set(frame.id, {
-          title: node.title,
-          body: node.body,
-          time: node.time,
-          color: node.color,
-          media: node.media,
-          links: node.links,
-          container,
-          children: childrenSigs
-        });
-      }
-    }
-    return resultMap.get(rootId) ?? null;
-  }
-  function axisSignatureObj(idx, axisId) {
-    if (!hasOwn(idx.axes, axisId)) return null;
+  function axisSignature(idx, axisId) {
+    if (!hasOwn(idx.axes, axisId)) return "";
     const axis = idx.axes[axisId];
     const container = hasOwn(idx.placements, axisId) ? idx.placements[axisId]?.container ?? null : null;
-    return {
-      title: axis.title,
-      container,
-      nodes: axis.nodes.map((nid) => nodeSignatureObj(idx, nid))
-    };
+    const nodeSigs = axis.nodes.map((nid) => idx.subtreeSig.get(nid) ?? null);
+    return hashDigest(
+      JSON.stringify({
+        title: axis.title,
+        container,
+        nodes: nodeSigs
+      })
+    );
   }
   function entitySignature(type, id, idx) {
     if (type === "node") {
-      return JSON.stringify(nodeSignatureObj(idx, id));
+      return idx.subtreeSig.get(id) ?? "";
     }
     if (type === "axis") {
-      return JSON.stringify(axisSignatureObj(idx, id));
+      return axisSignature(idx, id);
     }
     if (type === "page") {
       if (!hasOwn(idx.pages, id)) return "";
       const page = idx.pages[id];
-      return JSON.stringify({
-        title: page.title,
-        axes: page.axes.map((ax) => axisSignatureObj(idx, ax.id)),
-        unfiled: page.unfiled.map((nid) => nodeSignatureObj(idx, nid))
-      });
+      return hashDigest(
+        JSON.stringify({
+          title: page.title,
+          axes: page.axes.map((ax) => axisSignature(idx, ax.id)),
+          unfiled: page.unfiled.map((nid) => idx.subtreeSig.get(nid) ?? null)
+        })
+      );
     }
     const asset = hasOwn(idx.assets, id) ? idx.assets[id] : void 0;
     if (!asset) return "";
@@ -12662,7 +13495,7 @@ var TimelineApp = (() => {
     if (m?.[1]) return { type: "node", id: m[1] };
     return null;
   }
-  function repairTreeStructure(pages, nodes, warnings) {
+  function repairTreeStructure(pages, nodes, warnings, handledOrphans = /* @__PURE__ */ new Set()) {
     const usedPageIds = /* @__PURE__ */ new Set();
     const uniquePages = [];
     for (const pg of pages) {
@@ -12763,6 +13596,14 @@ var TimelineApp = (() => {
       if (orphanRoots.length > 0) {
         firstPage.unfiled.push(...orphanRoots);
         visitFrom(orphanRoots);
+        for (const orphanId of orphanRoots) {
+          if (!handledOrphans.has(orphanId)) {
+            const title = nodes[orphanId]?.title || "（无标题）";
+            warnings.push(
+              `节点「${title}」原所在容器已不存在，已移入「${firstPage.title || "未命名"}」的未归类区`
+            );
+          }
+        }
       }
       while (visited.size < allNodeIds.length) {
         const cycleNodeId = allNodeIds.find((id) => !visited.has(id));
@@ -13267,20 +14108,100 @@ var TimelineApp = (() => {
         children
       });
     }
+    const referencedAssetIds = /* @__PURE__ */ new Set();
+    const refByLocal = /* @__PURE__ */ new Set();
+    const refByDraft = /* @__PURE__ */ new Set();
+    for (const nid of Object.keys(nodes)) {
+      const node = nodes[nid];
+      if (!node) continue;
+      const localNode = hasOwn(L.nodes, nid) ? L.nodes[nid] : void 0;
+      const draftNode = hasOwn(D.nodes, nid) ? D.nodes[nid] : void 0;
+      for (const m of node.media) {
+        referencedAssetIds.add(m.asset);
+        if (localNode?.media.some((lm) => lm.asset === m.asset)) {
+          refByLocal.add(m.asset);
+        }
+        if (draftNode?.media.some((dm) => dm.asset === m.asset)) {
+          refByDraft.add(m.asset);
+        }
+      }
+    }
+    const allAssetIds = /* @__PURE__ */ new Set([
+      ...Object.keys(kept.asset),
+      ...referencedAssetIds
+    ]);
     const assets = {};
-    for (const aid of Object.keys(kept.asset)) {
-      if (!kept.asset[aid]) continue;
-      const af = hasOwn(assetFields, aid) ? assetFields[aid] : void 0;
+    for (const aid of allAssetIds) {
+      if (kept.asset[aid]) {
+        const af = hasOwn(assetFields, aid) ? assetFields[aid] : void 0;
+        setOwn(assets, aid, {
+          name: typeof af?.name === "string" && af.name ? af.name : aid,
+          mime: typeof af?.mime === "string" ? af.mime : "",
+          mode: af?.mode === "path" ? "path" : "embed",
+          path: typeof af?.path === "string" ? af.path : "",
+          file: typeof af?.file === "string" ? af.file : ""
+        });
+        continue;
+      }
+      if (!referencedAssetIds.has(aid)) continue;
+      const candidate = (refByLocal.has(aid) && hasEntity(L, "asset", aid) ? L.assets[aid] : void 0) ?? (refByDraft.has(aid) && hasEntity(D, "asset", aid) ? D.assets[aid] : void 0) ?? (hasEntity(L, "asset", aid) ? L.assets[aid] : void 0) ?? (hasEntity(D, "asset", aid) ? D.assets[aid] : void 0) ?? (hasEntity(B, "asset", aid) ? B.assets[aid] : void 0);
+      if (!candidate) continue;
       setOwn(assets, aid, {
-        name: typeof af?.name === "string" && af.name ? af.name : aid,
-        mime: typeof af?.mime === "string" ? af.mime : "",
-        mode: af?.mode === "path" ? "path" : "embed",
-        path: typeof af?.path === "string" ? af.path : "",
-        file: typeof af?.file === "string" ? af.file : ""
+        name: candidate.name || aid,
+        mime: candidate.mime || "",
+        mode: candidate.mode === "path" ? "path" : "embed",
+        path: candidate.path || "",
+        file: candidate.file || ""
       });
     }
     const warnings = [];
-    repairTreeStructure(pages, nodes, warnings);
+    const handledOrphans = /* @__PURE__ */ new Set();
+    const ensureFirstPage = () => {
+      if (pages.length === 0) {
+        const fallback = emptyProject(nowIso3);
+        pages.push(...fallback.pages);
+        warnings.push("合并后没有任何页面，已自动补一个空页面");
+      }
+      return pages[0];
+    };
+    const placedAxisIds = /* @__PURE__ */ new Set();
+    for (const pg of pages) {
+      for (const ax of pg.axes) {
+        placedAxisIds.add(ax.id);
+      }
+    }
+    for (const aid of Object.keys(kept.axis)) {
+      if (!kept.axis[aid] || placedAxisIds.has(aid)) continue;
+      const firstPage = ensureFirstPage();
+      const aNodesKey = `axis:${aid}:nodes`;
+      const aNodes = (hasOwn(mergedLists, aNodesKey) ? mergedLists[aNodesKey] ?? [] : []).filter(
+        (nid) => isKept("node", nid)
+      );
+      const af = hasOwn(axisFields, aid) ? axisFields[aid] : void 0;
+      const axisTitle = typeof af?.title === "string" && af.title || nameOf("axis", aid);
+      firstPage.axes.push({ id: aid, title: axisTitle, nodes: aNodes });
+      placedAxisIds.add(aid);
+      warnings.push(
+        `时间轴「${axisTitle}」原所在页面已删除，已自动移入「${firstPage.title || "未命名"}」`
+      );
+    }
+    for (const nid of Object.keys(nodes)) {
+      const targetKey = hasOwn(resolvedContainer.node, nid) ? resolvedContainer.node[nid] ?? null : null;
+      if (!targetKey) continue;
+      const owner = ownerOfContainer(targetKey);
+      if (!owner || isKept(owner.type, owner.id)) continue;
+      const firstPage = ensureFirstPage();
+      const pb = hasOwn(B.placements, nid) ? B.placements[nid]?.container ?? null : null;
+      const isMoved = pb !== null && pb !== targetKey;
+      const title = nodes[nid]?.title || "（无标题）";
+      const ownerLabel = owner.type === "axis" ? "时间轴" : owner.type === "page" ? "页面" : "父节点";
+      firstPage.unfiled.push(nid);
+      handledOrphans.add(nid);
+      warnings.push(
+        `节点「${title}」${isMoved ? "移入" : "原所在"}的${ownerLabel}已删除，已移入「${firstPage.title || "未命名"}」的未归类区`
+      );
+    }
+    repairTreeStructure(pages, nodes, warnings, handledOrphans);
     const usedAssets = /* @__PURE__ */ new Set();
     for (const nid of Object.keys(nodes)) {
       const node = nodes[nid];
@@ -13302,6 +14223,7 @@ var TimelineApp = (() => {
     const localView = local.viewState;
     const view = draftView?.view === "horizontal" || draftView?.view === "vertical" ? draftView.view : localView?.view === "horizontal" ? "horizontal" : "vertical";
     const connector = connectorStyle(draftView?.connector ?? localView?.connector);
+    const theme = nodeThemeId(draftView?.theme ?? localView?.theme);
     const firstPageId = pages[0].id;
     const activePage = draftView?.activePage && pages.some((p) => p.id === draftView.activePage) ? draftView.activePage : localView?.activePage && pages.some((p) => p.id === localView.activePage) ? localView.activePage : firstPageId;
     const collapsed = {};
@@ -13311,11 +14233,30 @@ var TimelineApp = (() => {
         setOwn(collapsed, nid, true);
       }
     }
+    const validAxisIds = /* @__PURE__ */ new Set();
+    for (const pg of pages) {
+      for (const ax of pg.axes) {
+        validAxisIds.add(ax.id);
+      }
+    }
+    const favoriteAxes = [];
+    const seenFav = /* @__PURE__ */ new Set();
+    for (const list2 of [draftView?.favoriteAxes, localView?.favoriteAxes]) {
+      if (!Array.isArray(list2)) continue;
+      for (const id of list2) {
+        if (typeof id === "string" && validAxisIds.has(id) && !seenFav.has(id)) {
+          seenFav.add(id);
+          favoriteAxes.push(id);
+        }
+      }
+    }
     const viewState = {
       view,
       activePage,
       connector,
-      collapsed
+      collapsed,
+      theme,
+      favoriteAxes
     };
     const assembled = {
       format: FORMAT,
@@ -13433,350 +14374,6 @@ var TimelineApp = (() => {
         used.clear();
       }
     };
-  }
-
-  // src/core/markdown/escape.ts
-  var LINK_LABEL = "**链接：**";
-  var MEDIA_LABEL = "**媒体：**";
-  var LINK_LABEL_RE = /^\*\*(链接|媒体)[：:]?\*\*$/;
-  var MEDIA_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|ogv|mkv|mp3|wav|ogg|m4a|aac|flac|opus)$/i;
-  var ESCAPE_HEAD_RE = /^( {0,3})([#>`~=+\-*_\\\[!<])/;
-  var ESCAPE_BODY_RE = /^( {0,3})\\([#>`~=+\-*_\\\[!<])/;
-  var BROKEN_LINK_PREFIX = "〔失效链接：";
-  var BROKEN_LINK_SUFFIX = "〕";
-  var BROKEN_LINK_RE = /^([\s\S]*?)〔失效链接：([\s\S]+)〕$/;
-  function normalizeNewlines(text) {
-    return String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  }
-  function trimBlankLines(text) {
-    const lines = text.split("\n");
-    while (lines.length > 0 && !(lines[0] ?? "").trim()) lines.shift();
-    while (lines.length > 0 && !(lines[lines.length - 1] ?? "").trim()) lines.pop();
-    return lines.join("\n");
-  }
-  function stripMdExt(name) {
-    return String(name ?? "").replace(/\.(md|markdown)$/i, "");
-  }
-  function isMarkdownName(name) {
-    return /\.(md|markdown)$/i.test(String(name ?? ""));
-  }
-  function baseName(name) {
-    const parts = String(name ?? "").replace(/\\/g, "/").split("/");
-    return parts[parts.length - 1] ?? "";
-  }
-  function cleanEntryName(name) {
-    return String(name ?? "").replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
-  }
-  function mediaKindFromName(name) {
-    const kind = mediaKind(guessMime(name));
-    return kind === "other" ? "file" : kind;
-  }
-  function escapeHeadingTitle(title) {
-    const s = String(title ?? "").replace(/\r\n?/g, " ").replace(/\n/g, " ").trim();
-    return s.replace(/([ \t])(#+)([ \t]*)$/, "$1\\$2$3");
-  }
-  function unescapeHeadingTitle(title) {
-    return String(title ?? "").replace(/\\#/g, "#");
-  }
-  function escapeLinkText(text) {
-    return String(text ?? "").replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]").replace(/\r\n?/g, " ").replace(/\n/g, " ");
-  }
-  function unescapeLinkText(text) {
-    const s = String(text ?? "");
-    let out = "";
-    for (let i2 = 0; i2 < s.length; i2++) {
-      const ch = s.charAt(i2);
-      if (ch === "\\" && i2 + 1 < s.length) {
-        const next = s.charAt(i2 + 1);
-        if (next === "\\" || next === "[" || next === "]") {
-          out += next;
-          i2++;
-          continue;
-        }
-      }
-      out += ch;
-    }
-    return out;
-  }
-  function escapePlainLine(line) {
-    const m = ESCAPE_HEAD_RE.exec(line);
-    if (!m) return line;
-    const lead = m[1] ?? "";
-    return `${lead}\\${line.slice(lead.length)}`;
-  }
-  function unescapePlainLine(line) {
-    const m = ESCAPE_BODY_RE.exec(line);
-    if (!m) return line;
-    const lead = m[1] ?? "";
-    return `${lead}${line.slice(lead.length + 1)}`;
-  }
-  function escapeMarkdownBody(text) {
-    return String(text ?? "").replace(/\r\n?/g, "\n").split("\n").map(escapePlainLine).join("\n");
-  }
-  function unescapeMarkdownBody(text) {
-    return String(text ?? "").replace(/\r\n?/g, "\n").split("\n").map(unescapePlainLine).join("\n");
-  }
-  function renderDowngradedTitle(title) {
-    const t3 = String(title || "未命名节点").replace(/\r\n?/g, " ").replace(/\n/g, " ").replace(/\*/g, "\\*");
-    const line = `**${t3}**`;
-    return LINK_LABEL_RE.test(line) ? `\\${line}` : line;
-  }
-  function formatTargetLocation(info) {
-    if (info.kind === "node") {
-      const where = info.unfiled ? "未归类节点" : info.axisTitle ? `时间轴《${info.axisTitle}》${info.pageTitle ? `（页面《${info.pageTitle}》）` : ""}` : "";
-      return `节点「${info.title}」${where ? `（${where}）` : ""}`;
-    }
-    return `时间轴《${info.axisTitle || info.title}》${info.pageTitle ? `（页面《${info.pageTitle}》）` : ""}`;
-  }
-  function formatBrokenLinkReason(detail) {
-    switch (detail.kind) {
-      case "deep-target":
-        return `目标已降级为正文 → 节点「${detail.targetTitle}」（时间轴《${detail.targetAxisTitle}》）`;
-      case "broken-node":
-        return "目标节点不存在";
-      case "external-node":
-        return `目标未导出 → ${formatTargetLocation({
-          kind: "node",
-          title: detail.targetTitle,
-          axisTitle: detail.targetAxisTitle,
-          pageTitle: detail.targetPageTitle,
-          unfiled: detail.targetUnfiled
-        })}`;
-      case "external-axis":
-        return `目标未导出 → ${formatTargetLocation({
-          kind: "axis",
-          title: detail.targetAxisTitle,
-          axisTitle: detail.targetAxisTitle,
-          pageTitle: detail.targetPageTitle
-        })}`;
-      case "unimported-file":
-        return `目标文件未一并导入（${detail.path}）`;
-      case "missing-anchor":
-        return `找不到标题锚点 #${detail.slug}`;
-      case "missing-file-anchor":
-        return `目标文件中找不到标题锚点 #${detail.slug}`;
-      case "self-link":
-        return "不能链接到节点自身";
-      case "empty-target":
-        return "链接地址为空";
-      case "unknown-type":
-        return "未知的链接类型";
-    }
-  }
-  function formatBrokenLinkText(label, reasonOrDetail) {
-    const reason = typeof reasonOrDetail === "string" ? reasonOrDetail : formatBrokenLinkReason(reasonOrDetail);
-    return `${label}${BROKEN_LINK_PREFIX}${reason}${BROKEN_LINK_SUFFIX}`;
-  }
-  function isBrokenLinkText(text) {
-    return parseBrokenLinkText(text) !== null;
-  }
-  function parseBrokenLinkText(text) {
-    const s = String(text ?? "");
-    const m = BROKEN_LINK_RE.exec(s);
-    if (!m || !m[2]) return null;
-    return {
-      label: m[1] ?? "",
-      reason: m[2]
-    };
-  }
-  function encodeDestPath(path) {
-    return String(path ?? "").split("/").map((seg) => {
-      if (seg === "." || seg === "..") return seg;
-      return seg.replace(/%/g, "%25").replace(/[ ()<>#?\[\]`"]/g, (ch) => {
-        return `%${`0${ch.charCodeAt(0).toString(16).toUpperCase()}`.slice(-2)}`;
-      });
-    }).join("/");
-  }
-  function decodeDestPath(dest) {
-    const s = String(dest ?? "");
-    try {
-      return decodeURIComponent(s);
-    } catch {
-      return s;
-    }
-  }
-  function encodeWebDest(url) {
-    return String(url ?? "").trim().replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
-  }
-  function normalizeWebTarget(target) {
-    const s = String(target ?? "").trim();
-    if (!s) return "";
-    if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
-    return `https://${s.replace(/^\/+/, "")}`;
-  }
-  function encodePathForUrl(path) {
-    return String(path || "").replace(/\\/g, "/").split("/").map((seg, i2) => {
-      if (i2 === 0 && /^[A-Za-z]:$/.test(seg)) return seg;
-      return encodeURIComponent(seg);
-    }).join("/");
-  }
-  function toFileUrl(path) {
-    const p = String(path ?? "").replace(/\\/g, "/");
-    if (/^[A-Za-z]:\//.test(p)) return `file:///${encodePathForUrl(p)}`;
-    if (p.startsWith("//")) return `file:${encodePathForUrl(p)}`;
-    if (p.startsWith("/")) return `file://${encodePathForUrl(p)}`;
-    return `file:///${encodePathForUrl(p)}`;
-  }
-  function fromFileUrl(dest) {
-    const raw = String(dest ?? "");
-    const host = /^file:\/\/([^/].*)$/i.exec(raw);
-    if (host && host[1]) {
-      return `\\\\${decodeDestPath(host[1]).replace(/\//g, "\\")}`;
-    }
-    let s = raw.replace(/^file:\/\//i, "");
-    if (s.startsWith("/")) s = s.slice(1);
-    const decoded = decodeDestPath(s);
-    if (/^[A-Za-z]:\//.test(decoded)) return decoded.replace(/\//g, "\\");
-    return decoded.startsWith("/") ? decoded : `/${decoded}`;
-  }
-  function isAbsoluteLocalPath(dest) {
-    const s = String(dest ?? "");
-    return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\/.test(s) || s.startsWith("/") && !s.startsWith("//");
-  }
-  function relativePath(fromFile, toFile) {
-    const fromDir = String(fromFile || "").split("/").slice(0, -1);
-    const to = String(toFile || "").split("/");
-    let common = 0;
-    while (common < fromDir.length && common < to.length - 1 && fromDir[common] === to[common]) {
-      common++;
-    }
-    const up = fromDir.length - common;
-    const out = [];
-    for (let i2 = 0; i2 < up; i2++) out.push("..");
-    const rest = to.slice(common).join("/");
-    return `${out.length > 0 ? `${out.join("/")}/` : "./"}${rest}`;
-  }
-  function resolveRelativePath(fromFile, rel) {
-    const base = String(fromFile || "").split("/").slice(0, -1);
-    const parts = String(rel || "").replace(/\\/g, "/").split("/");
-    for (const part of parts) {
-      if (!part || part === ".") continue;
-      if (part === "..") base.pop();
-      else base.push(part);
-    }
-    return base.join("/");
-  }
-  function parseInlineLinkAt(text, start) {
-    const image = text.charAt(start) === "!";
-    const open = image ? start + 1 : start;
-    if (text.charAt(open) !== "[") return null;
-    let i2 = open + 1;
-    let label = "";
-    let closed = false;
-    for (; i2 < text.length; i2++) {
-      const ch = text.charAt(i2);
-      if (ch === "\\" && i2 + 1 < text.length) {
-        label += ch + text.charAt(i2 + 1);
-        i2++;
-        continue;
-      }
-      if (ch === "[") return null;
-      if (ch === "]") {
-        closed = true;
-        break;
-      }
-      label += ch;
-    }
-    if (!closed) return null;
-    i2++;
-    if (text.charAt(i2) !== "(") return null;
-    i2++;
-    while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
-    let dest = "";
-    if (text.charAt(i2) === "<") {
-      i2++;
-      let angleClosed = false;
-      for (; i2 < text.length; i2++) {
-        const ac = text.charAt(i2);
-        if (ac === "\\" && i2 + 1 < text.length) {
-          dest += text.charAt(i2 + 1);
-          i2++;
-          continue;
-        }
-        if (ac === ">") {
-          angleClosed = true;
-          i2++;
-          break;
-        }
-        if (ac === "\n") return null;
-        dest += ac;
-      }
-      if (!angleClosed) return null;
-    } else {
-      let depth = 0;
-      for (; i2 < text.length; i2++) {
-        const c = text.charAt(i2);
-        if (c === "\\" && i2 + 1 < text.length) {
-          dest += text.charAt(i2 + 1);
-          i2++;
-          continue;
-        }
-        if (c === "(") {
-          depth++;
-          dest += c;
-          continue;
-        }
-        if (c === ")") {
-          if (depth === 0) break;
-          depth--;
-          dest += c;
-          continue;
-        }
-        if (/\s/.test(c)) break;
-        dest += c;
-      }
-    }
-    while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
-    const q = text.charAt(i2);
-    if (q === '"' || q === "'") {
-      i2++;
-      while (i2 < text.length && text.charAt(i2) !== q) {
-        if (text.charAt(i2) === "\\" && i2 + 1 < text.length) i2++;
-        i2++;
-      }
-      if (text.charAt(i2) === q) i2++;
-      while (text.charAt(i2) === " " || text.charAt(i2) === "	") i2++;
-    }
-    if (text.charAt(i2) !== ")") return null;
-    i2++;
-    return { image, label, dest, start, end: i2 };
-  }
-  function parseLinkLine(line) {
-    const trimmed = String(line || "").trim();
-    if (!trimmed) return null;
-    const parsed = parseInlineLinkAt(trimmed, 0);
-    if (!parsed) return null;
-    if (trimmed.slice(parsed.end).trim()) return null;
-    return parsed;
-  }
-  function findInlineRefs(text) {
-    const out = [];
-    let i2 = 0;
-    while (i2 < text.length) {
-      const ch = text.charAt(i2);
-      if ((ch === "!" || ch === "[") && (i2 === 0 || text.charAt(i2 - 1) !== "\\")) {
-        const parsed = parseInlineLinkAt(text, i2);
-        if (parsed) {
-          out.push(parsed);
-          i2 = parsed.end;
-          continue;
-        }
-      }
-      i2++;
-    }
-    return out;
-  }
-  function isLocalMediaDest(dest) {
-    const d = String(dest ?? "");
-    if (/^(https?:|data:|blob:)/i.test(d)) return false;
-    const clean = d.split("#")[0]?.split("?")[0] ?? "";
-    return MEDIA_EXT_RE.test(clean);
-  }
-  function mediaKindFromLabel(label) {
-    const s = String(label ?? "").trim();
-    if (/^视频(?:[：:]|$)/.test(s)) return "video";
-    if (/^音频(?:[：:]|$)/.test(s)) return "audio";
-    return "";
   }
 
   // src/core/markdown/export.ts
@@ -14108,6 +14705,14 @@ var TimelineApp = (() => {
     const escapedLabel = escapeLinkText(label);
     if (link2.type === "web") {
       const url = normalizeWebTarget(link2.target);
+      if (!url) {
+        const reason2 = formatBrokenLinkReason({ kind: "empty-target" });
+        return {
+          invalid: true,
+          text: formatBrokenLinkText(label, reason2),
+          reason: reason2
+        };
+      }
       return { invalid: false, markdown: `[${escapedLabel}](${encodeWebDest(url)})` };
     }
     if (link2.type === "file") {
@@ -16591,10 +17196,16 @@ ${text}</tr>
   }
   function inspectMarkdownZipEntries(entries) {
     const list2 = [];
+    const seenPaths = /* @__PURE__ */ new Set();
     for (const entry of entries) {
       const name = cleanEntryName(entry.name);
       if (!name || name.endsWith("/")) continue;
       if (shouldIgnoreEntry(name)) continue;
+      const key = name.toLowerCase();
+      if (seenPaths.has(key)) {
+        throw new Error(`压缩包内存在路径冲突的重复文件：${name}`);
+      }
+      seenPaths.add(key);
       list2.push({ name, bytes: entry.bytes });
     }
     if (list2.length === 0) {
@@ -16755,6 +17366,7 @@ ${text}</tr>
     }
     const bodyLines = [];
     const bodyTail = [];
+    const pendingBlanks = [];
     const links = [];
     let media = [];
     let mode = "body";
@@ -16762,8 +17374,15 @@ ${text}</tr>
     const rawMediaCandidates = /* @__PURE__ */ new Set();
     for (const line of lines) {
       if (fence) {
-        if (mode === "body") bodyLines.push(line);
-        else bodyTail.push(line);
+        if (mode === "body") {
+          bodyLines.push(line);
+        } else {
+          if (pendingBlanks.length > 0) {
+            bodyTail.push(...pendingBlanks);
+            pendingBlanks.length = 0;
+          }
+          bodyTail.push(line);
+        }
         if (isClosingFence(line, fence)) fence = null;
         continue;
       }
@@ -16774,15 +17393,20 @@ ${text}</tr>
         continue;
       }
       const trimmed = line.trim();
-      const labelMatch = LINK_LABEL_RE.exec(trimmed);
+      const labelMatch = LINK_LABEL_RE.exec(line);
       if (labelMatch) {
+        pendingBlanks.length = 0;
         mode = labelMatch[1] === "媒体" ? "media" : "links";
         continue;
       }
       if (mode === "media") {
-        if (!trimmed) continue;
+        if (!trimmed) {
+          if (bodyTail.length > 0) pendingBlanks.push(line);
+          continue;
+        }
         const parsedMedia = parseLinkLine(trimmed);
         if (parsedMedia) {
+          pendingBlanks.length = 0;
           let kind;
           let caption;
           if (parsedMedia.image) {
@@ -16802,22 +17426,34 @@ ${text}</tr>
             inSection: true
           });
         } else {
+          if (pendingBlanks.length > 0) {
+            bodyTail.push(...pendingBlanks);
+            pendingBlanks.length = 0;
+          }
           bodyTail.push(line);
         }
         continue;
       }
       if (mode === "links") {
-        if (!trimmed) continue;
+        if (!trimmed) {
+          if (bodyTail.length > 0) pendingBlanks.push(line);
+          continue;
+        }
         const bullet2 = /^[-*+]\s+(.*)$/.exec(trimmed);
         if (bullet2 && bullet2[1] !== void 0) {
           const parsedLink = parseLinkLine(bullet2[1]);
           if (parsedLink && !parsedLink.image) {
+            pendingBlanks.length = 0;
             links.push({
               label: unescapeLinkText(parsedLink.label),
               dest: parsedLink.dest
             });
             continue;
           }
+        }
+        if (pendingBlanks.length > 0) {
+          bodyTail.push(...pendingBlanks);
+          pendingBlanks.length = 0;
         }
         bodyTail.push(line);
         continue;
@@ -17082,7 +17718,12 @@ ${tail}` : tail;
       return { ok: true, link: { type: "file", target: dest, label } };
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(dest)) {
-      return { ok: true, link: { type: "web", target: dest, label } };
+      const restored = dest.replace(/%28/gi, "(").replace(/%29/gi, ")");
+      const cleaned = sanitizeWebTarget(restored);
+      if (!cleaned) {
+        return { ok: false, reason: "不支持的链接协议（仅允许 http/https）" };
+      }
+      return { ok: true, link: { type: "web", target: cleaned, label } };
     }
     const hashAt = dest.indexOf("#");
     const pathPart = hashAt >= 0 ? dest.slice(0, hashAt) : dest;
@@ -17445,6 +18086,7 @@ ${annotation}` : annotation;
     "Ctrl+Shift+N",
     "Ctrl+Tab",
     "Ctrl+Shift+Tab",
+    "Ctrl+F5",
     "Alt+F4",
     "F5",
     "F11",
@@ -17599,6 +18241,13 @@ ${annotation}` : annotation;
       if (bound && normalizeCombo(bound) === c) {
         return action.id;
       }
+      if (action.aliases) {
+        for (const alias of action.aliases) {
+          if (normalizeCombo(alias) === c) {
+            return action.id;
+          }
+        }
+      }
     }
     return null;
   }
@@ -17734,11 +18383,10 @@ ${annotation}` : annotation;
     return safeParse(PlainObjectSchema2, val).success;
   }
   function clampNumber(value, min, max, fallback) {
-    const n3 = Number(value);
-    if (!Number.isFinite(n3)) return fallback;
-    if (n3 < min) return min;
-    if (n3 > max) return max;
-    return n3;
+    if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
   }
   function normalizeRole(raw, fallback) {
     const obj = isPlainObject4(raw) ? raw : {};
@@ -17762,7 +18410,7 @@ ${annotation}` : annotation;
       const id = typeof item.id === "string" ? item.id.trim() : "";
       const file = typeof item.file === "string" ? item.file.trim() : "";
       if (!id || !file || seen.has(id)) continue;
-      if (/[\\/]|\.\./.test(file)) continue;
+      if (/[\\/:]|\.\./.test(file)) continue;
       const format = typeof item.format === "string" ? item.format.toLowerCase() : "";
       if (!isAllowedFontFormat(format)) continue;
       const size = Math.max(0, Math.round(Number(item.size) || 0));
@@ -17819,19 +18467,36 @@ ${annotation}` : annotation;
     const shortcuts = base.shortcuts;
     if (isPlainObject4(obj.shortcuts)) {
       const rawShortcuts = obj.shortcuts;
+      const accepted = {};
+      for (const action of SHORTCUT_ACTIONS) {
+        if (!hasOwn(rawShortcuts, action.id)) {
+          setOwn(accepted, action.id, action.defaultKey);
+          continue;
+        }
+        const value = rawShortcuts[action.id];
+        if (value === null || value === "") {
+          setOwn(accepted, action.id, null);
+        }
+      }
       for (const action of SHORTCUT_ACTIONS) {
         if (!hasOwn(rawShortcuts, action.id)) continue;
         const value = rawShortcuts[action.id];
-        if (value === null || value === "") {
-          setOwn(shortcuts, action.id, null);
-          continue;
+        if (value === null || value === "") continue;
+        const check = typeof value === "string" ? validateShortcutBinding(action.id, value, accepted) : { ok: false };
+        if (check.ok && check.combo !== null) {
+          setOwn(accepted, action.id, check.combo);
+        } else {
+          const fallbackCheck = validateShortcutBinding(action.id, action.defaultKey, accepted);
+          setOwn(
+            accepted,
+            action.id,
+            fallbackCheck.ok ? action.defaultKey : null
+          );
         }
-        const normalized = normalizeCombo(value);
-        setOwn(
-          shortcuts,
-          action.id,
-          normalized || action.defaultKey
-        );
+      }
+      for (const action of SHORTCUT_ACTIONS) {
+        const resolved = hasOwn(accepted, action.id) ? accepted[action.id] ?? null : null;
+        setOwn(shortcuts, action.id, resolved);
       }
     }
     const rawTypo = isPlainObject4(obj.typography) ? obj.typography : {};
@@ -18121,10 +18786,10 @@ ${annotation}` : annotation;
   }
   function isInteractiveControl(target) {
     if (target instanceof Element) {
-      return Boolean(target.closest("button, a"));
+      return Boolean(target.closest('button, a, [role="separator"]'));
     }
     if (target instanceof Node && target.parentElement) {
-      return Boolean(target.parentElement.closest("button, a"));
+      return Boolean(target.parentElement.closest('button, a, [role="separator"]'));
     }
     return false;
   }
@@ -18176,6 +18841,7 @@ ${annotation}` : annotation;
     }
     store.select(nodeId);
     canvasView.scrollToNode(nodeId);
+    canvasView.focusSelectedCard();
     bus.emit("focus-node", { nodeId, from: opts?.from ?? null });
     return true;
   }
@@ -18192,7 +18858,12 @@ ${annotation}` : annotation;
   }
   function followLink(store, dialog, toast, canvasView, link2, fromNodeId) {
     if (link2.type === "web") {
-      const url = /^https?:\/\//i.test(link2.target) ? link2.target : `https://${link2.target}`;
+      const cleaned = sanitizeWebTarget(link2.target);
+      if (!cleaned) {
+        toast.show("链接协议不安全或地址无效，已拒绝打开", { kind: "warn" });
+        return;
+      }
+      const url = /^https?:/i.test(cleaned) ? cleaned : `https://${cleaned.replace(/^\/+/, "")}`;
       window.open(url, "_blank", "noopener");
       return;
     }
@@ -18369,6 +19040,7 @@ ${annotation}` : annotation;
     function openAxisContextMenu(ev, axisId) {
       const found = store.findAxis(axisId);
       if (!found) return;
+      const isFav = store.isFavoriteAxis(axisId);
       const items = [
         {
           label: "在末尾新增节点",
@@ -18386,6 +19058,13 @@ ${annotation}` : annotation;
         {
           label: "重命名",
           onClick: () => deps.renameAxis(axisId)
+        },
+        {
+          label: isFav ? "取消收藏" : "收藏时间轴",
+          onClick: () => {
+            const nowFav = store.toggleFavoriteAxis(axisId);
+            toast.show(nowFav ? `已收藏时间轴「${found.axis.title || "未命名时间轴"}」` : "已取消收藏");
+          }
         },
         { separator: true },
         {
@@ -18480,7 +19159,9 @@ ${annotation}` : annotation;
   var INTERACTIVE_BLOCKED_ACTIONS = /* @__PURE__ */ new Set([
     "node.addAfter",
     "node.addChild",
-    "node.delete"
+    "node.delete",
+    "node.moveUp",
+    "node.moveDown"
   ]);
   function attachKeyboardAndPaste(deps) {
     const { canvasEl, store, canvasView, dialog, toast, menu, searchModal } = deps;
@@ -18690,6 +19371,7 @@ ${annotation}` : annotation;
         return;
       }
       if (action === "node.moveUp" || action === "node.moveDown") {
+        if (isInteractiveControl(ev.target)) return;
         ev.preventDefault();
         if (nodeId && store.findNode(nodeId)) {
           moveSelectedByKeyboard(action === "node.moveUp" ? -1 : 1);
@@ -19086,6 +19768,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/canvas/rename.ts
+  var isImeComposing = (ev) => ev.isComposing || ev.keyCode === 229;
   function escapeAttrValue(value) {
     if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
       return CSS.escape(value);
@@ -19134,6 +19817,7 @@ ${annotation}` : annotation;
         return changed;
       }
       input.addEventListener("keydown", (event) => {
+        if (isImeComposing(event)) return;
         if (event.key === "Enter") {
           event.preventDefault();
           finish(true);
@@ -19196,7 +19880,7 @@ ${annotation}` : annotation;
         { width: `${widthPx}px` },
         (trimmed) => {
           if (trimmed !== originalTitle && store.findAxis(axisId)) {
-            return store.setAxisTitle(axisId, trimmed);
+            return store.setAxisTitle(axisId, trimmed, "action");
           }
           return false;
         },
@@ -19870,10 +20554,13 @@ ${annotation}` : annotation;
     const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule());
     function renderAxis(axis, orientation) {
       const selected = store.selection.axisId === axis.id;
+      const isFav = store.isFavoriteAxis(axis.id);
       const body = h(
         "ol",
         { class: "axis-body" },
-        axis.nodes.map((nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index), false))
+        axis.nodes.map(
+          (nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), false)
+        )
       );
       if (axis.nodes.length === 0) {
         body.appendChild(h("li", { class: "axis-empty" }, "还没有节点"));
@@ -19907,6 +20594,21 @@ ${annotation}` : annotation;
               }
             },
             axis.title || "未命名时间轴"
+          ),
+          h(
+            "button",
+            {
+              class: `axis-fav-btn${isFav ? " is-fav" : ""}`,
+              type: "button",
+              title: isFav ? "取消收藏这条时间轴" : "收藏这条时间轴",
+              "aria-label": isFav ? `取消收藏「${axis.title || "未命名时间轴"}」` : `收藏「${axis.title || "未命名时间轴"}」`,
+              "aria-pressed": String(isFav),
+              onclick: (event) => {
+                event.stopPropagation();
+                store.toggleFavoriteAxis(axis.id);
+              }
+            },
+            isFav ? "★" : "☆"
           ),
           h("span", { class: "axis-count" }, `${axis.nodes.length} 个顶层节点`),
           h(
@@ -19944,7 +20646,9 @@ ${annotation}` : annotation;
       const body = h(
         "ol",
         { class: "axis-body unfiled-body" },
-        ids.map((nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index), true))
+        ids.map(
+          (nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), true)
+        )
       );
       const head = h("div", { class: "axis-head" }, [
         h("span", { class: "axis-title unfiled-title" }, "未归类"),
@@ -20264,17 +20968,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/panel/panel.ts
-  var COLOR_LABELS = [
-    "自动",
-    "珊瑚红",
-    "杏橙",
-    "鹅黄",
-    "薄荷绿",
-    "天蓝",
-    "淡紫",
-    "粉",
-    "青灰"
-  ];
+  var isImeComposing2 = (ev) => ev.isComposing || ev.keyCode === 229;
   var KIND_LABEL2 = {
     image: "图片",
     video: "视频",
@@ -20347,10 +21041,11 @@ ${annotation}` : annotation;
     );
   }
   function autoColorOf(store, nodeId) {
+    const theme = store.viewState.theme;
     const loc = store.locate(nodeId);
-    if (!loc) return branchColor(0);
+    if (!loc) return branchColor(0, theme);
     const found = store.findAxis(loc.axisId);
-    if (!found) return branchColor(0);
+    if (!found) return branchColor(0, theme);
     let top = nodeId;
     const visited = /* @__PURE__ */ new Set();
     while (!visited.has(top)) {
@@ -20360,15 +21055,17 @@ ${annotation}` : annotation;
       top = current2.parentId;
     }
     const index = found.axis.nodes.indexOf(top);
-    return branchColor(index >= 0 ? index : 0);
+    return branchColor(index >= 0 ? index : 0, theme);
   }
-  function swatchRow(current2, autoColor, onPick) {
+  function swatchRow(current2, autoColor, themeId, onPick) {
+    const choices = colorChoicesForTheme(themeId);
+    const labels = colorLabelsForTheme(themeId);
     return h(
       "div",
       { class: "swatches" },
-      COLOR_CHOICES.map((value, i2) => {
+      choices.map((value, i2) => {
         const shown = value || autoColor;
-        const colorLabel = COLOR_LABELS[i2] ?? shown;
+        const colorLabel = labels[i2] ?? shown;
         return h("button", {
           class: "swatch" + (current2 === value ? " is-active" : "") + (value ? "" : " swatch-auto"),
           type: "button",
@@ -20649,11 +21346,15 @@ ${annotation}` : annotation;
           target,
           label: draft.label
         };
-        if (store.addLink(draft.nodeId, candidate)) {
-          draftLink = null;
+        const prevDraft = draftLink;
+        draftLink = null;
+        if (!store.addLink(draft.nodeId, candidate)) {
+          draftLink = prevDraft;
+          render();
         }
       }
       function onEnter(ev) {
+        if (isImeComposing2(ev)) return;
         if (ev.key === "Enter") {
           ev.preventDefault();
           submitDraft();
@@ -20798,7 +21499,7 @@ ${annotation}` : annotation;
         ),
         field(
           "标记色",
-          swatchRow(node.color, autoColorOf(store, node.id), (value) => {
+          swatchRow(node.color, autoColorOf(store, node.id), store.viewState.theme, (value) => {
             store.setField(node.id, "color", value, "panel");
           }),
           "默认跟随所在分支的颜色；可以单独指定"
@@ -20931,7 +21632,7 @@ ${annotation}` : annotation;
         ),
         field(
           "统一标记色",
-          swatchRow("", branchColor(0), (value) => {
+          swatchRow("", branchColor(0, store.viewState.theme), store.viewState.theme, (value) => {
             store.setColorForNodes(idList, value);
           })
         ),
@@ -20984,6 +21685,7 @@ ${annotation}` : annotation;
       if (!found) return projectPanel();
       const { axis, page, index } = found;
       const onlyOneAxis = page.axes.length <= 1;
+      const isFav = store.isFavoriteAxis(axisId);
       return [
         h("h2", { class: "panel-title" }, "时间轴"),
         field(
@@ -21004,17 +21706,30 @@ ${annotation}` : annotation;
           `${axis.nodes.length} 个顶层节点 · 所在页面：${page.title}`
         ),
         h("div", { class: "panel-section" }, [
-          h(
-            "button",
-            {
-              class: "btn btn-small",
-              type: "button",
-              onclick: () => {
-                store.addNodeToAxis(axisId);
-              }
-            },
-            "＋ 在末尾新增节点"
-          )
+          h("div", { class: "panel-actions" }, [
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                onclick: () => {
+                  store.addNodeToAxis(axisId);
+                }
+              },
+              "＋ 在末尾新增节点"
+            ),
+            h(
+              "button",
+              {
+                class: `btn btn-small${isFav ? " is-fav" : ""}`,
+                type: "button",
+                onclick: () => {
+                  store.toggleFavoriteAxis(axisId);
+                }
+              },
+              isFav ? "★ 已收藏" : "☆ 收藏时间轴"
+            )
+          ])
         ]),
         h("div", { class: "panel-footer" }, [
           h(
@@ -21234,15 +21949,91 @@ ${annotation}` : annotation;
   }
 
   // src/ui/shell/dialog.ts
+  var isImeComposing3 = (ev) => ev.isComposing || ev.keyCode === 229;
+  var FOCUSABLE_SELECTOR = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  var UPPER_OVERLAY_SELECTOR = ".overlay, .search-overlay, .menu, .help-overlay, .lightbox, .player-overlay";
+  var dialogSeq = 0;
+  function getFocusableElements(container) {
+    return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.offsetParent !== null || getComputedStyle(el).position === "fixed"
+    );
+  }
+  function hasOverlayAbove(overlay) {
+    const children = Array.from(document.body.children);
+    const topIdx = children.indexOf(overlay);
+    if (topIdx < 0) return false;
+    for (let i2 = topIdx + 1; i2 < children.length; i2++) {
+      const child = children[i2];
+      if (child instanceof HTMLElement && child.id !== "toast" && child.matches(UPPER_OVERLAY_SELECTOR)) {
+        return true;
+      }
+    }
+    return false;
+  }
   function createDialog() {
     const stack = [];
+    function syncModalState() {
+      const top = stack[stack.length - 1] ?? null;
+      document.body.classList.toggle("has-modal", Boolean(top));
+      const children = Array.from(document.body.children);
+      if (!top) {
+        for (const child of children) {
+          if (child instanceof HTMLElement && child.dataset.dialogInert === "1") {
+            child.inert = false;
+            delete child.dataset.dialogInert;
+          }
+        }
+        return;
+      }
+      const topIdx = children.indexOf(top.overlay);
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const child = children[i2];
+        if (!(child instanceof HTMLElement)) continue;
+        const keepActive = child === top.overlay || child.matches(".menu, .search-overlay") || topIdx >= 0 && i2 > topIdx && child.id !== "toast";
+        if (keepActive) {
+          if (child.dataset.dialogInert === "1") {
+            child.inert = false;
+            delete child.dataset.dialogInert;
+          }
+        } else {
+          child.inert = true;
+          child.dataset.dialogInert = "1";
+        }
+      }
+    }
     function onDocumentKeyDown(ev) {
-      if (ev.key !== "Escape") return;
+      if (isImeComposing3(ev)) return;
+      if (ev.key !== "Escape" && ev.key !== "Tab") return;
       const top = stack[stack.length - 1];
       if (!top) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      top.dismiss();
+      if (document.querySelector(".menu") || document.querySelector(".search-overlay")) return;
+      if (hasOverlayAbove(top.overlay)) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        top.dismiss();
+        return;
+      }
+      const focusables = getFocusableElements(top.box);
+      if (focusables.length === 0) {
+        ev.preventDefault();
+        top.box.setAttribute("tabindex", "-1");
+        top.box.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      const inside = active instanceof Node && top.box.contains(active);
+      if (ev.shiftKey) {
+        if (!inside || active === first) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
     }
     function pushEntry(entry) {
       if (stack.length === 0) {
@@ -21265,9 +22056,7 @@ ${annotation}` : annotation;
         const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         let closed = false;
         let pendingAction = false;
-        const entry = {
-          dismiss: () => close(dismissValue)
-        };
+        const titleId = `dialog-title-${++dialogSeq}`;
         const buttons = opts.actions.map((action) => {
           const cls = [
             "btn",
@@ -21313,10 +22102,11 @@ ${annotation}` : annotation;
           {
             class: boxClasses.join(" "),
             role: "dialog",
-            "aria-modal": "true"
+            "aria-modal": "true",
+            "aria-labelledby": titleId
           },
           [
-            h("h2", { class: "dialog-title" }, opts.title || ""),
+            h("h2", { id: titleId, class: "dialog-title" }, opts.title || ""),
             h("div", { class: "dialog-body" }, opts.content ?? null),
             h("div", { class: "dialog-actions" }, buttons)
           ]
@@ -21333,6 +22123,11 @@ ${annotation}` : annotation;
           },
           box
         );
+        const entry = {
+          overlay,
+          box,
+          dismiss: () => close(dismissValue)
+        };
         function close(value) {
           if (closed) return;
           closed = true;
@@ -21340,6 +22135,7 @@ ${annotation}` : annotation;
           if (overlay.parentNode) {
             overlay.parentNode.removeChild(overlay);
           }
+          syncModalState();
           if (previousFocus && typeof previousFocus.focus === "function") {
             try {
               previousFocus.focus();
@@ -21350,6 +22146,7 @@ ${annotation}` : annotation;
         }
         pushEntry(entry);
         document.body.appendChild(overlay);
+        syncModalState();
         if (opts.onOpen) {
           opts.onOpen(box, close);
         }
@@ -21400,6 +22197,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/shell/menu.ts
+  var isImeComposing4 = (ev) => ev.isComposing || ev.keyCode === 229;
   var VIEWPORT_MARGIN = 8;
   function createContextMenu() {
     let menuEl = null;
@@ -21422,9 +22220,10 @@ ${annotation}` : annotation;
     }
     function onKeyDown(ev) {
       if (!menuEl) return;
+      if (isImeComposing4(ev)) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
-        ev.stopPropagation();
+        ev.stopImmediatePropagation();
         close();
         return;
       }
@@ -21521,9 +22320,20 @@ ${annotation}` : annotation;
   }
 
   // src/ui/shell/tabs.ts
+  var isImeComposing5 = (ev) => ev.isComposing || ev.keyCode === 229;
   function createPageTabs(tabsEl, store, hooks) {
     const labelByPageId = /* @__PURE__ */ new Map();
     let activeRename = null;
+    let lastActivePageId = null;
+    function onWheel(ev) {
+      if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
+      const raw = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+      if (!raw) return;
+      const unit = ev.deltaMode === 1 ? 20 : ev.deltaMode === 2 ? tabsEl.clientWidth : 1;
+      ev.preventDefault();
+      tabsEl.scrollLeft += raw * unit;
+    }
+    tabsEl.addEventListener("wheel", onWheel, { passive: false });
     function beginRename(pageId, labelEl) {
       const page = store.findPage(pageId);
       if (!page || !labelEl.parentNode) return;
@@ -21557,6 +22367,7 @@ ${annotation}` : annotation;
         return changed;
       };
       input.addEventListener("keydown", (ev) => {
+        if (isImeComposing5(ev)) return;
         if (ev.key === "Enter") {
           ev.preventDefault();
           finish(true);
@@ -21584,6 +22395,7 @@ ${annotation}` : annotation;
       const project = store.project;
       const activePageId = store.viewState.activePage;
       const showClose = project.pages.length > 1;
+      let activeTabEl = null;
       for (const page of project.pages) {
         const isActive = page.id === activePageId;
         const pageId = page.id;
@@ -21632,6 +22444,9 @@ ${annotation}` : annotation;
             ) : null
           ]
         );
+        if (isActive) {
+          activeTabEl = tab;
+        }
         tabsEl.appendChild(tab);
       }
       tabsEl.appendChild(
@@ -21649,6 +22464,15 @@ ${annotation}` : annotation;
           "＋"
         )
       );
+      if (activePageId !== lastActivePageId) {
+        lastActivePageId = activePageId;
+        if (activeTabEl && typeof activeTabEl.scrollIntoView === "function") {
+          try {
+            activeTabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+          } catch {
+          }
+        }
+      }
     }
     function startRename(pageId) {
       const label = labelByPageId.get(pageId);
@@ -21659,30 +22483,59 @@ ${annotation}` : annotation;
       if (!activeRename) return false;
       return activeRename(true);
     }
-    return { render, startRename, commitRename };
+    function destroy() {
+      tabsEl.removeEventListener("wheel", onWheel);
+    }
+    return { render, startRename, commitRename, destroy };
   }
 
   // src/ui/shell/topbar-status.ts
+  var HIDE_TIPS_STORAGE_KEY = "timeline-edit.ui.hideStatusTips";
+  function loadTipsHidden() {
+    try {
+      return window.localStorage.getItem(HIDE_TIPS_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function saveTipsHidden(hidden) {
+    try {
+      window.localStorage.setItem(HIDE_TIPS_STORAGE_KEY, hidden ? "1" : "0");
+    } catch {
+    }
+  }
   function createTopbarAndStatus(opts) {
     const { store, assets, getFileName, getDraftSavedHint, getShortcuts, getZoomPercent } = opts;
     const projectNameEl = document.getElementById("project-name");
     const btnNew = document.getElementById("btn-new");
     const btnOpen = document.getElementById("btn-open");
     const btnSave = document.getElementById("btn-save");
+    const btnFileSave = document.getElementById("btn-file-save");
     const btnSaveAs = document.getElementById("btn-save-as");
     const btnDrafts = document.getElementById("btn-drafts");
     const btnUndo = document.getElementById("btn-undo");
     const btnRedo = document.getElementById("btn-redo");
     const btnSearch = document.getElementById("btn-search");
+    const searchKbdHint = document.getElementById("search-kbd-hint");
     const btnVertical = document.getElementById("btn-vertical");
     const btnHorizontal = document.getElementById("btn-horizontal");
     const selConnector = document.getElementById("sel-connector");
+    const fileMenuPopover = document.getElementById("file-menu-popover");
+    const viewMenuPopover = document.getElementById("view-menu-popover");
+    const currentThemeLabel = document.getElementById("current-theme-label");
+    const currentThemeDots = document.getElementById("current-theme-dots");
+    const btnFavorites = document.getElementById("btn-favorites");
+    const favoritesCountEl = document.getElementById("favorites-count");
     const btnZoomOut = document.getElementById("btn-zoom-out");
     const btnZoomIn = document.getElementById("btn-zoom-in");
     const btnZoomReset = document.getElementById("btn-zoom-reset");
     const btnHelp = document.getElementById("btn-help");
     const btnPrint = document.getElementById("btn-print");
     const statusEl = document.getElementById("status");
+    const statusHelpEl = document.getElementById("statusbar-help");
+    const btnTipsClose = document.getElementById("btn-status-tips-close");
+    const btnTipsShow = document.getElementById("btn-status-tips-show");
+    let tipsHidden = loadTipsHidden();
     if (selConnector) {
       clear(selConnector);
       for (const style of CONNECTOR_STYLES) {
@@ -21725,10 +22578,64 @@ ${annotation}` : annotation;
         btnZoomReset.title = key ? `当前 ${percent}%，点一下恢复 100%（${key}）` : `当前 ${percent}%，点一下恢复 100%`;
       }
     }
+    function tip(key, label) {
+      return h("span", { class: "status-tip" }, [h("kbd", null, key), h("span", null, label)]);
+    }
+    function syncTipsVisibility() {
+      if (statusHelpEl) statusHelpEl.hidden = tipsHidden;
+      if (btnTipsClose) btnTipsClose.hidden = tipsHidden;
+      if (btnTipsShow) btnTipsShow.hidden = !tipsHidden;
+    }
+    function renderStatusTips() {
+      syncTipsVisibility();
+      if (!statusHelpEl || tipsHidden) return;
+      clear(statusHelpEl);
+      const addAfter = shortcutText("node.addAfter");
+      const addChild = shortcutText("node.addChild");
+      const del = shortcutText("node.delete");
+      const moveUp = shortcutText("node.moveUp");
+      const moveDown = shortcutText("node.moveDown");
+      const clearSel = shortcutText("selection.clear");
+      const selCount = store.selectedIds().length;
+      const items = [];
+      if (selCount >= 2) {
+        items.push(tip("拖拽", "批量移动"));
+        if (moveUp && moveDown) {
+          items.push(tip(`${moveUp}/${moveDown}`, "同级排序"));
+        }
+        if (del) {
+          items.push(tip(del, "批量删除"));
+        }
+        if (clearSel) {
+          items.push(tip(clearSel, "取消选择"));
+        }
+      } else if (selCount === 1) {
+        if (addAfter) {
+          items.push(tip(addAfter, "新增同级"));
+        }
+        if (addChild) {
+          items.push(tip(addChild, "新增子级"));
+        }
+        items.push(tip("双击", "重命名"));
+        items.push(tip("拖拽", "移动排序"));
+        if (del) {
+          items.push(tip(del, "删除"));
+        }
+      } else {
+        items.push(tip("点击", "选中节点"));
+        items.push(tip("Ctrl+点击", "多选"));
+        items.push(tip("Alt+悬停", "插入节点"));
+        items.push(tip("右键", "菜单"));
+      }
+      for (const item of items) {
+        statusHelpEl.appendChild(item);
+      }
+    }
     function syncShortcutTitles() {
       if (btnNew) btnNew.title = withShortcut("新建项目", "project.new");
       if (btnOpen) btnOpen.title = withShortcut("打开本地项目", "project.open");
       if (btnSave) btnSave.title = withShortcut("保存", "project.save");
+      if (btnFileSave) btnFileSave.title = withShortcut("保存", "project.save");
       if (btnSaveAs) btnSaveAs.title = withShortcut("另存为", "project.saveAs");
       if (btnDrafts) {
         btnDrafts.title = withShortcut(
@@ -21737,12 +22644,26 @@ ${annotation}` : annotation;
         );
       }
       if (btnSearch) btnSearch.title = withShortcut("搜索节点", "search.open");
+      if (searchKbdHint) {
+        const searchSc = shortcutText("search.open");
+        searchKbdHint.textContent = searchSc;
+        searchKbdHint.hidden = !searchSc;
+      }
+      if (fileMenuPopover) {
+        fileMenuPopover.querySelectorAll(".popover-shortcut[data-sc]").forEach((el) => {
+          const actionId = el.dataset.sc;
+          const text = actionId ? shortcutText(actionId) : "";
+          el.textContent = text;
+          el.hidden = !text;
+        });
+      }
       if (btnZoomIn) btnZoomIn.title = withShortcut("放大", "zoom.in");
       if (btnZoomOut) btnZoomOut.title = withShortcut("缩小", "zoom.out");
       if (btnPrint) btnPrint.title = withShortcut("生成打印视图", "print.open");
       if (btnHelp) btnHelp.title = withShortcut("功能介绍与界面布局", "help.open");
       syncUndoRedoTitles();
       syncZoomLabel();
+      renderStatusTips();
     }
     function renderToolbar() {
       if (btnUndo) btnUndo.disabled = !lastInfo.canUndo;
@@ -21756,8 +22677,36 @@ ${annotation}` : annotation;
         btnHorizontal.classList.toggle("is-active", view === "horizontal");
         btnHorizontal.setAttribute("aria-pressed", String(view === "horizontal"));
       }
+      const activeConnector = connectorStyle(store.viewState.connector);
       if (selConnector) {
-        selConnector.value = connectorStyle(store.viewState.connector);
+        selConnector.value = activeConnector;
+      }
+      if (viewMenuPopover) {
+        viewMenuPopover.querySelectorAll("[data-connector-opt]").forEach((btn) => {
+          const active = btn.dataset.connectorOpt === activeConnector;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-pressed", String(active));
+        });
+      }
+      const theme = getNodeTheme(store.viewState.theme);
+      if (currentThemeLabel) {
+        currentThemeLabel.textContent = theme.label;
+      }
+      if (currentThemeDots) {
+        clear(currentThemeDots);
+        for (const color of theme.colors.slice(0, 6)) {
+          currentThemeDots.appendChild(
+            h("span", { class: "theme-dot", style: { background: color } })
+          );
+        }
+      }
+      const favCount = store.favoriteAxisIds().length;
+      if (btnFavorites) {
+        btnFavorites.classList.toggle("has-favorites", favCount > 0);
+      }
+      if (favoritesCountEl) {
+        favoritesCountEl.textContent = String(favCount);
+        favoritesCountEl.hidden = favCount === 0;
       }
       const fileName = getFileName();
       if (projectNameEl) {
@@ -21826,12 +22775,30 @@ ${annotation}` : annotation;
       }
       renderToolbar();
       renderStatus();
+      renderStatusTips();
     }
+    function onCloseTipsClick() {
+      tipsHidden = true;
+      saveTipsHidden(true);
+      syncTipsVisibility();
+    }
+    function onShowTipsClick() {
+      tipsHidden = false;
+      saveTipsHidden(false);
+      renderStatusTips();
+    }
+    btnTipsClose?.addEventListener("click", onCloseTipsClick);
+    btnTipsShow?.addEventListener("click", onShowTipsClick);
     syncShortcutTitles();
-    return { render, syncShortcutTitles };
+    function destroy() {
+      btnTipsClose?.removeEventListener("click", onCloseTipsClick);
+      btnTipsShow?.removeEventListener("click", onShowTipsClick);
+    }
+    return { render, syncShortcutTitles, destroy };
   }
 
   // src/ui/shell/search-modal.ts
+  var isImeComposing6 = (ev) => ev.isComposing || ev.keyCode === 229;
   function createSearchModal(store, onGotoNode) {
     let overlayEl = null;
     let inputEl = null;
@@ -21887,13 +22854,14 @@ ${annotation}` : annotation;
     }
     function onKeyDown(ev) {
       if (!overlayEl) return;
+      if (isImeComposing6(ev)) return;
       if (ev.key === "Escape") {
+        if (document.querySelector(".menu")) return;
         ev.preventDefault();
-        ev.stopPropagation();
+        ev.stopImmediatePropagation();
         close();
         return;
       }
-      if (ev.isComposing) return;
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -22063,6 +23031,547 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/ui/shell/topbar-popovers.ts
+  var isImeComposing7 = (ev) => ev.isComposing || ev.keyCode === 229;
+  var VIEWPORT_MARGIN2 = 8;
+  var POPOVER_OFFSET_Y = 6;
+  function createTopbarPopovers(opts) {
+    const { store, dialog, menu, toast, onGotoAxis } = opts;
+    const entries = /* @__PURE__ */ new Map();
+    const specs = [
+      { key: "file", triggerId: "btn-file-menu", popoverId: "file-menu-popover", align: "left" },
+      { key: "view", triggerId: "btn-view-menu", popoverId: "view-menu-popover", align: "left" },
+      { key: "favorites", triggerId: "btn-favorites", popoverId: "favorites-popover", align: "right" }
+    ];
+    for (const spec of specs) {
+      const trigger = document.getElementById(spec.triggerId);
+      const popover = document.getElementById(spec.popoverId);
+      if (trigger && popover) {
+        entries.set(spec.key, {
+          key: spec.key,
+          trigger,
+          popover,
+          align: spec.align
+        });
+      }
+    }
+    let activeKey = null;
+    let globalListenersAttached = false;
+    function attachGlobalListeners() {
+      if (globalListenersAttached) return;
+      globalListenersAttached = true;
+      document.addEventListener("keydown", onKeyDown, true);
+      document.addEventListener("mousedown", onOutsideMouseDown, true);
+      window.addEventListener("blur", onWindowBlur);
+      window.addEventListener("resize", onWindowResize);
+    }
+    function detachGlobalListeners() {
+      if (!globalListenersAttached) return;
+      globalListenersAttached = false;
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mousedown", onOutsideMouseDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("resize", onWindowResize);
+    }
+    function close() {
+      if (!activeKey) {
+        detachGlobalListeners();
+        return;
+      }
+      const entry = entries.get(activeKey);
+      if (entry) {
+        entry.popover.hidden = true;
+        entry.trigger.setAttribute("aria-expanded", "false");
+      }
+      activeKey = null;
+      detachGlobalListeners();
+    }
+    function onKeyDown(ev) {
+      if (!activeKey) return;
+      if (isImeComposing7(ev)) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        close();
+      }
+    }
+    function onOutsideMouseDown(ev) {
+      if (!activeKey) return;
+      const entry = entries.get(activeKey);
+      if (!entry) {
+        close();
+        return;
+      }
+      const target = ev.target;
+      if (target instanceof Node && (entry.popover.contains(target) || entry.trigger.contains(target))) {
+        return;
+      }
+      close();
+    }
+    function onWindowBlur() {
+      close();
+    }
+    function onWindowResize() {
+      close();
+    }
+    function positionPopover(entry) {
+      const triggerRect = entry.trigger.getBoundingClientRect();
+      const popRect = entry.popover.getBoundingClientRect();
+      const rawLeft = entry.align === "right" ? triggerRect.right - popRect.width : triggerRect.left;
+      const rawTop = triggerRect.bottom + POPOVER_OFFSET_Y;
+      const maxLeft = Math.max(
+        VIEWPORT_MARGIN2,
+        window.innerWidth - popRect.width - VIEWPORT_MARGIN2
+      );
+      const maxTop = Math.max(
+        VIEWPORT_MARGIN2,
+        window.innerHeight - popRect.height - VIEWPORT_MARGIN2
+      );
+      const left = Math.min(Math.max(VIEWPORT_MARGIN2, rawLeft), maxLeft);
+      const top = Math.min(Math.max(VIEWPORT_MARGIN2, rawTop), maxTop);
+      entry.popover.style.position = "fixed";
+      entry.popover.style.left = `${Math.round(left)}px`;
+      entry.popover.style.top = `${Math.round(top)}px`;
+    }
+    function open(key) {
+      const entry = entries.get(key);
+      if (!entry) return;
+      if (activeKey === key) {
+        close();
+        return;
+      }
+      close();
+      menu.close();
+      if (key === "favorites") {
+        refreshFavorites();
+      }
+      entry.popover.hidden = false;
+      entry.trigger.setAttribute("aria-expanded", "true");
+      activeKey = key;
+      positionPopover(entry);
+      attachGlobalListeners();
+    }
+    function refreshFavorites() {
+      const favPopover = entries.get("favorites")?.popover;
+      if (!favPopover) return;
+      let currentAxisId = null;
+      if (store.selection.axisId && store.findAxis(store.selection.axisId)) {
+        currentAxisId = store.selection.axisId;
+      } else if (store.selection.nodeId) {
+        const loc = store.locate(store.selection.nodeId);
+        if (loc?.axisId && store.findAxis(loc.axisId)) {
+          currentAxisId = loc.axisId;
+        }
+      }
+      if (!currentAxisId) {
+        currentAxisId = store.activePage().axes[0]?.id ?? null;
+      }
+      const favEntries = store.favoriteAxisIds().map((axisId) => ({ axisId, found: store.findAxis(axisId) })).filter(
+        (item) => Boolean(item.found)
+      );
+      const curFound = currentAxisId ? store.findAxis(currentAxisId) : null;
+      const quickBtn = currentAxisId && curFound ? (() => {
+        const isFav = store.isFavoriteAxis(currentAxisId);
+        const axisTitle = curFound.axis.title || "未命名时间轴";
+        return h(
+          "button",
+          {
+            class: "fav-quick-btn",
+            type: "button",
+            title: isFav ? `取消收藏「${axisTitle}」` : `收藏「${axisTitle}」`,
+            onclick: () => {
+              store.toggleFavoriteAxis(currentAxisId);
+              refreshFavorites();
+            }
+          },
+          isFav ? `★ 已收藏当前：${axisTitle}` : `☆ 收藏当前：${axisTitle}`
+        );
+      })() : null;
+      const headEl = h("div", { class: "fav-head" }, [
+        h("span", null, `已收藏的时间轴（${favEntries.length}）`),
+        quickBtn
+      ]);
+      const bodyEl = favEntries.length === 0 ? h(
+        "div",
+        { class: "fav-empty" },
+        "还没有收藏的时间轴。点击时间轴标题旁的 ☆ 或上方按钮即可收藏，方便跨页快速跳转。"
+      ) : h(
+        "ul",
+        { class: "fav-list" },
+        favEntries.map(
+          ({ axisId, found }) => h("li", { class: "fav-item" }, [
+            h(
+              "button",
+              {
+                class: "fav-item-main",
+                type: "button",
+                onclick: () => {
+                  close();
+                  onGotoAxis(axisId);
+                }
+              },
+              [
+                h(
+                  "span",
+                  { class: "fav-item-title" },
+                  found.axis.title || "未命名时间轴"
+                ),
+                h(
+                  "span",
+                  { class: "fav-item-meta" },
+                  `${found.page.title || "未命名页面"} · ${found.axis.nodes.length} 个顶层节点`
+                )
+              ]
+            ),
+            h(
+              "button",
+              {
+                class: "fav-item-star",
+                type: "button",
+                title: "取消收藏",
+                "aria-label": "取消收藏",
+                onclick: (ev) => {
+                  ev.stopPropagation();
+                  store.toggleFavoriteAxis(axisId);
+                  refreshFavorites();
+                }
+              },
+              "★"
+            )
+          ])
+        )
+      );
+      clear(favPopover);
+      favPopover.append(headEl, bodyEl);
+    }
+    function openThemeDialog() {
+      const cardEntries = [];
+      function syncCards() {
+        const currentThemeId = store.getTheme();
+        for (const item of cardEntries) {
+          const active = item.id === currentThemeId;
+          item.card.classList.toggle("is-active", active);
+          item.card.setAttribute("aria-pressed", String(active));
+          const existingBadge = item.head.querySelector(".theme-card-badge");
+          if (active && !existingBadge) {
+            item.head.appendChild(h("span", { class: "theme-card-badge" }, "当前使用"));
+          } else if (!active && existingBadge) {
+            existingBadge.remove();
+          }
+        }
+      }
+      const grid = h("div", { class: "theme-dialog-grid" });
+      const initialThemeId = store.getTheme();
+      for (const theme of NODE_THEMES) {
+        const active = initialThemeId === theme.id;
+        const head = h("div", { class: "theme-card-head" }, [
+          h("span", { class: "theme-card-name" }, theme.label),
+          active ? h("span", { class: "theme-card-badge" }, "当前使用") : null
+        ]);
+        const card = h(
+          "button",
+          {
+            class: `theme-card${active ? " is-active" : ""}`,
+            type: "button",
+            dataset: { themeId: theme.id },
+            "aria-pressed": String(active),
+            onclick: () => {
+              store.setTheme(theme.id);
+              syncCards();
+            }
+          },
+          [
+            head,
+            h("div", { class: "theme-card-desc" }, theme.desc),
+            h(
+              "div",
+              { class: "theme-card-swatches" },
+              theme.colors.map(
+                (color) => h("span", { class: "theme-card-dot", style: { background: color } })
+              )
+            )
+          ]
+        );
+        cardEntries.push({ id: theme.id, card, head });
+        grid.appendChild(card);
+      }
+      const coloredNodeIds = Object.values(store.project.nodes).filter((node) => Boolean(node.color)).map((node) => node.id);
+      const footEl = h("div", { class: "theme-dialog-foot" });
+      if (coloredNodeIds.length > 0) {
+        const note = h(
+          "span",
+          null,
+          `当前有 ${coloredNodeIds.length} 个节点设置了手动标记色，会覆盖主题默认配色。`
+        );
+        const clearBtn = h(
+          "button",
+          {
+            class: "btn btn-small",
+            type: "button",
+            style: { marginLeft: "8px" },
+            onclick: () => {
+              const cleared = store.setColorForNodes(coloredNodeIds, "");
+              clear(footEl);
+              footEl.textContent = cleared > 0 ? `已清除 ${cleared} 个节点的手动标记色，全部节点现在跟随主题配色。` : "所有节点当前均已跟随主题配色。";
+              if (cleared > 0) {
+                toast.show(`已清除 ${cleared} 个节点的手动标记色`);
+              }
+            }
+          },
+          "清除手动标记色（全部跟随主题）"
+        );
+        footEl.append(note, clearBtn);
+      } else {
+        footEl.textContent = "提示：未设置手动标记色的节点会自动跟随所选主题配色。";
+      }
+      void dialog.open({
+        title: "节点颜色方案",
+        content: [grid, footEl],
+        wide: true,
+        actions: [{ label: "完成", value: null, primary: true }],
+        dismissValue: null
+      });
+    }
+    const unbinders = [];
+    for (const entry of entries.values()) {
+      const onTriggerClick = () => {
+        open(entry.key);
+      };
+      entry.trigger.addEventListener("click", onTriggerClick);
+      unbinders.push(() => entry.trigger.removeEventListener("click", onTriggerClick));
+    }
+    const filePopover = entries.get("file")?.popover;
+    if (filePopover) {
+      const onFilePopoverClick = (ev) => {
+        const target = ev.target;
+        if (target instanceof Element && target.closest(".popover-item")) {
+          close();
+        }
+      };
+      filePopover.addEventListener("click", onFilePopoverClick);
+      unbinders.push(() => filePopover.removeEventListener("click", onFilePopoverClick));
+    }
+    const themeBtn = document.getElementById("btn-theme");
+    if (themeBtn) {
+      const onThemeClick = () => {
+        close();
+        openThemeDialog();
+      };
+      themeBtn.addEventListener("click", onThemeClick);
+      unbinders.push(() => themeBtn.removeEventListener("click", onThemeClick));
+    }
+    function destroy() {
+      close();
+      for (const off of unbinders) off();
+    }
+    return {
+      close,
+      refreshFavorites,
+      openThemeDialog,
+      get isOpen() {
+        return activeKey !== null;
+      },
+      destroy
+    };
+  }
+
+  // src/ui/shell/panel-resizer.ts
+  var STORAGE_KEY = "timeline-edit.ui.panelLayout";
+  var DEFAULT_WIDTH = 320;
+  var MIN_WIDTH = 240;
+  var MAX_ABS_WIDTH = 720;
+  var MAX_RATIO = 0.6;
+  var COLLAPSE_THRESHOLD = 120;
+  function loadLayoutState() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { width: DEFAULT_WIDTH, collapsed: false };
+      const parsed = JSON.parse(raw);
+      const width = parsed && typeof parsed.width === "number" && Number.isFinite(parsed.width) ? parsed.width : DEFAULT_WIDTH;
+      const collapsed = Boolean(parsed && parsed.collapsed === true);
+      return { width, collapsed };
+    } catch {
+      return { width: DEFAULT_WIDTH, collapsed: false };
+    }
+  }
+  function saveLayoutState(state) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+    }
+  }
+  function createPanelResizer(workspaceEl, resizerEl, toggleBtnEl, panelEl) {
+    const initial = loadLayoutState();
+    let width = initial.width;
+    let collapsed = initial.collapsed;
+    let dragging = false;
+    let activePointerId = null;
+    function maxWidth() {
+      const w = workspaceEl.clientWidth || window.innerWidth;
+      return Math.max(MIN_WIDTH, Math.min(MAX_ABS_WIDTH, Math.floor(w * MAX_RATIO)));
+    }
+    function clampWidth(val) {
+      return Math.max(MIN_WIDTH, Math.min(maxWidth(), Math.round(val)));
+    }
+    function apply() {
+      width = clampWidth(width);
+      workspaceEl.style.setProperty("--panel-w", `${width}px`);
+      workspaceEl.classList.toggle("is-panel-collapsed", collapsed);
+      const toggleLabel = collapsed ? "展开属性面板" : "收起属性面板";
+      toggleBtnEl.title = toggleLabel;
+      toggleBtnEl.setAttribute("aria-label", toggleLabel);
+      toggleBtnEl.setAttribute("aria-expanded", String(!collapsed));
+      resizerEl.setAttribute("aria-valuemin", String(MIN_WIDTH));
+      resizerEl.setAttribute("aria-valuemax", String(maxWidth()));
+      resizerEl.setAttribute("aria-valuenow", String(collapsed ? 0 : width));
+      panelEl.setAttribute("aria-hidden", String(collapsed));
+    }
+    function save() {
+      saveLayoutState({ width, collapsed });
+    }
+    function onPointerDown(ev) {
+      if (ev.button !== 0) return;
+      if (ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
+      ev.preventDefault();
+      dragging = true;
+      activePointerId = ev.pointerId;
+      document.body.classList.add("is-resizing-panel");
+      try {
+        resizerEl.setPointerCapture(ev.pointerId);
+      } catch {
+      }
+    }
+    function onPointerMove(ev) {
+      if (!dragging || ev.pointerId !== activePointerId) return;
+      const rawW = workspaceEl.getBoundingClientRect().right - ev.clientX;
+      if (rawW < COLLAPSE_THRESHOLD) {
+        collapsed = true;
+      } else {
+        collapsed = false;
+        width = clampWidth(rawW);
+      }
+      apply();
+    }
+    function finishDrag(ev) {
+      if (!dragging || ev.pointerId !== activePointerId) return;
+      dragging = false;
+      activePointerId = null;
+      document.body.classList.remove("is-resizing-panel");
+      try {
+        if (resizerEl.hasPointerCapture(ev.pointerId)) {
+          resizerEl.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+      }
+      save();
+    }
+    function onDblClick(ev) {
+      if (ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
+      collapsed = false;
+      width = DEFAULT_WIDTH;
+      apply();
+      save();
+    }
+    function onToggleClick(ev) {
+      ev.stopPropagation();
+      collapsed = !collapsed;
+      apply();
+      save();
+    }
+    function onKeyDown(ev) {
+      if (ev.target !== resizerEl) return;
+      const step = ev.shiftKey ? 48 : 16;
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        collapsed = false;
+        width = clampWidth(width + step);
+        apply();
+        save();
+        return;
+      }
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        width = clampWidth(width - step);
+        apply();
+        save();
+        return;
+      }
+      if (ev.key === "Home") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        collapsed = false;
+        width = DEFAULT_WIDTH;
+        apply();
+        save();
+        return;
+      }
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        collapsed = !collapsed;
+        apply();
+        save();
+      }
+    }
+    function onWindowResize() {
+      apply();
+    }
+    resizerEl.addEventListener("pointerdown", onPointerDown);
+    resizerEl.addEventListener("pointermove", onPointerMove);
+    resizerEl.addEventListener("pointerup", finishDrag);
+    resizerEl.addEventListener("pointercancel", finishDrag);
+    resizerEl.addEventListener("dblclick", onDblClick);
+    resizerEl.addEventListener("keydown", onKeyDown);
+    toggleBtnEl.addEventListener("click", onToggleClick);
+    window.addEventListener("resize", onWindowResize);
+    apply();
+    function setCollapsed(next) {
+      collapsed = Boolean(next);
+      apply();
+      save();
+    }
+    function setWidth(nextWidth) {
+      if (!Number.isFinite(nextWidth)) return;
+      collapsed = false;
+      width = clampWidth(nextWidth);
+      apply();
+      save();
+    }
+    function reset() {
+      collapsed = false;
+      width = DEFAULT_WIDTH;
+      apply();
+      save();
+    }
+    function getState() {
+      return { width, collapsed };
+    }
+    function destroy() {
+      resizerEl.removeEventListener("pointerdown", onPointerDown);
+      resizerEl.removeEventListener("pointermove", onPointerMove);
+      resizerEl.removeEventListener("pointerup", finishDrag);
+      resizerEl.removeEventListener("pointercancel", finishDrag);
+      resizerEl.removeEventListener("dblclick", onDblClick);
+      resizerEl.removeEventListener("keydown", onKeyDown);
+      toggleBtnEl.removeEventListener("click", onToggleClick);
+      window.removeEventListener("resize", onWindowResize);
+      if (dragging) {
+        dragging = false;
+        activePointerId = null;
+        document.body.classList.remove("is-resizing-panel");
+      }
+    }
+    return {
+      setCollapsed,
+      setWidth,
+      reset,
+      getState,
+      destroy
+    };
+  }
+
   // src/ui/controller/app-controller.ts
   function defaultShortcutsProvider() {
     return defaultShortcutBindings();
@@ -22082,6 +23591,9 @@ ${annotation}` : annotation;
     const tabsEl = document.getElementById("page-tabs");
     const toastEl = document.getElementById("toast");
     const printPreviewEl = document.getElementById("print-preview");
+    const workspaceEl = document.getElementById("workspace");
+    const resizerEl = document.getElementById("panel-resizer");
+    const panelToggleBtn = document.getElementById("btn-panel-toggle");
     if (!canvasEl || !panelEl || !tabsEl || !toastEl) {
       throw new Error("缺少必需的界面容器元素（#canvas / #panel / #page-tabs / #toast）");
     }
@@ -22133,6 +23645,8 @@ ${annotation}` : annotation;
     let canvasView;
     let tabs;
     let topbarStatus;
+    let topbarPopovers;
+    let panelResizer = null;
     let searchModal;
     let focusKeeper;
     let panel;
@@ -22178,12 +23692,22 @@ ${annotation}` : annotation;
       roots.push(...page.unfiled);
       return countSubtreeNodes(roots);
     }
-    function performDeleteNodes(tops, count) {
+    let activeDeleteUndoRev = null;
+    function performDeleteNodes(tops) {
       const removed = store.deleteNodes(tops);
       if (removed <= 0) return;
-      toast.show(`已删除 ${count} 个节点`, {
+      const expectedRev = store.rev;
+      activeDeleteUndoRev = expectedRev;
+      toast.show(`已删除 ${removed} 个节点`, {
         duration: UNDO_TOAST_MS,
-        action: { label: "撤销", onClick: doUndo }
+        action: {
+          label: "撤销",
+          onClick: () => {
+            if (store.rev !== expectedRev) return;
+            activeDeleteUndoRev = null;
+            doUndo();
+          }
+        }
       });
     }
     function deleteNodesWithConfirm(ids) {
@@ -22198,11 +23722,13 @@ ${annotation}` : annotation;
           okLabel: "删除",
           danger: true
         }).then((ok) => {
-          if (ok) performDeleteNodes(tops, count);
+          if (!ok) return;
+          const liveTops = store.topmost(tops.filter((id) => Boolean(store.findNode(id))));
+          performDeleteNodes(liveTops);
         });
         return;
       }
-      performDeleteNodes(tops, count);
+      performDeleteNodes(tops);
     }
     function deleteAxisWithConfirm(axisId) {
       const found = store.findAxis(axisId);
@@ -22413,6 +23939,14 @@ ${annotation}` : annotation;
       getShortcuts,
       getZoomPercent: () => Math.round(canvasView ? canvasView.zoom.get() * 100 : 100)
     });
+    topbarPopovers = createTopbarPopovers({
+      store,
+      dialog,
+      menu,
+      toast,
+      onGotoAxis: (axisId) => gotoAxis(store, canvasView, axisId)
+    });
+    panelResizer = workspaceEl && resizerEl && panelToggleBtn ? createPanelResizer(workspaceEl, resizerEl, panelToggleBtn, panelEl) : null;
     searchModal = createSearchModal(store, (nodeId) => {
       gotoNode(store, canvasView, nodeId);
     });
@@ -22450,6 +23984,9 @@ ${annotation}` : annotation;
         }
         topbarStatus.render(nextInfo);
         focusKeeper.syncTypingHint();
+        if (topbarPopovers.isOpen) {
+          topbarPopovers.refreshFavorites();
+        }
         return;
       }
       if (nextInfo.origin === "select") {
@@ -22459,17 +23996,23 @@ ${annotation}` : annotation;
         panel.render();
         focusKeeper.restore(snap);
         focusKeeper.syncTypingHint();
+        if (topbarPopovers.isOpen) {
+          topbarPopovers.refreshFavorites();
+        }
         return;
       }
       canvasView.renderFull();
       tabs.render();
       topbarStatus.render(nextInfo);
-      if (nextInfo.origin !== "panel") {
+      if (nextInfo.origin !== "panel" || nextInfo.field === "color") {
         const snap = focusKeeper.capture();
         panel.render();
         focusKeeper.restore(snap);
       }
       focusKeeper.syncTypingHint();
+      if (topbarPopovers.isOpen) {
+        topbarPopovers.refreshFavorites();
+      }
     }
     keyboardPaste = attachKeyboardAndPaste({
       canvasEl,
@@ -22522,16 +24065,18 @@ ${annotation}` : annotation;
         hasMediaImporter: () => Boolean(features.importMediaFiles)
       }
     });
+    const handleSaveClick = () => {
+      if (features.saveProject) void features.saveProject();
+      else showPendingFeature("保存项目");
+    };
     const unbinders = [
       bindClick("btn-new", () => void newProject()),
       bindClick("btn-open", () => {
         if (features.openProject) void features.openProject();
         else showPendingFeature("打开项目");
       }),
-      bindClick("btn-save", () => {
-        if (features.saveProject) void features.saveProject();
-        else showPendingFeature("保存项目");
-      }),
+      bindClick("btn-save", handleSaveClick),
+      bindClick("btn-file-save", handleSaveClick),
       bindClick("btn-save-as", () => {
         if (features.saveProjectAs) void features.saveProjectAs();
         else showPendingFeature("另存为");
@@ -22586,6 +24131,16 @@ ${annotation}` : annotation;
       selConnector.addEventListener("change", onConnectorChange);
       unbinders.push(() => selConnector.removeEventListener("change", onConnectorChange));
     }
+    document.querySelectorAll("[data-connector-opt]").forEach((btn) => {
+      const onConnectorOptClick = () => {
+        const opt = btn.dataset.connectorOpt;
+        if (opt) {
+          store.setConnector(connectorStyle(opt));
+        }
+      };
+      btn.addEventListener("click", onConnectorOptClick);
+      unbinders.push(() => btn.removeEventListener("click", onConnectorOptClick));
+    });
     const onPanelKeyDown = (ev) => {
       if (ev.key !== "Enter" || ev.isComposing || ev.defaultPrevented || !(ev.target instanceof HTMLInputElement)) {
         return;
@@ -22601,7 +24156,13 @@ ${annotation}` : annotation;
       ev.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
-    const unsubscribeStore = store.subscribe(render);
+    const unsubscribeStore = store.subscribe((info) => {
+      if (!info.transient && activeDeleteUndoRev !== null && store.rev !== activeDeleteUndoRev) {
+        activeDeleteUndoRev = null;
+        toast.hide();
+      }
+      render(info);
+    });
     topbarStatus.syncShortcutTitles();
     render(lastInfo);
     const actions = {
@@ -22688,6 +24249,10 @@ ${annotation}` : annotation;
       window.removeEventListener("beforeunload", onBeforeUnload);
       panelEl.removeEventListener("keydown", onPanelKeyDown);
       for (const off of unbinders) off();
+      topbarPopovers.destroy();
+      panelResizer?.destroy();
+      tabs.destroy?.();
+      topbarStatus.destroy?.();
       keyboardPaste.destroy();
       detachNavBus();
       focusKeeper.destroy();
@@ -22706,6 +24271,8 @@ ${annotation}` : annotation;
       menu,
       tabs,
       topbarStatus,
+      topbarPopovers,
+      panelResizer,
       searchModal,
       canvasView,
       focusKeeper,
@@ -22998,7 +24565,7 @@ ${annotation}` : annotation;
     if (!raw || typeof raw !== "object") return null;
     const r2 = raw;
     return {
-      key: BACKUP_KEY,
+      key: typeof r2.key === "string" && r2.key ? r2.key : BACKUP_KEY,
       at: typeof r2.at === "string" && r2.at ? r2.at : (/* @__PURE__ */ new Date(0)).toISOString(),
       fileName: typeof r2.fileName === "string" ? r2.fileName : "",
       handle: r2.handle ?? null,
@@ -23155,8 +24722,9 @@ ${annotation}` : annotation;
     }
     async function putBackup(entry) {
       if (!isIndexedDbAvailable() || !entry) return false;
+      const slotKey = typeof entry.previousKey === "string" && entry.previousKey.trim() ? entry.previousKey.trim() : BACKUP_KEY;
       const clean = {
-        key: BACKUP_KEY,
+        key: slotKey,
         at: typeof entry.at === "string" && entry.at ? entry.at : (/* @__PURE__ */ new Date()).toISOString(),
         fileName: typeof entry.fileName === "string" ? entry.fileName : "",
         handle: entry.handle ?? null,
@@ -23173,22 +24741,37 @@ ${annotation}` : annotation;
         return false;
       }
     }
-    async function getBackup() {
+    async function getBackup(key) {
       if (!isIndexedDbAvailable()) return null;
       try {
         const db = await getBackupDb();
-        const raw = await db.get(BACKUP_STORE, BACKUP_KEY);
-        return normalizeBackupRecord(raw);
+        if (key) {
+          const raw = await db.get(BACKUP_STORE, key);
+          return normalizeBackupRecord(raw);
+        }
+        const all = await db.getAll(BACKUP_STORE);
+        const out = [];
+        for (const item of all) {
+          const clean = normalizeBackupRecord(item);
+          if (clean) out.push(clean);
+        }
+        if (out.length === 0) return null;
+        out.sort((a, b2) => b2.at.localeCompare(a.at));
+        return out[0] ?? null;
       } catch (err) {
         warnOnce(err);
         return null;
       }
     }
-    async function clearBackup() {
+    async function clearBackup(key) {
       if (!isIndexedDbAvailable()) return false;
       try {
         const db = await getBackupDb();
-        await db.delete(BACKUP_STORE, BACKUP_KEY);
+        if (key) {
+          await db.delete(BACKUP_STORE, key);
+        } else {
+          await db.clear(BACKUP_STORE);
+        }
         return true;
       } catch (err) {
         warnOnce(err);
@@ -23261,8 +24844,14 @@ ${annotation}` : annotation;
   async function writeRawBytesToWritable(writable, bytes) {
     if (typeof writable.write === "function") {
       const target = writable;
-      await target.write(bytes);
-      await target.close();
+      try {
+        await target.write(bytes);
+        await target.close();
+      } catch (err) {
+        await target.abort?.(err)?.catch(() => {
+        });
+        throw err;
+      }
       return;
     }
     const writer = writable.getWriter();
@@ -23274,6 +24863,20 @@ ${annotation}` : annotation;
       });
       throw err;
     }
+  }
+  async function ensureHandlePermission(handle, mode) {
+    if (typeof handle.queryPermission !== "function" && typeof handle.requestPermission !== "function") {
+      return;
+    }
+    if (typeof handle.queryPermission === "function") {
+      const state = await handle.queryPermission({ mode });
+      if (state === "granted") return;
+    }
+    if (typeof handle.requestPermission === "function") {
+      const next = await handle.requestPermission({ mode });
+      if (next === "granted") return;
+    }
+    throw new DOMException("未授予文件读写权限", "NotAllowedError");
   }
   function readLocalFile(file) {
     return new Promise((resolve, reject) => {
@@ -23299,10 +24902,11 @@ ${annotation}` : annotation;
     });
   }
   function createProjectFsio(opts) {
-    const { store, assets } = opts;
+    const { store, assets, confirmOverwriteDirty } = opts;
     let fileHandle = null;
     let fileName = "";
     let localBaseJson = "";
+    let sessionEpoch = 0;
     function getPickerWindow() {
       return typeof window !== "undefined" ? window : globalThis;
     }
@@ -23333,20 +24937,22 @@ ${annotation}` : annotation;
       return { files, skipped };
     }
     async function pack() {
+      const rev = store.rev;
       const text = store.serialize();
       const data = JSON.parse(text);
       const { files, skipped } = buildZipEntries(data, text);
       const bytes = await writeZip(files);
-      return { bytes, skipped };
+      return { bytes, skipped, json: text, rev };
     }
     async function packProject(project, extraBytes) {
       const data = JSON.parse(JSON.stringify(project));
       const text = JSON.stringify(data, null, 2);
       const { files, skipped } = buildZipEntries(data, text, extraBytes);
       const bytes = await writeZip(files);
-      return { bytes, skipped };
+      return { bytes, skipped, json: text };
     }
-    async function loadFromBytes(input, name) {
+    async function loadFromBytes(input, name, loadOpts) {
+      const startRev = loadOpts?.expectedRev ?? store.rev;
       const archive = await openZipArchive(input);
       try {
         const main = findProjectJsonEntry(archive.entries);
@@ -23370,15 +24976,26 @@ ${annotation}` : annotation;
           const bytes = await entry.readBytes();
           restoredEntries.push({ id, bytes, mime: asset.mime });
         }
+        if (store.rev !== startRev && store.isDirty()) {
+          if (confirmOverwriteDirty) {
+            const ok = await confirmOverwriteDirty();
+            if (!ok) {
+              throw new DOMException("用户取消覆盖未保存修改", "AbortError");
+            }
+          } else {
+            throw new Error("打开项目期间检测到新的未保存修改，已中止载入以保护当前内容");
+          }
+        }
         const previous = /* @__PURE__ */ new Map();
         for (const id of Object.keys(store.project.assets)) {
           if (!hasOwn(store.project.assets, id)) continue;
           const prevAsset = store.project.assets[id];
           const prevBytes = assets.bytesOf(id);
           if (prevAsset && prevBytes) {
-            previous.set(id, { name: prevAsset.name, bytes: prevBytes });
+            previous.set(id, { name: prevAsset.name, path: prevAsset.path, bytes: prevBytes });
           }
         }
+        sessionEpoch++;
         assets.clear();
         for (const item of restoredEntries) {
           assets.adopt(item.id, item.bytes, item.mime);
@@ -23388,7 +25005,7 @@ ${annotation}` : annotation;
           const asset = checked.project.assets[id];
           if (!asset || asset.mode !== "path" || assets.has(id)) continue;
           const old = previous.get(id);
-          if (old && old.name === asset.name) {
+          if (old && asset.path && old.path === asset.path && old.name === asset.name) {
             assets.adopt(id, old.bytes, asset.mime);
           }
         }
@@ -23445,10 +25062,14 @@ ${annotation}` : annotation;
         });
         const handle = handles[0];
         if (!handle) return null;
+        const expectedRev = store.rev;
         const file = await handle.getFile();
-        const result = await loadFromBytes(file, file.name);
-        fileHandle = handle;
-        localBaseJson = JSON.stringify(store.project);
+        const result = await loadFromBytes(file, file.name, { expectedRev });
+        const loadedEpoch = sessionEpoch;
+        if (sessionEpoch === loadedEpoch) {
+          fileHandle = handle;
+          localBaseJson = store.serialize();
+        }
         result.name = file.name;
         return result;
       }
@@ -23483,7 +25104,8 @@ ${annotation}` : annotation;
       });
     }
     async function openFile(file) {
-      const result = await loadFromBytes(file, file.name);
+      const expectedRev = store.rev;
+      const result = await loadFromBytes(file, file.name, { expectedRev });
       result.name = file.name;
       return result;
     }
@@ -23492,16 +25114,19 @@ ${annotation}` : annotation;
       triggerBlobDownload(blob, name);
     }
     async function saveToTarget(handle, targetName, prepacked) {
+      const myEpoch = sessionEpoch;
+      const snapRev = prepacked?.rev ?? store.rev;
+      const snapJson = prepacked?.json ?? store.serialize();
       if (handle) {
+        await ensureHandlePermission(handle, "readwrite");
         let skipped2 = 0;
         const writable = await handle.createWritable();
         if (prepacked) {
           skipped2 = prepacked.skipped;
           await writeRawBytesToWritable(writable, prepacked.bytes);
         } else {
-          const text = store.serialize();
-          const data = JSON.parse(text);
-          const built = buildZipEntries(data, text);
+          const data = JSON.parse(snapJson);
+          const built = buildZipEntries(data, snapJson);
           skipped2 = built.skipped;
           if (isNativeWritableStream(writable)) {
             await writeZipToStream(writable, built.files);
@@ -23510,10 +25135,19 @@ ${annotation}` : annotation;
             await writeRawBytesToWritable(writable, bytes);
           }
         }
-        fileHandle = handle;
-        fileName = targetName || fileName;
-        localBaseJson = store.serialize();
-        return { mode: "handle", name: fileName, skipped: skipped2 };
+        const resolvedName = targetName || fileName;
+        if (myEpoch === sessionEpoch) {
+          fileHandle = handle;
+          fileName = resolvedName;
+          localBaseJson = snapJson;
+        }
+        return {
+          mode: "handle",
+          name: resolvedName,
+          skipped: skipped2,
+          savedRev: snapRev,
+          baseJson: snapJson
+        };
       }
       let skipped = 0;
       const downloadName = targetName || fileName || suggestedName();
@@ -23521,28 +25155,40 @@ ${annotation}` : annotation;
         skipped = prepacked.skipped;
         downloadBytes2(prepacked.bytes, downloadName);
       } else {
-        const text = store.serialize();
-        const data = JSON.parse(text);
-        const built = buildZipEntries(data, text);
+        const data = JSON.parse(snapJson);
+        const built = buildZipEntries(data, snapJson);
         skipped = built.skipped;
         const blob = await writeZipBlob(built.files);
         triggerBlobDownload(blob, downloadName);
       }
-      fileHandle = null;
-      fileName = downloadName;
-      localBaseJson = "";
-      return { mode: "download", name: downloadName, skipped };
+      if (myEpoch === sessionEpoch) {
+        fileHandle = null;
+        fileName = downloadName;
+        localBaseJson = "";
+      }
+      return {
+        mode: "download",
+        name: downloadName,
+        skipped,
+        savedRev: snapRev,
+        baseJson: ""
+      };
     }
     async function writeHandle(handle, bytes, baseJson) {
       if (!handle) {
         throw new Error("没有可用的本地文件句柄");
       }
+      const myEpoch = sessionEpoch;
+      await ensureHandlePermission(handle, "readwrite");
       const writable = await handle.createWritable();
       await writeRawBytesToWritable(writable, bytes);
-      fileHandle = handle;
-      fileName = handle.name || fileName;
-      localBaseJson = baseJson || "";
-      return { mode: "handle", name: fileName };
+      const resolvedName = handle.name || fileName;
+      if (myEpoch === sessionEpoch) {
+        fileHandle = handle;
+        fileName = resolvedName;
+        localBaseJson = baseJson || "";
+      }
+      return { mode: "handle", name: resolvedName };
     }
     async function save() {
       if (fileHandle) {
@@ -23550,17 +25196,21 @@ ${annotation}` : annotation;
       }
       return saveAs();
     }
+    async function pickSaveHandle() {
+      if (!supportsHandles()) return null;
+      const showSave = getPickerWindow().showSaveFilePicker;
+      return showSave({
+        id: PICKER_ID_PROJECT,
+        suggestedName: suggestedName(),
+        types: PROJECT_PICKER_TYPES
+      });
+    }
+    async function saveToHandle(handle, prepacked) {
+      return saveToTarget(handle, handle ? handle.name : suggestedName(), prepacked);
+    }
     async function saveAs(prepacked) {
-      if (supportsHandles()) {
-        const showSave = getPickerWindow().showSaveFilePicker;
-        const handle = await showSave({
-          id: PICKER_ID_PROJECT,
-          suggestedName: suggestedName(),
-          types: PROJECT_PICKER_TYPES
-        });
-        return saveToTarget(handle, handle.name, prepacked);
-      }
-      return saveToTarget(null, suggestedName(), prepacked);
+      const handle = await pickSaveHandle();
+      return saveToHandle(handle, prepacked);
     }
     async function relink(files) {
       const project = store.project;
@@ -23590,17 +25240,20 @@ ${annotation}` : annotation;
       return { matched, stillMissing: assets.missingIds(project).length };
     }
     function reset() {
+      sessionEpoch++;
       fileHandle = null;
       fileName = "";
       localBaseJson = "";
       assets.clear();
     }
     function adoptFileName(name) {
+      sessionEpoch++;
       fileHandle = null;
       fileName = name || "";
       localBaseJson = "";
     }
     function adoptHandle(handle, name, baseJson) {
+      sessionEpoch++;
       fileHandle = handle || null;
       fileName = name || (handle ? handle.name : "") || "";
       localBaseJson = baseJson || "";
@@ -23615,6 +25268,8 @@ ${annotation}` : annotation;
       readHandle,
       save,
       saveAs,
+      pickSaveHandle,
+      saveToHandle,
       pack,
       packProject,
       writeHandle,
@@ -23683,7 +25338,8 @@ ${annotation}` : annotation;
       if (!document.body.contains(box) || seq !== renderSeq) return;
       clear(body);
       const backupHandler = () => {
-        void merge.restoreLatestBackup().then((ok) => {
+        const target = backup ? { key: backup.key, expectedAt: backup.at } : void 0;
+        void merge.restoreLatestBackup(target).then((ok) => {
           if (ok && document.body.contains(box)) {
             void renderList(box);
           }
@@ -23955,7 +25611,7 @@ ${annotation}` : annotation;
     }
     return restored;
   }
-  function collectExtraEmbedBytes(merged, localProject, entries) {
+  function collectExtraEmbedBytes(merged, localProject, entries, runtimeAssets) {
     const byName = /* @__PURE__ */ new Map();
     for (const entry of entries) {
       byName.set(entry.name, entry.bytes);
@@ -23967,8 +25623,7 @@ ${annotation}` : annotation;
       if (!asset || asset.mode !== "embed") continue;
       const localAsset = hasOwn(localProject.assets, id) ? localProject.assets[id] : void 0;
       const entryName = localAsset && localAsset.mode === "embed" && localAsset.file || asset.file || "";
-      if (!entryName) continue;
-      const bytes = byName.get(entryName);
+      const bytes = (entryName ? byName.get(entryName) : void 0) ?? runtimeAssets?.bytesOf(id) ?? null;
       if (bytes) {
         setOwn(extraBytes, id, bytes);
       }
@@ -24023,8 +25678,9 @@ ${annotation}` : annotation;
     return { card, radio };
   }
   function createDraftMergeModal(opts) {
-    const { db, fsio, dialog, toast, onApplyRecord } = opts;
+    const { db, fsio, dialog, toast, assets: runtimeAssets, isDirty, confirmDiscard, onApplyRecord } = opts;
     let lastSkipped = 0;
+    let lastWarnings = [];
     async function readLocal(handle) {
       const ok = await ensurePermission(handle, "read");
       if (!ok) return { ok: false, reason: "denied" };
@@ -24078,7 +25734,7 @@ ${annotation}` : annotation;
         dismissValue: "cancel"
       });
     }
-    async function openMergeDialog(record, info, draftProject, initial) {
+    async function openMergeDialog(record, info, draftProject, baseProject, initial) {
       const conflicts = initial.conflicts;
       const changes = initial.changes;
       const choices = {};
@@ -24122,6 +25778,15 @@ ${annotation}` : annotation;
           h("span", null, `冲突 ${conflicts.length} 项 · 自动合并 ${changes.length} 处`)
         ])
       ]);
+      if (initial.warnings.length > 0) {
+        content.appendChild(
+          h(
+            "div",
+            { class: "merge-warning is-visible", role: "status", "data-role": "merge-warnings" },
+            initial.warnings.join("；")
+          )
+        );
+      }
       if (conflicts.length > 0) {
         content.appendChild(h("div", { class: "merge-section-title" }, "需要你决定的冲突"));
         content.appendChild(
@@ -24149,6 +25814,23 @@ ${annotation}` : annotation;
             )
           ])
         );
+        const deletedPageConflictIds = /* @__PURE__ */ new Set();
+        for (const c of conflicts) {
+          if (c.kind === "delete" && c.entityType === "page") {
+            deletedPageConflictIds.add(c.entityId);
+          }
+        }
+        const axisToPageId = /* @__PURE__ */ new Map();
+        for (const proj of [draftProject, info.project, baseProject]) {
+          if (!proj) continue;
+          for (const pg of proj.pages) {
+            for (const ax of pg.axes) {
+              if (!axisToPageId.has(ax.id)) {
+                axisToPageId.set(ax.id, pg.id);
+              }
+            }
+          }
+        }
         const list2 = h("div", { class: "merge-conflicts" });
         for (const c of conflicts) {
           let localBody;
@@ -24182,6 +25864,25 @@ ${annotation}` : annotation;
             localRadio: localChoice.radio,
             draftRadio: draftChoice.radio
           });
+          const children = [
+            h("div", { class: "merge-conflict-head" }, [
+              h("span", { class: "merge-badge" }, "冲突"),
+              h("span", { class: "merge-conflict-label" }, c.label)
+            ])
+          ];
+          if (c.kind === "delete" && c.entityType === "axis") {
+            const parentPageId = axisToPageId.get(c.entityId);
+            if (parentPageId && deletedPageConflictIds.has(parentPageId)) {
+              children.push(
+                h(
+                  "div",
+                  { class: "dialog-hint merge-conflict-hint" },
+                  "若上方页面选择删除而本轴选择保留，本轴将自动移入保留页面"
+                )
+              );
+            }
+          }
+          children.push(h("div", { class: "merge-sides" }, [localChoice.card, draftChoice.card]));
           list2.appendChild(
             h(
               "div",
@@ -24190,13 +25891,7 @@ ${annotation}` : annotation;
                 "data-conflict-id": c.id,
                 "data-kind": c.kind
               },
-              [
-                h("div", { class: "merge-conflict-head" }, [
-                  h("span", { class: "merge-badge" }, "冲突"),
-                  h("span", { class: "merge-conflict-label" }, c.label)
-                ]),
-                h("div", { class: "merge-sides" }, [localChoice.card, draftChoice.card])
-              ]
+              children
             )
           );
         }
@@ -24341,10 +26036,12 @@ ${annotation}` : annotation;
         };
       }
       const initial = mergeProjects(baseProject, localProject, draftProject, {});
-      const outcome = await openMergeDialog(record, info, draftProject, initial);
+      const outcome = await openMergeDialog(record, info, draftProject, baseProject, initial);
       if (!outcome) return null;
-      const merged = outcome.action === "overwrite" ? structuredClone(draftProject) : mergeProjects(baseProject, localProject, draftProject, outcome.choices).project;
-      const extraBytes = collectExtraEmbedBytes(merged, localProject, info.entries);
+      const mergedResult = outcome.action === "overwrite" ? { project: structuredClone(draftProject), warnings: [] } : mergeProjects(baseProject, localProject, draftProject, outcome.choices);
+      const merged = mergedResult.project;
+      const finalWarnings = mergedResult.warnings;
+      const extraBytes = collectExtraEmbedBytes(merged, localProject, info.entries, runtimeAssets);
       let packed;
       try {
         packed = await fsio.packProject(merged, extraBytes);
@@ -24353,22 +26050,45 @@ ${annotation}` : annotation;
         return null;
       }
       lastSkipped = packed.skipped ?? 0;
+      lastWarnings = finalWarnings;
       const at = nowIso();
       const prev = { ...record };
       const resolvedFileName = info.name || handle.name || record.fileName;
-      try {
-        await db.putBackup({
-          at,
-          fileName: resolvedFileName,
-          handle,
-          bytes: info.bytes,
-          previousRecord: prev,
-          previousKey: record.key
+      const slotKey = record.key && record.key.trim() ? record.key.trim() : "latest";
+      const backupOk = await db.putBackup({
+        at,
+        fileName: resolvedFileName,
+        handle,
+        bytes: info.bytes,
+        previousRecord: prev,
+        previousKey: slotKey
+      });
+      if (!backupOk) {
+        await dialog.alert({
+          title: "备份失败，已中止写回",
+          message: "无法在浏览器本地保存写回前备份，已中止写回以保护本地文件未被覆盖。请清理浏览器存储空间或检查权限后重试。"
         });
+        return null;
+      }
+      try {
         await fsio.writeHandle(handle, packed.bytes, JSON.stringify(merged));
       } catch (err) {
         toast.show(`写回本地失败：${errorMessage(err)}；本地文件未被修改`, { kind: "warn" });
         return null;
+      }
+      let finalEntries = info.entries;
+      try {
+        finalEntries = await readZip(packed.bytes);
+      } catch {
+        finalEntries = info.entries.slice();
+        for (const id of Object.keys(merged.assets)) {
+          if (!hasOwn(merged.assets, id)) continue;
+          const asset = merged.assets[id];
+          if (!asset || asset.mode !== "embed" || !asset.file) continue;
+          if (hasOwn(extraBytes, id)) {
+            finalEntries.push({ name: asset.file, bytes: extraBytes[id] });
+          }
+        }
       }
       const updated = {
         ...record,
@@ -24389,36 +26109,64 @@ ${annotation}` : annotation;
         record: updated,
         mode: "written",
         handle,
-        entries: info.entries,
+        entries: finalEntries,
         restoreAssets: true,
         clean: true,
         savedKind: "file",
-        savedAt: at
+        savedAt: at,
+        backup: { key: slotKey, at },
+        warnings: finalWarnings
       };
     }
-    function afterWriteback(record) {
+    function afterWriteback(record, target) {
       const name = record.fileName || "本地项目";
       let msg = `已恢复草稿并写回本地「${name}」`;
       if (lastSkipped > 0) {
         msg += `；有 ${lastSkipped} 个嵌入素材在本地原包里没有内容，未能写入`;
       }
+      if (lastWarnings.length > 0) {
+        msg += `；${lastWarnings.join("；")}`;
+      }
+      const backupTarget = target ?? {
+        key: record.key && record.key.trim() ? record.key.trim() : void 0,
+        expectedAt: record.baseAt || void 0
+      };
+      const resolvedTarget = {
+        key: backupTarget.key,
+        expectedAt: backupTarget.expectedAt ?? backupTarget.at
+      };
       toast.show(msg, {
-        kind: lastSkipped > 0 ? "warn" : "info",
+        kind: lastSkipped > 0 || lastWarnings.length > 0 ? "warn" : "info",
         duration: WRITEBACK_TOAST_MS,
         action: {
           label: "撤销写回",
           onClick: () => {
-            void restoreLatestBackup();
+            void restoreLatestBackup(resolvedTarget);
           }
         }
       });
     }
-    async function restoreLatestBackup() {
+    async function restoreLatestBackup(target) {
       try {
-        const backup = await db.getBackup();
+        const backup = await db.getBackup(target?.key);
         if (!backup) {
           toast.show("没有可恢复的写回备份");
           return false;
+        }
+        const expectedAt = target?.expectedAt ?? target?.at;
+        if (expectedAt && backup.at !== expectedAt) {
+          toast.show("该写回备份已失效，未能恢复", { kind: "warn" });
+          return false;
+        }
+        if (isDirty?.()) {
+          const ok = confirmDiscard ? await confirmDiscard("恢复写回前备份") : await dialog.confirm({
+            title: "放弃未保存的修改？",
+            message: "当前项目有尚未保存的修改，恢复写回前备份将覆盖编辑区内容。确定继续吗？",
+            okLabel: "放弃修改",
+            cancelLabel: "返回",
+            danger: true
+          });
+          if (!ok) return false;
         }
         let wrote = false;
         const handle = backup.handle;
@@ -24441,12 +26189,29 @@ ${annotation}` : annotation;
           return false;
         }
         const prev = backup.previousRecord;
+        let restoredEntries;
+        let restoredBaseJson = "";
+        try {
+          restoredEntries = await readZip(backup.bytes);
+          const main = restoredEntries.find(
+            (e3) => e3.name === "project.json" || /(^|\/)project\.json$/.test(e3.name)
+          );
+          if (main) {
+            restoredBaseJson = new TextDecoder("utf-8").decode(main.bytes);
+          }
+        } catch {
+        }
         if (prev) {
           await db.put(prev);
         }
-        await db.clearBackup();
+        await db.clearBackup(backup.key);
         if (prev && onApplyRecord) {
-          onApplyRecord(prev);
+          onApplyRecord(prev, {
+            handle: backup.handle ?? void 0,
+            baseJson: restoredBaseJson || prev.baseJson || prev.json,
+            entries: restoredEntries,
+            restoreAssets: Boolean(restoredEntries)
+          });
         }
         toast.show("已恢复写回前的本地文件与草稿记录");
         return true;
@@ -24490,7 +26255,11 @@ ${annotation}` : annotation;
         savedKind: applyOpts?.savedKind ?? record.savedKind ?? ""
       });
       if (applyOpts?.handle) {
-        fsio.adoptHandle(applyOpts.handle, record.fileName, record.baseJson || record.json);
+        fsio.adoptHandle(
+          applyOpts.handle,
+          record.fileName,
+          applyOpts.baseJson ?? (record.baseJson || record.json)
+        );
       } else {
         fsio.adoptFileName(record.fileName || "");
       }
@@ -24502,8 +26271,17 @@ ${annotation}` : annotation;
       fsio,
       dialog,
       toast,
-      onApplyRecord: (prev) => {
-        applyRecord(prev);
+      assets,
+      isDirty: () => store.isDirty(),
+      confirmDiscard: (what) => dialog.confirm({
+        title: "放弃未保存的修改？",
+        message: `当前项目有尚未保存的修改，${what}会丢失这些修改。确定继续吗？`,
+        okLabel: "放弃修改",
+        cancelLabel: "返回",
+        danger: true
+      }),
+      onApplyRecord: (prev, applyOpts) => {
+        applyRecord(prev, applyOpts);
       }
     });
     function notifyManualSaved(record) {
@@ -24530,8 +26308,9 @@ ${annotation}` : annotation;
         timer = null;
       }
     }
-    function write(writeOpts) {
+    function writeInternal(writeOpts) {
       const manual = writeOpts?.manual === true;
+      const snapRev = store.rev;
       const snapshot = {
         title: store.project.meta.title || "未命名项目",
         fileName: fsio.fileName || "",
@@ -24546,9 +26325,10 @@ ${annotation}` : annotation;
         try {
           const old = await db.get(key);
           if (!manual && !old && deletedKeys.has(key)) {
-            return null;
+            return { record: null, snapRev };
           }
           const now = nowIso2();
+          const editedDuringWrite = manual && store.rev !== snapRev;
           const record = {
             key,
             title: snapshot.title,
@@ -24559,7 +26339,7 @@ ${annotation}` : annotation;
             savedAt: manual ? now : old?.savedAt || "",
             savedKind: manual ? "draft" : old?.savedKind || "",
             manual: manual || Boolean(old?.manual),
-            dirty: !manual,
+            dirty: !manual || editedDuringWrite,
             // 恢复草稿时若本地暂不可访问、用户选择仅恢复草稿，仍保留它原来的本地关联
             fileHandle: snapshot.fileHandle || old?.fileHandle || null,
             baseJson: snapshot.fileHandle ? snapshot.baseJson || old?.baseJson || "" : old?.baseJson || "",
@@ -24573,17 +26353,24 @@ ${annotation}` : annotation;
             if (assignedNew && currentKey === key) {
               currentKey = null;
             }
-            return null;
+            return { record: null, snapRev };
           }
-          return record;
+          if (manual && store.rev !== snapRev && !record.dirty) {
+            record.dirty = true;
+            await db.put(record);
+          }
+          return { record, snapRev };
         } catch (err) {
           console.warn("写草稿失败：", err instanceof Error ? err.message : String(err));
           if (assignedNew && currentKey === key) {
             currentKey = null;
           }
-          return null;
+          return { record: null, snapRev };
         }
       });
+    }
+    function write(writeOpts) {
+      return writeInternal(writeOpts).then((res) => res.record);
     }
     function flush() {
       if (!pending) return Promise.resolve(null);
@@ -24604,13 +26391,16 @@ ${annotation}` : annotation;
     }
     async function saveManual() {
       cancelPending();
-      const record = await write({ manual: true });
+      const { record, snapRev } = await writeInternal({ manual: true });
       if (!record) {
         toast.show("草稿保存失败：浏览器本地存储不可用", { kind: "warn" });
         return null;
       }
-      store.markSaved("draft", record.savedAt);
+      store.markSaved("draft", record.savedAt, snapRev);
       suppressAuto = false;
+      if (store.rev !== snapRev) {
+        schedule();
+      }
       toast.show(`草稿已保存于 ${formatTime(record.savedAt)}`);
       notifyManualSaved(record);
       return record;
@@ -24639,14 +26429,25 @@ ${annotation}` : annotation;
         }
       });
     }
-    function afterFileSave() {
-      cancelPending();
+    function afterFileSave(savedAtRev) {
+      const initialHasNewEdits = savedAtRev !== void 0 ? store.rev !== savedAtRev : store.isDirty();
+      if (!initialHasNewEdits) {
+        cancelPending();
+      }
       const key = currentKey;
-      if (!key) return Promise.resolve();
+      if (!key) {
+        if (initialHasNewEdits) schedule();
+        return Promise.resolve();
+      }
       return enqueue(async () => {
         try {
           const rec = await db.get(key);
+          const hasNewEdits = savedAtRev !== void 0 ? store.rev !== savedAtRev : store.isDirty();
           if (!rec || !rec.manual) {
+            if (hasNewEdits) {
+              schedule();
+              return;
+            }
             await db.remove(key);
             if (currentKey === key) currentKey = null;
             return;
@@ -24657,15 +26458,18 @@ ${annotation}` : annotation;
             savedKind: "file",
             savedAt: store.lastSavedAt || now,
             updatedAt: now,
-            dirty: false,
+            dirty: hasNewEdits,
             fileName: fsio.fileName || rec.fileName,
-            title: store.project.meta.title || rec.title,
-            json: store.serialize(),
+            title: hasNewEdits ? rec.title : store.project.meta.title || rec.title,
+            json: hasNewEdits ? rec.json : store.serialize(),
             fileHandle: fsio.handle || null,
             baseJson: fsio.handle ? fsio.baseJson || "" : "",
             baseAt: fsio.handle ? now : ""
           };
           await db.put(updated);
+          if (hasNewEdits) {
+            schedule();
+          }
         } catch {
         }
       });
@@ -24734,7 +26538,7 @@ ${annotation}` : annotation;
         });
         const name = rec.title || "未命名项目";
         if (prep.mode === "written") {
-          merge.afterWriteback(rec);
+          merge.afterWriteback(rec, prep.backup);
         } else if (prep.mode === "same") {
           toast.show(`草稿与本地文件一致，已打开「${name}」`);
         } else {
@@ -24754,9 +26558,12 @@ ${annotation}` : annotation;
     }
     async function saveCurrentForSwitch() {
       cancelPending();
-      const record = await write({ manual: true });
+      const { record, snapRev } = await writeInternal({ manual: true });
       if (record) {
-        store.markSaved("draft", record.savedAt);
+        store.markSaved("draft", record.savedAt, snapRev);
+        if (store.rev !== snapRev) {
+          schedule();
+        }
       }
       return record;
     }
@@ -25152,9 +26959,17 @@ ${annotation}` : annotation;
         dismissValue: null
       });
       if (choice === "import") {
-        await openImportFlow();
+        try {
+          await openImportFlow();
+        } catch (err) {
+          await dialog.alert({ title: "导入 Markdown 失败", message: errorMessage2(err) });
+        }
       } else if (choice === "export") {
-        await openExportModal();
+        try {
+          await openExportModal();
+        } catch (err) {
+          await dialog.alert({ title: "导出 Markdown 失败", message: errorMessage2(err) });
+        }
       }
     }
     function defaultExportState() {
@@ -25479,16 +27294,21 @@ ${annotation}` : annotation;
       const picked = await chooseMediaFiles();
       if (picked.length === 0) return null;
       const map = /* @__PURE__ */ new Map();
+      const failedFiles = [];
       for (const file of picked) {
-        const bytes = await readBytesFile(file);
-        const entry = {
-          name: file.name,
-          bytes,
-          mime: file.type || guessMime(file.name)
-        };
-        map.set(file.name.toLowerCase(), entry);
+        try {
+          const bytes = await readBytesFile(file);
+          const entry = {
+            name: file.name,
+            bytes,
+            mime: file.type || guessMime(file.name)
+          };
+          map.set(file.name.toLowerCase(), entry);
+        } catch {
+          failedFiles.push(file.name || "未知文件");
+        }
       }
-      return map;
+      return { map, failedFiles };
     }
     async function askTimelineTarget(titles) {
       const pages = store.project.pages;
@@ -25688,6 +27508,7 @@ ${annotation}` : annotation;
       }
       let mediaStrategy = "embed";
       let mediaFiles;
+      let failedMediaFiles = [];
       if (refs.length > 0) {
         const mediaChoice = await askMediaChoice(refs);
         if (!mediaChoice) return null;
@@ -25697,7 +27518,8 @@ ${annotation}` : annotation;
           const picked = await readPickedMediaMap();
           if (!picked) return null;
           mediaStrategy = "embed";
-          mediaFiles = picked;
+          mediaFiles = picked.map;
+          failedMediaFiles = picked.failedFiles;
         }
       }
       const target = await askTimelineTarget(items.map((item) => item.title));
@@ -25733,7 +27555,15 @@ ${annotation}` : annotation;
       });
       selectFirstImported(prepared);
       const summaryTitle = items.length === 1 && items[0] ? `已导入时间轴《${items[0].title}》` : `已导入 ${items.length} 条时间轴`;
-      return reportImport(prepared, summaryTitle);
+      const extraWarnings = failedMediaFiles.length > 0 ? [`以下媒体文件读取失败，已跳过：${failedMediaFiles.join("、")}`] : void 0;
+      const outcome = await reportImport(prepared, summaryTitle, extraWarnings);
+      if (failedMediaFiles.length > 0) {
+        toast.show(`以下媒体文件读取失败，已跳过：${failedMediaFiles.join("、")}`, {
+          kind: "warn",
+          duration: 6e3
+        });
+      }
+      return outcome;
     }
     async function importFiles(files) {
       if (files.length === 0) return null;
@@ -25783,7 +27613,15 @@ ${annotation}` : annotation;
           }
         }
         if (items.length > 0) {
-          results.push(await handleBareMarkdowns(items));
+          try {
+            results.push(await handleBareMarkdowns(items));
+          } catch (err) {
+            await dialog.alert({
+              title: "导入 Markdown 失败",
+              message: errorMessage2(err)
+            });
+            return results;
+          }
         }
       }
       return results;
@@ -26063,7 +27901,7 @@ ${annotation}` : annotation;
         const asset = store.project.assets[id];
         return Boolean(asset && asset.mode === "path" && assets.has(id));
       });
-      if (linkedPath.length === 0) return "keep";
+      if (linkedPath.length === 0) return { mode: "keep" };
       const choice = await dialog.open({
         title: "另存为",
         content: h(
@@ -26079,9 +27917,12 @@ ${annotation}` : annotation;
         dismissValue: null
       });
       if (choice === "embed") {
-        store.embedPathAssets(linkedPath);
+        return { mode: "embed", assetIds: linkedPath };
       }
-      return choice;
+      if (choice === "keep") {
+        return { mode: "keep" };
+      }
+      return null;
     }
     function onWindowDragOver(ev) {
       if (!isExternalFileDrag(ev)) return;
@@ -26519,6 +28360,7 @@ ${annotation}` : annotation;
   var MAX_PIXELS = 6e7;
   var DEFAULT_SCALE = 2;
   var MIN_SCALE3 = 0.5;
+  var MAX_DECODE_CONCURRENCY = 4;
   var LINK_TYPE_LABEL = {
     web: "网页",
     node: "节点",
@@ -26619,6 +28461,7 @@ ${annotation}` : annotation;
     };
   }
   function resolveInheritedNodeColor(store, nodeId) {
+    const theme = store.viewState.theme;
     let cur = nodeId;
     let rootCandidate = nodeId;
     let guard = 0;
@@ -26634,42 +28477,124 @@ ${annotation}` : annotation;
           const found = store.findAxis(loc.axisId);
           if (found) {
             const idx = found.axis.nodes.indexOf(rootCandidate);
-            if (idx >= 0) return branchColor(idx);
+            if (idx >= 0) return branchColor(idx, theme);
           }
         }
-        return branchColor(0);
+        return branchColor(0, theme);
       }
       cur = loc.parentId;
     }
-    return branchColor(0);
+    return branchColor(0, theme);
+  }
+  function readUint16BE(bytes, offset) {
+    return (bytes[offset] ?? 0) << 8 | (bytes[offset + 1] ?? 0);
+  }
+  function readUint16LE(bytes, offset) {
+    return (bytes[offset] ?? 0) | (bytes[offset + 1] ?? 0) << 8;
+  }
+  function readUint24LE(bytes, offset) {
+    return (bytes[offset] ?? 0) | (bytes[offset + 1] ?? 0) << 8 | (bytes[offset + 2] ?? 0) << 16;
+  }
+  function readUint32BE(bytes, offset) {
+    return (bytes[offset] ?? 0) * 16777216 + ((bytes[offset + 1] ?? 0) << 16 | (bytes[offset + 2] ?? 0) << 8 | (bytes[offset + 3] ?? 0));
+  }
+  function sniffImageDimensions(bytes) {
+    const len = bytes.length;
+    if (len < 10) return null;
+    if (len >= 24 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10 && bytes[12] === 73 && bytes[13] === 72 && bytes[14] === 68 && bytes[15] === 82) {
+      const width = readUint32BE(bytes, 16);
+      const height = readUint32BE(bytes, 20);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (len >= 10 && bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 56 && (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) {
+      const width = readUint16LE(bytes, 6);
+      const height = readUint16LE(bytes, 8);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (len >= 4 && bytes[0] === 255 && bytes[1] === 216) {
+      let i2 = 2;
+      while (i2 + 3 < len) {
+        if (bytes[i2] !== 255) {
+          i2++;
+          continue;
+        }
+        while (i2 < len && bytes[i2] === 255) i2++;
+        if (i2 >= len) break;
+        const marker = bytes[i2];
+        i2++;
+        if (marker === 216 || marker === 217 || marker === 1 || marker >= 208 && marker <= 215) {
+          continue;
+        }
+        if (i2 + 1 >= len) break;
+        const segLen = readUint16BE(bytes, i2);
+        if (segLen < 2 || i2 + segLen > len) break;
+        const isSof = marker >= 192 && marker <= 195 || marker >= 197 && marker <= 199 || marker >= 201 && marker <= 203 || marker >= 205 && marker <= 207;
+        if (isSof && segLen >= 7 && i2 + 6 < len) {
+          const height = readUint16BE(bytes, i2 + 3);
+          const width = readUint16BE(bytes, i2 + 5);
+          if (width > 0 && height > 0) return { width, height };
+          return null;
+        }
+        i2 += segLen;
+      }
+      return null;
+    }
+    if (len >= 30 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) {
+      const b12 = bytes[12];
+      const b13 = bytes[13];
+      const b14 = bytes[14];
+      const b15 = bytes[15];
+      if (b12 === 86 && b13 === 80 && b14 === 56 && b15 === 88) {
+        const width = 1 + readUint24LE(bytes, 24);
+        const height = 1 + readUint24LE(bytes, 27);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      if (b12 === 86 && b13 === 80 && b14 === 56 && b15 === 76 && bytes[20] === 47) {
+        const bits = (bytes[21] ?? 0) | (bytes[22] ?? 0) << 8 | (bytes[23] ?? 0) << 16 | (bytes[24] ?? 0) << 24;
+        const width = 1 + (bits & 16383);
+        const height = 1 + (bits >>> 14 & 16383);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      if (b12 === 86 && b13 === 80 && b14 === 56 && b15 === 32 && bytes[23] === 157 && bytes[24] === 1 && bytes[25] === 42) {
+        const width = readUint16LE(bytes, 26) & 16383;
+        const height = readUint16LE(bytes, 28) & 16383;
+        if (width > 0 && height > 0) return { width, height };
+      }
+    }
+    return null;
   }
   function collectImageAssetIds(store, scope) {
     const imageIds = /* @__PURE__ */ new Set();
     const visitedNodes = /* @__PURE__ */ new Set();
-    const walkNode = (nodeId) => {
-      if (visitedNodes.has(nodeId)) return;
+    const stack = [];
+    if (scope.mode === "subtree") {
+      stack.push(scope.nodeId);
+    } else {
+      const page = store.findPage(scope.pageId) ?? store.activePage();
+      const axes = scope.mode === "axes" ? page.axes.filter((axis) => scope.axisIds.includes(axis.id)) : page.axes;
+      for (let a = axes.length - 1; a >= 0; a--) {
+        const axis = axes[a];
+        for (let i2 = axis.nodes.length - 1; i2 >= 0; i2--) {
+          const nid = axis.nodes[i2];
+          if (nid) stack.push(nid);
+        }
+      }
+    }
+    while (stack.length > 0) {
+      const nodeId = stack.pop();
+      if (visitedNodes.has(nodeId)) continue;
       visitedNodes.add(nodeId);
       const node = store.findNode(nodeId);
-      if (!node) return;
+      if (!node) continue;
       for (const ref of node.media) {
         const asset = hasOwn(store.project.assets, ref.asset) ? store.project.assets[ref.asset] : void 0;
         if (asset && mediaKind(asset.mime) === "image") {
           imageIds.add(ref.asset);
         }
       }
-      for (const cid of node.children) {
-        walkNode(cid);
-      }
-    };
-    if (scope.mode === "subtree") {
-      walkNode(scope.nodeId);
-    } else {
-      const page = store.findPage(scope.pageId) ?? store.activePage();
-      const axes = scope.mode === "axes" ? page.axes.filter((axis) => scope.axisIds.includes(axis.id)) : page.axes;
-      for (const axis of axes) {
-        for (const nid of axis.nodes) {
-          walkNode(nid);
-        }
+      for (let c = node.children.length - 1; c >= 0; c--) {
+        const cid = node.children[c];
+        if (cid) stack.push(cid);
       }
     }
     return Array.from(imageIds);
@@ -26705,14 +28630,27 @@ ${annotation}` : annotation;
       }
     });
   }
-  async function decodeImageAsset(asset, bytes, url, tempUrls) {
+  async function decodeImageAsset(asset, bytes, url, tempUrls, targetMaxW, targetMaxH) {
     try {
       if (bytes && bytes.length > 0) {
         const mime = asset?.mime || "image/png";
         const blob = new Blob([toBlobPart4(bytes)], { type: mime });
         if (typeof createImageBitmap === "function") {
+          const dims = sniffImageDimensions(bytes);
+          const resizeOptions = dims ? (() => {
+            const r2 = Math.min(1, targetMaxW / dims.width, targetMaxH / dims.height);
+            return {
+              resizeWidth: Math.max(1, Math.round(dims.width * r2)),
+              resizeHeight: Math.max(1, Math.round(dims.height * r2)),
+              resizeQuality: "high"
+            };
+          })() : {
+            resizeWidth: targetMaxW,
+            resizeHeight: targetMaxH,
+            resizeQuality: "high"
+          };
           try {
-            const bitmap = await createImageBitmap(blob);
+            const bitmap = await createImageBitmap(blob, resizeOptions);
             if (bitmap.width > 0 && bitmap.height > 0) {
               return {
                 drawable: bitmap,
@@ -26723,6 +28661,19 @@ ${annotation}` : annotation;
             }
             bitmap.close();
           } catch {
+            try {
+              const bitmap = await createImageBitmap(blob);
+              if (bitmap.width > 0 && bitmap.height > 0) {
+                return {
+                  drawable: bitmap,
+                  width: bitmap.width,
+                  height: bitmap.height,
+                  bitmap
+                };
+              }
+              bitmap.close();
+            } catch {
+            }
           }
         }
         const tempUrl = URL.createObjectURL(blob);
@@ -26751,27 +28702,43 @@ ${annotation}` : annotation;
     }
     return null;
   }
-  async function preloadImages(store, assets, scope) {
+  async function preloadImages(store, assets, scope, targetMaxW, targetMaxH) {
     const ids = collectImageAssetIds(store, scope);
     const map = /* @__PURE__ */ new Map();
     const bitmaps = [];
     const tempUrls = [];
-    await Promise.all(
-      ids.map(async (id) => {
-        const asset = hasOwn(store.project.assets, id) ? store.project.assets[id] : void 0;
-        const bytes = assets.bytesOf(id);
-        const url = assets.urlOf(id);
-        if (!bytes && !url) {
-          map.set(id, null);
-          return;
-        }
-        const loaded = await decodeImageAsset(asset, bytes, url, tempUrls);
-        if (loaded?.bitmap) {
-          bitmaps.push(loaded.bitmap);
-        }
-        map.set(id, loaded);
-      })
-    );
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_DECODE_CONCURRENCY, ids.length);
+    const workers2 = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers2.push(
+        (async () => {
+          while (nextIndex < ids.length) {
+            const id = ids[nextIndex++];
+            const asset = hasOwn(store.project.assets, id) ? store.project.assets[id] : void 0;
+            const bytes = assets.bytesOf(id);
+            const url = assets.urlOf(id);
+            if (!bytes && !url) {
+              map.set(id, null);
+              continue;
+            }
+            const loaded = await decodeImageAsset(
+              asset,
+              bytes,
+              url,
+              tempUrls,
+              targetMaxW,
+              targetMaxH
+            );
+            if (loaded?.bitmap) {
+              bitmaps.push(loaded.bitmap);
+            }
+            map.set(id, loaded);
+          }
+        })()
+      );
+    }
+    await Promise.all(workers2);
     const cleanup = () => {
       for (const bmp of bitmaps) {
         try {
@@ -26918,279 +28885,309 @@ ${annotation}` : annotation;
     });
     y2 += 22;
     const visitedNodes = /* @__PURE__ */ new Set();
-    const layoutNode = (nodeId, depth, inheritedColor) => {
-      if (visitedNodes.has(nodeId)) return null;
-      const node = store.findNode(nodeId);
-      if (!node) return null;
-      visitedNodes.add(nodeId);
-      const color = node.color || inheritedColor;
-      const indentDepth = Math.min(depth, MAX_INDENT_DEPTH);
-      const baseX = MARGIN_X + indentDepth * INDENT_STEP;
-      const contentX = baseX + TEXT_OFFSET_X;
-      const contentW = Math.max(180, LOGICAL_WIDTH - MARGIN_X - contentX);
-      const dotCenterX = baseX + DOT_OFFSET_X;
-      const dotCenterY = y2 + nodeTitleLinePx * 0.5;
-      bgCmds.push({
-        kind: "dot",
-        cx: dotCenterX,
-        cy: dotCenterY,
-        radius: DOT_RADIUS,
-        color
-      });
-      const titleText = node.title || "未命名节点";
-      const titleLines = wrapText(measureCtx, titleText, contentW, typo.nodeTitleFont);
-      fgCmds.push({
-        kind: "text",
-        x: contentX,
-        y: y2,
-        lines: titleLines,
-        font: typo.nodeTitleFont,
-        color: "#2b2b2b",
-        lineHeightPx: nodeTitleLinePx
-      });
-      const titleBottomY = y2 + titleLines.length * nodeTitleLinePx;
-      const timeText = node.time.trim();
-      if (timeText) {
-        const padX = 7;
-        const padY = 2;
-        const timeTextW = measureLineWidth(measureCtx, timeText, typo.timeFont);
-        const pillW = Math.min(contentW, Math.ceil(timeTextW + padX * 2));
-        const pillH = Math.ceil(typo.timeSize * typo.timeLineHeight) + padY * 2;
-        const lastLineText = titleLines[titleLines.length - 1] ?? "";
-        const lastLineW = measureLineWidth(measureCtx, lastLineText, typo.nodeTitleFont);
-        const gap = 10;
-        if (lastLineW + gap + pillW <= contentW) {
-          const lastRowY = y2 + (titleLines.length - 1) * nodeTitleLinePx;
-          const pillY = lastRowY + Math.max(0, (nodeTitleLinePx - pillH) * 0.5);
-          fgCmds.push({
-            kind: "pill",
-            x: contentX + lastLineW + gap,
-            y: pillY,
-            width: pillW,
-            height: pillH,
-            text: timeText,
-            font: typo.timeFont,
-            textColor: "#6a6a6a",
-            borderColor: "#e2e2e2",
-            padX,
-            padY
-          });
-          y2 = Math.max(titleBottomY, pillY + pillH);
-        } else {
-          const pillY = titleBottomY + 4;
-          fgCmds.push({
-            kind: "pill",
-            x: contentX,
-            y: pillY,
-            width: pillW,
-            height: pillH,
-            text: timeText,
-            font: typo.timeFont,
-            textColor: "#6a6a6a",
-            borderColor: "#e2e2e2",
-            padX,
-            padY
-          });
-          y2 = pillY + pillH;
+    const layoutNode = (rootId, rootDepth, rootInheritedColor) => {
+      const stack = [
+        {
+          phase: "enter",
+          nodeId: rootId,
+          depth: rootDepth,
+          inheritedColor: rootInheritedColor,
+          parentExit: null
         }
-      } else {
-        y2 = titleBottomY;
-      }
-      if (node.body) {
-        y2 += 4;
-        const bodyLines = wrapText(measureCtx, node.body, contentW, typo.bodyFont);
+      ];
+      while (stack.length > 0) {
+        const frame = stack.pop();
+        if (frame.phase === "exit") {
+          if (frame.firstDotY !== null && frame.lastDotY !== null) {
+            const childIndent = Math.min(frame.depth + 1, MAX_INDENT_DEPTH);
+            const childRailX = MARGIN_X + childIndent * INDENT_STEP + DOT_OFFSET_X;
+            vlines.push({
+              kind: "vline",
+              x: childRailX,
+              y1: Math.min(frame.childrenStartY, frame.firstDotY),
+              y2: Math.max(frame.lastDotY, y2 - 10),
+              color: frame.color,
+              width: RAIL_WIDTH
+            });
+          }
+          continue;
+        }
+        if (visitedNodes.has(frame.nodeId)) continue;
+        const node = store.findNode(frame.nodeId);
+        if (!node) continue;
+        visitedNodes.add(frame.nodeId);
+        const depth = frame.depth;
+        const color = node.color || frame.inheritedColor;
+        const indentDepth = Math.min(depth, MAX_INDENT_DEPTH);
+        const baseX = MARGIN_X + indentDepth * INDENT_STEP;
+        const contentX = baseX + TEXT_OFFSET_X;
+        const contentW = Math.max(180, LOGICAL_WIDTH - MARGIN_X - contentX);
+        const dotCenterX = baseX + DOT_OFFSET_X;
+        const dotCenterY = y2 + nodeTitleLinePx * 0.5;
+        bgCmds.push({
+          kind: "dot",
+          cx: dotCenterX,
+          cy: dotCenterY,
+          radius: DOT_RADIUS,
+          color
+        });
+        if (frame.parentExit) {
+          if (frame.parentExit.firstDotY === null) frame.parentExit.firstDotY = dotCenterY;
+          frame.parentExit.lastDotY = dotCenterY;
+        }
+        const titleText = node.title || "未命名节点";
+        const titleLines = wrapText(measureCtx, titleText, contentW, typo.nodeTitleFont);
         fgCmds.push({
           kind: "text",
           x: contentX,
           y: y2,
-          lines: bodyLines,
-          font: typo.bodyFont,
-          color: "#3f3f3f",
-          lineHeightPx: bodyLinePx
+          lines: titleLines,
+          font: typo.nodeTitleFont,
+          color: "#2b2b2b",
+          lineHeightPx: nodeTitleLinePx
         });
-        y2 += bodyLines.length * bodyLinePx;
-      }
-      if (node.media.length > 0) {
-        const visualCards = [];
-        const avLines = [];
-        for (const ref of node.media) {
-          const asset = hasOwn(store.project.assets, ref.asset) ? store.project.assets[ref.asset] : void 0;
-          const kind = asset ? mediaKind(asset.mime) : "other";
-          if (kind === "image") {
-            const loaded = images.get(ref.asset) ?? null;
-            if (loaded) {
-              const fitScale = loaded.width > THUMB_MAX_W || loaded.height > THUMB_MAX_H ? Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height) : Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height, 1);
-              const drawW = Math.max(24, Math.round(loaded.width * fitScale));
-              const drawH = Math.max(24, Math.round(loaded.height * fitScale));
-              const captionLines = ref.caption ? wrapText(measureCtx, ref.caption, drawW, typo.captionFont) : [];
-              const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
-              visualCards.push({
-                width: drawW,
-                boxHeight: drawH,
-                captionLines,
-                totalHeight: drawH + capH,
-                draw: (cardX, cardY) => {
-                  fgCmds.push({
-                    kind: "image",
-                    x: cardX,
-                    y: cardY,
-                    width: drawW,
-                    height: drawH,
-                    drawable: loaded.drawable
-                  });
-                  if (captionLines.length > 0) {
-                    fgCmds.push({
-                      kind: "text",
-                      x: cardX,
-                      y: cardY + drawH + 4,
-                      lines: captionLines,
-                      font: typo.captionFont,
-                      color: "#6a6a6a",
-                      lineHeightPx: captionLinePx
-                    });
-                  }
-                }
-              });
-            } else {
-              const boxW = Math.min(MISSING_BOX_W, contentW);
-              const boxH = MISSING_BOX_H;
-              const labelText = `素材未关联：${asset?.name || ref.asset}`;
-              const missingLines = wrapText(measureCtx, labelText, boxW - 16, typo.captionFont);
-              const captionLines = ref.caption ? wrapText(measureCtx, ref.caption, boxW, typo.captionFont) : [];
-              const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
-              visualCards.push({
-                width: boxW,
-                boxHeight: boxH,
-                captionLines,
-                totalHeight: boxH + capH,
-                draw: (cardX, cardY) => {
-                  fgCmds.push({
-                    kind: "missing",
-                    x: cardX,
-                    y: cardY,
-                    width: boxW,
-                    height: boxH,
-                    lines: missingLines,
-                    font: typo.captionFont,
-                    lineHeightPx: captionLinePx
-                  });
-                  if (captionLines.length > 0) {
-                    fgCmds.push({
-                      kind: "text",
-                      x: cardX,
-                      y: cardY + boxH + 4,
-                      lines: captionLines,
-                      font: typo.captionFont,
-                      color: "#6a6a6a",
-                      lineHeightPx: captionLinePx
-                    });
-                  }
-                }
-              });
-            }
-          } else {
-            const icon = kind === "video" ? "▶ 视频" : kind === "audio" ? "♪ 音频" : "▢ 素材";
-            const linked = Boolean(assets.urlOf(ref.asset) || assets.bytesOf(ref.asset));
-            const status = linked ? "" : "（未关联）";
-            const cap = ref.caption ? ` — ${ref.caption}` : "";
-            avLines.push({
-              text: `${icon}：${asset ? asset.name : ref.asset}${status}${cap}`,
-              isVideo: kind === "video"
+        const titleBottomY = y2 + titleLines.length * nodeTitleLinePx;
+        const timeText = node.time.trim();
+        if (timeText) {
+          const padX = 7;
+          const padY = 2;
+          const timeTextW = measureLineWidth(measureCtx, timeText, typo.timeFont);
+          const pillW = Math.min(contentW, Math.ceil(timeTextW + padX * 2));
+          const pillH = Math.ceil(typo.timeSize * typo.timeLineHeight) + padY * 2;
+          const lastLineText = titleLines[titleLines.length - 1] ?? "";
+          const lastLineW = measureLineWidth(measureCtx, lastLineText, typo.nodeTitleFont);
+          const gap = 10;
+          if (lastLineW + gap + pillW <= contentW) {
+            const lastRowY = y2 + (titleLines.length - 1) * nodeTitleLinePx;
+            const pillY = lastRowY + Math.max(0, (nodeTitleLinePx - pillH) * 0.5);
+            fgCmds.push({
+              kind: "pill",
+              x: contentX + lastLineW + gap,
+              y: pillY,
+              width: pillW,
+              height: pillH,
+              text: timeText,
+              font: typo.timeFont,
+              textColor: "#6a6a6a",
+              borderColor: "#e2e2e2",
+              padX,
+              padY
             });
-          }
-        }
-        if (visualCards.length > 0) {
-          y2 += 8;
-          let rowX = contentX;
-          let rowMaxH = 0;
-          for (const card of visualCards) {
-            if (rowX > contentX && rowX + card.width > contentX + contentW) {
-              y2 += rowMaxH + THUMB_GAP;
-              rowX = contentX;
-              rowMaxH = 0;
-            }
-            card.draw(rowX, y2);
-            rowX += card.width + THUMB_GAP;
-            rowMaxH = Math.max(rowMaxH, card.totalHeight);
-          }
-          y2 += rowMaxH;
-        }
-        if (avLines.length > 0) {
-          y2 += 6;
-          for (const item of avLines) {
-            const lines = wrapText(measureCtx, item.text, contentW - 16, typo.smallFont);
-            const itemH = lines.length * smallLinePx + 8;
-            bgCmds.push({
+            y2 = Math.max(titleBottomY, pillY + pillH);
+          } else {
+            const pillY = titleBottomY + 4;
+            fgCmds.push({
               kind: "pill",
               x: contentX,
-              y: y2,
-              width: contentW,
-              height: itemH,
-              text: "",
-              font: typo.smallFont,
-              textColor: "#555555",
+              y: pillY,
+              width: pillW,
+              height: pillH,
+              text: timeText,
+              font: typo.timeFont,
+              textColor: "#6a6a6a",
               borderColor: "#e2e2e2",
-              fillColor: item.isVideo ? "#f5f6f8" : "#fafafa",
-              padX: 8,
-              padY: 4
+              padX,
+              padY
             });
-            fgCmds.push({
-              kind: "text",
-              x: contentX + 8,
-              y: y2 + 4,
-              lines,
-              font: typo.smallFont,
-              color: "#4a4a4a",
-              lineHeightPx: smallLinePx
-            });
-            y2 += itemH + 4;
+            y2 = pillY + pillH;
           }
-          y2 -= 4;
+        } else {
+          y2 = titleBottomY;
         }
-      }
-      if (node.links.length > 0) {
-        y2 += 6;
-        for (const link2 of node.links) {
-          const text = `• ${link2.label || describeLink(store.content, link2)}（${LINK_TYPE_LABEL[link2.type]}）`;
-          const lines = wrapText(measureCtx, text, contentW, typo.smallFont);
+        if (node.body) {
+          y2 += 4;
+          const bodyLines = wrapText(measureCtx, node.body, contentW, typo.bodyFont);
           fgCmds.push({
             kind: "text",
             x: contentX,
             y: y2,
-            lines,
-            font: typo.smallFont,
-            color: "#6a6a6a",
-            lineHeightPx: smallLinePx
+            lines: bodyLines,
+            font: typo.bodyFont,
+            color: "#3f3f3f",
+            lineHeightPx: bodyLinePx
           });
-          y2 += lines.length * smallLinePx + 2;
+          y2 += bodyLines.length * bodyLinePx;
         }
-      }
-      y2 += 12;
-      if (node.children.length > 0) {
-        const childrenStartY = y2;
-        let firstDotY = null;
-        let lastDotY = null;
-        for (const cid of node.children) {
-          const childPos = layoutNode(cid, depth + 1, color);
-          if (childPos) {
-            if (firstDotY === null) firstDotY = childPos.dotCenterY;
-            lastDotY = childPos.dotCenterY;
+        if (node.media.length > 0) {
+          const visualCards = [];
+          const avLines = [];
+          for (const ref of node.media) {
+            const asset = hasOwn(store.project.assets, ref.asset) ? store.project.assets[ref.asset] : void 0;
+            const kind = asset ? mediaKind(asset.mime) : "other";
+            if (kind === "image") {
+              const loaded = images.get(ref.asset) ?? null;
+              if (loaded) {
+                const fitScale = loaded.width > THUMB_MAX_W || loaded.height > THUMB_MAX_H ? Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height) : Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height, 1);
+                const drawW = Math.max(24, Math.round(loaded.width * fitScale));
+                const drawH = Math.max(24, Math.round(loaded.height * fitScale));
+                const captionLines = ref.caption ? wrapText(measureCtx, ref.caption, drawW, typo.captionFont) : [];
+                const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
+                visualCards.push({
+                  width: drawW,
+                  boxHeight: drawH,
+                  captionLines,
+                  totalHeight: drawH + capH,
+                  draw: (cardX, cardY) => {
+                    fgCmds.push({
+                      kind: "image",
+                      x: cardX,
+                      y: cardY,
+                      width: drawW,
+                      height: drawH,
+                      drawable: loaded.drawable
+                    });
+                    if (captionLines.length > 0) {
+                      fgCmds.push({
+                        kind: "text",
+                        x: cardX,
+                        y: cardY + drawH + 4,
+                        lines: captionLines,
+                        font: typo.captionFont,
+                        color: "#6a6a6a",
+                        lineHeightPx: captionLinePx
+                      });
+                    }
+                  }
+                });
+              } else {
+                const boxW = Math.min(MISSING_BOX_W, contentW);
+                const boxH = MISSING_BOX_H;
+                const labelText = `素材未关联：${asset?.name || ref.asset}`;
+                const missingLines = wrapText(measureCtx, labelText, boxW - 16, typo.captionFont);
+                const captionLines = ref.caption ? wrapText(measureCtx, ref.caption, boxW, typo.captionFont) : [];
+                const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
+                visualCards.push({
+                  width: boxW,
+                  boxHeight: boxH,
+                  captionLines,
+                  totalHeight: boxH + capH,
+                  draw: (cardX, cardY) => {
+                    fgCmds.push({
+                      kind: "missing",
+                      x: cardX,
+                      y: cardY,
+                      width: boxW,
+                      height: boxH,
+                      lines: missingLines,
+                      font: typo.captionFont,
+                      lineHeightPx: captionLinePx
+                    });
+                    if (captionLines.length > 0) {
+                      fgCmds.push({
+                        kind: "text",
+                        x: cardX,
+                        y: cardY + boxH + 4,
+                        lines: captionLines,
+                        font: typo.captionFont,
+                        color: "#6a6a6a",
+                        lineHeightPx: captionLinePx
+                      });
+                    }
+                  }
+                });
+              }
+            } else {
+              const icon = kind === "video" ? "▶ 视频" : kind === "audio" ? "♪ 音频" : "▢ 素材";
+              const linked = Boolean(assets.urlOf(ref.asset) || assets.bytesOf(ref.asset));
+              const status = linked ? "" : "（未关联）";
+              const cap = ref.caption ? ` — ${ref.caption}` : "";
+              avLines.push({
+                text: `${icon}：${asset ? asset.name : ref.asset}${status}${cap}`,
+                isVideo: kind === "video"
+              });
+            }
+          }
+          if (visualCards.length > 0) {
+            y2 += 8;
+            let rowX = contentX;
+            let rowMaxH = 0;
+            for (const card of visualCards) {
+              if (rowX > contentX && rowX + card.width > contentX + contentW) {
+                y2 += rowMaxH + THUMB_GAP;
+                rowX = contentX;
+                rowMaxH = 0;
+              }
+              card.draw(rowX, y2);
+              rowX += card.width + THUMB_GAP;
+              rowMaxH = Math.max(rowMaxH, card.totalHeight);
+            }
+            y2 += rowMaxH;
+          }
+          if (avLines.length > 0) {
+            y2 += 6;
+            for (const item of avLines) {
+              const lines = wrapText(measureCtx, item.text, contentW - 16, typo.smallFont);
+              const itemH = lines.length * smallLinePx + 8;
+              bgCmds.push({
+                kind: "pill",
+                x: contentX,
+                y: y2,
+                width: contentW,
+                height: itemH,
+                text: "",
+                font: typo.smallFont,
+                textColor: "#555555",
+                borderColor: "#e2e2e2",
+                fillColor: item.isVideo ? "#f5f6f8" : "#fafafa",
+                padX: 8,
+                padY: 4
+              });
+              fgCmds.push({
+                kind: "text",
+                x: contentX + 8,
+                y: y2 + 4,
+                lines,
+                font: typo.smallFont,
+                color: "#4a4a4a",
+                lineHeightPx: smallLinePx
+              });
+              y2 += itemH + 4;
+            }
+            y2 -= 4;
           }
         }
-        if (firstDotY !== null && lastDotY !== null) {
-          const childIndent = Math.min(depth + 1, MAX_INDENT_DEPTH);
-          const childRailX = MARGIN_X + childIndent * INDENT_STEP + DOT_OFFSET_X;
-          vlines.push({
-            kind: "vline",
-            x: childRailX,
-            y1: Math.min(childrenStartY, firstDotY),
-            y2: Math.max(lastDotY, y2 - 10),
+        if (node.links.length > 0) {
+          y2 += 6;
+          for (const link2 of node.links) {
+            const text = `• ${link2.label || describeLink(store.content, link2)}（${LINK_TYPE_LABEL[link2.type]}）`;
+            const lines = wrapText(measureCtx, text, contentW, typo.smallFont);
+            fgCmds.push({
+              kind: "text",
+              x: contentX,
+              y: y2,
+              lines,
+              font: typo.smallFont,
+              color: "#6a6a6a",
+              lineHeightPx: smallLinePx
+            });
+            y2 += lines.length * smallLinePx + 2;
+          }
+        }
+        y2 += 12;
+        if (node.children.length > 0) {
+          const exitFrame = {
+            phase: "exit",
+            depth,
             color,
-            width: RAIL_WIDTH
-          });
+            childrenStartY: y2,
+            firstDotY: null,
+            lastDotY: null
+          };
+          stack.push(exitFrame);
+          for (let i2 = node.children.length - 1; i2 >= 0; i2--) {
+            const cid = node.children[i2];
+            if (cid) {
+              stack.push({
+                phase: "enter",
+                nodeId: cid,
+                depth: depth + 1,
+                inheritedColor: color,
+                parentExit: exitFrame
+              });
+            }
+          }
         }
       }
-      return { dotCenterY };
     };
     if (scope.mode === "subtree") {
       const rootNode = store.findNode(scope.nodeId);
@@ -27250,7 +29247,7 @@ ${annotation}` : annotation;
           y2 += emptyLines.length * metaLinePx + 18;
         } else {
           for (let i2 = 0; i2 < axis.nodes.length; i2++) {
-            layoutNode(axis.nodes[i2], 0, branchColor(i2));
+            layoutNode(axis.nodes[i2], 0, branchColor(i2, store.viewState.theme));
           }
           y2 += 14;
         }
@@ -27391,15 +29388,30 @@ ${annotation}` : annotation;
       MAX_SIDE / logicalHeight,
       Math.sqrt(MAX_PIXELS / (logicalWidth * logicalHeight))
     );
+    if (limit < MIN_SCALE3) {
+      throw new Error(
+        "当前导出内容过高，缩至最小倍率仍超出单张 PNG 的 16000 像素上限，请缩小导出范围或改用打印分页导出 PDF"
+      );
+    }
     if (limit < scale) {
-      scale = Math.max(MIN_SCALE3, Math.floor(limit * 100) / 100);
+      scale = Math.floor(limit * 100) / 100;
     }
     return scale;
   }
   async function exportOutlineToPng(opts) {
     await waitForFontsReady();
     const typo = resolveEffectiveTypography(opts);
-    const { map: images, cleanup } = await preloadImages(opts.store, opts.assets, opts.scope);
+    const requestedScale = typeof opts.scale === "number" && Number.isFinite(opts.scale) && opts.scale > 0 ? opts.scale : DEFAULT_SCALE;
+    const decodeScale = Math.max(1, Math.min(DEFAULT_SCALE, requestedScale));
+    const targetMaxW = Math.ceil(THUMB_MAX_W * decodeScale);
+    const targetMaxH = Math.ceil(THUMB_MAX_H * decodeScale);
+    const { map: images, cleanup } = await preloadImages(
+      opts.store,
+      opts.assets,
+      opts.scope,
+      targetMaxW,
+      targetMaxH
+    );
     try {
       const measureCanvas = document.createElement("canvas");
       const measureCtx = measureCanvas.getContext("2d");
@@ -27510,13 +29522,8 @@ ${annotation}` : annotation;
     }
     return figure;
   }
-  function renderOutlineNode(store, assets, nodeId, inheritedColor, visited) {
-    if (visited.has(nodeId)) return null;
-    const node = store.findNode(nodeId);
-    if (!node) return null;
-    visited.add(nodeId);
-    const color = node.color || inheritedColor;
-    const item = h(
+  function createPrintNodeElement(store, assets, node, color) {
+    return h(
       "li",
       {
         class: "print-node",
@@ -27547,16 +29554,45 @@ ${annotation}` : annotation;
         ) : null
       ]
     );
-    if (node.children.length > 0) {
-      const childNodes = node.children.map((cid) => renderOutlineNode(store, assets, cid, color, visited)).filter((el) => el !== null);
-      if (childNodes.length > 0) {
-        item.appendChild(h("ol", { class: "print-children" }, childNodes));
+  }
+  function renderOutlineNode(store, assets, rootId, rootInheritedColor, visited) {
+    let rootEl = null;
+    const stack = [
+      { nodeId: rootId, inheritedColor: rootInheritedColor, parentHolder: null }
+    ];
+    while (stack.length > 0) {
+      const frame = stack.pop();
+      if (visited.has(frame.nodeId)) continue;
+      const node = store.findNode(frame.nodeId);
+      if (!node) continue;
+      visited.add(frame.nodeId);
+      const color = node.color || frame.inheritedColor;
+      const item = createPrintNodeElement(store, assets, node, color);
+      if (frame.parentHolder) {
+        if (!frame.parentHolder.list) {
+          frame.parentHolder.list = h("ol", { class: "print-children" });
+          frame.parentHolder.parentItem.appendChild(frame.parentHolder.list);
+        }
+        frame.parentHolder.list.appendChild(item);
+      } else {
+        rootEl = item;
+      }
+      if (node.children.length > 0) {
+        const holder = { parentItem: item, list: null };
+        for (let i2 = node.children.length - 1; i2 >= 0; i2--) {
+          const cid = node.children[i2];
+          if (cid) {
+            stack.push({ nodeId: cid, inheritedColor: color, parentHolder: holder });
+          }
+        }
       }
     }
-    return item;
+    return rootEl;
   }
   function renderOutlineAxis(store, assets, axis, visited) {
-    const nodes = axis.nodes.map((nid, idx) => renderOutlineNode(store, assets, nid, branchColor(idx), visited)).filter((el) => el !== null);
+    const nodes = axis.nodes.map(
+      (nid, idx) => renderOutlineNode(store, assets, nid, branchColor(idx, store.viewState.theme), visited)
+    ).filter((el) => el !== null);
     return h("section", { class: "print-axis" }, [
       h("h2", { class: "print-axis-title" }, axis.title || "未命名时间轴"),
       nodes.length > 0 ? h("ol", { class: "print-nodes" }, nodes) : h("p", { class: "print-empty" }, "（这条时间轴还没有节点）")
@@ -27780,7 +29816,7 @@ ${annotation}` : annotation;
         return result;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err ?? "未知错误");
-        toast.show(`导出 PNG 失败：${msg}`, { kind: "error" });
+        toast.show(`导出 PNG 失败：${msg}`, { kind: "error", duration: 6e3 });
         return null;
       } finally {
         exportingPng = false;
@@ -27830,6 +29866,9 @@ ${annotation}` : annotation;
       close,
       printNow,
       exportPng,
+      renderTo(container, targetStore, scope) {
+        renderPrintOutline(container, targetStore ?? store, assets, scope);
+      },
       destroy
     };
   }
@@ -28211,6 +30250,7 @@ ${annotation}` : annotation;
     let lastBannerStatus = "unbound";
     let initPromise = null;
     let saveQueue = Promise.resolve();
+    let mutationSeq = 0;
     const listeners = /* @__PURE__ */ new Set();
     const bannerEl = document.getElementById("workspace-banner");
     const bannerTextEl = document.getElementById("workspace-banner-text");
@@ -28322,8 +30362,12 @@ ${annotation}` : annotation;
       if (!handle) {
         throw new WorkspaceError("NO_WORKSPACE", "尚未绑定应用根目录");
       }
+      const startSeq = mutationSeq;
       const dir = handle;
       const canRead = await ensurePermission2("read", false);
+      if (mutationSeq !== startSeq) {
+        return settings;
+      }
       if (!canRead) {
         status = "denied";
         error = "需要授权才能读取应用根目录";
@@ -28334,6 +30378,9 @@ ${annotation}` : annotation;
       try {
         parsed = await readSettingsFromDir(dir);
       } catch (err) {
+        if (mutationSeq !== startSeq) {
+          return settings;
+        }
         if (err instanceof InvalidSettingsError) {
           status = "error";
           invalidSettingsFile = true;
@@ -28352,11 +30399,17 @@ ${annotation}` : annotation;
         emit();
         throw new WorkspaceError("IO_ERROR", error);
       }
+      if (mutationSeq !== startSeq) {
+        return settings;
+      }
       let resolved;
       if (parsed === null) {
         resolved = normalizeAppSettings(settings);
         if (readOpts.create) {
           const writable = await ensurePermission2("readwrite", true);
+          if (mutationSeq !== startSeq) {
+            return settings;
+          }
           if (!writable) {
             status = "denied";
             error = DENIED_SAVE_MESSAGE;
@@ -28364,12 +30417,18 @@ ${annotation}` : annotation;
             throw new WorkspaceError("DENIED", error);
           }
           await ensureFontsDir(dir);
+          if (mutationSeq !== startSeq) {
+            return settings;
+          }
           const json = await writeSettingsToDir(dir, resolved);
           await saveWorkspaceSettingsSnapshot(json);
         }
       } else {
         resolved = parsed;
         await saveWorkspaceSettingsSnapshot(serializeAppSettings(resolved));
+      }
+      if (mutationSeq !== startSeq) {
+        return settings;
       }
       status = "ready";
       error = "";
@@ -28543,6 +30602,7 @@ ${annotation}` : annotation;
       }
     }
     function saveSettings(mutatorOrNext) {
+      mutationSeq++;
       const task = saveQueue.then(
         () => performSaveSettings(mutatorOrNext),
         () => performSaveSettings(mutatorOrNext)
@@ -30343,7 +32403,7 @@ ${annotation}` : annotation;
             h(
               "div",
               { class: "help-map-topbtns" },
-              "新建 · 打开 · 保存 · 另存为 · 草稿 · Markdown · 撤销 / 重做 · 搜索 · 视图 · 缩放 · 设置 · 帮助 · 打印视图"
+              "文件（新建 / 打开 / 另存为 / 草稿 / Markdown / 打印视图）· 保存 · 撤销 / 重做 · 视图（方向 / 连接线 / 主题）· 缩放 · 收藏 · 搜索 · 设置 · 帮助"
             )
           ]),
           h("div", { class: "help-map-tabs" }, [badge(2), "页面标签：页面一　页面二　＋"]),
@@ -30386,12 +32446,12 @@ ${annotation}` : annotation;
         {
           n: 1,
           title: "顶栏",
-          text: "文件与项目：新建、打开、保存、另存为、草稿、Markdown；中间是撤销重做、搜索、纵向 / 横向视图、连接线样式与画布缩放；右侧是帮助、设置和打印视图。"
+          text: "分三区排布：左侧是「文件」下拉菜单（新建、打开、另存为、草稿、Markdown、打印视图）与快捷保存；中间是撤销重做、「视图」菜单（纵向 / 横向、连接线样式、节点主题）与画布缩放；右侧是收藏时间轴跳转、搜索、设置与帮助。"
         },
         {
           n: 2,
           title: "页面标签",
-          text: "一个项目可以有多页；点标签切换页面，双击标签改名，点「＋」新建页面，右键有更多页面操作。"
+          text: "一个项目可以有多页；点标签切换页面，双击标签改名，点「＋」新建页面，右键有更多页面操作；标签较多时支持鼠标滚轮横向滚动。"
         },
         {
           n: 3,
@@ -30401,12 +32461,12 @@ ${annotation}` : annotation;
         {
           n: 4,
           title: "属性面板",
-          text: "选中节点或时间轴后，在右侧修改标题、时刻、正文、媒体、链接、标记色。输入时画布实时同步，不会丢焦点。"
+          text: "选中节点或时间轴后，在右侧修改标题、时刻、正文、媒体、链接、标记色，输入时画布实时同步。拖动左侧分隔条可调整面板宽度（双击恢复默认），也可点击按钮一键收起或展开。"
         },
         {
           n: 5,
           title: "状态栏",
-          text: "显示页数、时间轴数、节点数、未关联素材数与保存状态；底部还列出常用操作提示。"
+          text: "左侧显示页数、时间轴数、节点数、未关联素材数与保存状态；右侧会根据当前操作显示随自定义快捷键同步的按键提示，可随时关闭或重新打开。"
         }
       ];
       return h("div", { class: "help-pane", "data-pane": "layout" }, [
@@ -30809,7 +32869,7 @@ ${annotation}` : annotation;
   function isCancelError(err) {
     if (!err || typeof err !== "object") return false;
     const name = "name" in err ? String(err.name ?? "") : "";
-    return name === "AbortError" || name === "NotAllowedError";
+    return name === "AbortError";
   }
   function errorMessage3(err) {
     return err instanceof Error ? err.message : String(err ?? "未知错误");
@@ -30878,7 +32938,11 @@ ${annotation}` : annotation;
       }
       toast.show(message, result.skipped > 0 ? { kind: "warn" } : void 0);
     }
-    const fsio = createProjectFsio({ store, assets });
+    const fsio = createProjectFsio({
+      store,
+      assets,
+      confirmOverwriteDirty: () => controller.actions.confirmDiscard("打开别的项目")
+    });
     const draftDb2 = createDraftDb();
     const draftFsio = createDraftFsioBridge(fsio);
     let drafts;
@@ -30887,8 +32951,11 @@ ${annotation}` : annotation;
       fsio: draftFsio,
       dialog,
       toast,
-      onApplyRecord: (prev) => {
-        drafts.applyRecord(prev);
+      assets,
+      isDirty: () => store.isDirty(),
+      confirmDiscard: (what) => controller.actions.confirmDiscard(what),
+      onApplyRecord: (prev, applyOpts) => {
+        drafts.applyRecord(prev, applyOpts);
       }
     });
     drafts = createDraftSession({
@@ -30901,12 +32968,15 @@ ${annotation}` : annotation;
       merge: draftMerge
     });
     const draftList = createDraftListModal(drafts);
+    let isOpening = false;
     async function openProjectFlow() {
-      if (store.isDirty()) {
-        const ok = await controller.actions.confirmDiscard("打开别的项目");
-        if (!ok) return null;
-      }
+      if (isOpening) return null;
+      isOpening = true;
       try {
+        if (store.isDirty()) {
+          const ok = await controller.actions.confirmDiscard("打开别的项目");
+          if (!ok) return null;
+        }
         const result = await fsio.open();
         if (!result) return null;
         await drafts.abandonCurrent();
@@ -30918,14 +32988,18 @@ ${annotation}` : annotation;
           await reportError("打开失败", err);
         }
         return null;
+      } finally {
+        isOpening = false;
       }
     }
     async function openFileFlow(file) {
-      if (store.isDirty()) {
-        const ok = await controller.actions.confirmDiscard("打开别的项目");
-        if (!ok) return null;
-      }
+      if (isOpening) return null;
+      isOpening = true;
       try {
+        if (store.isDirty()) {
+          const ok = await controller.actions.confirmDiscard("打开别的项目");
+          if (!ok) return null;
+        }
         const result = await fsio.openFile(file);
         await drafts.abandonCurrent();
         controller.actions.refresh();
@@ -30936,13 +33010,15 @@ ${annotation}` : annotation;
           await reportError("打开失败", err);
         }
         return null;
+      } finally {
+        isOpening = false;
       }
     }
     async function saveProjectFlow() {
       try {
         const result = await fsio.save();
-        store.markSaved("file");
-        await drafts.afterFileSave();
+        store.markSaved("file", void 0, result.savedRev);
+        await drafts.afterFileSave(result.savedRev);
         announceSave(result);
         return result;
       } catch (err) {
@@ -30953,15 +33029,28 @@ ${annotation}` : annotation;
       }
     }
     async function saveProjectAsFlow() {
-      const choice = await importer.askEmbedBeforeSaveAs();
-      if (!choice) return null;
+      const decision = await importer.askEmbedBeforeSaveAs();
+      if (!decision) return null;
+      let converted = false;
+      let wasDirty = false;
       try {
-        const result = await fsio.saveAs();
-        store.markSaved("file");
-        await drafts.afterFileSave();
+        const handle = fsio.supportsHandles() ? await fsio.pickSaveHandle() : null;
+        if (decision.mode === "embed" && decision.assetIds.length > 0) {
+          wasDirty = store.isDirty();
+          converted = store.embedPathAssets(decision.assetIds) > 0;
+        }
+        const result = await fsio.saveToHandle(handle);
+        store.markSaved("file", void 0, result.savedRev);
+        await drafts.afterFileSave(result.savedRev);
         announceSave(result);
         return result;
       } catch (err) {
+        if (converted) {
+          store.undo();
+          if (!wasDirty && store.isDirty()) {
+            store.markSaved("file", void 0, store.rev);
+          }
+        }
         if (!isCancelError(err)) {
           await reportError("保存失败", err);
         }

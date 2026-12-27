@@ -9,48 +9,151 @@
 </head>
 <body>
   <header class="topbar" id="topbar">
-    <div class="topbar-group">
+    <div class="topbar-group topbar-start">
+      <button class="btn topbar-menu-btn" type="button" id="btn-file-menu" aria-haspopup="true" aria-expanded="false" title="文件与项目操作">文件<span class="caret" aria-hidden="true">▾</span></button>
       <span class="project-name" id="project-name">未命名项目</span>
+      <button class="btn topbar-save-btn" type="button" id="btn-save" title="保存（Ctrl+S）">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 2.5h8.2L13.5 4.8V13a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8Z"/>
+          <path d="M5 2.5v3.5h5.2V2.5"/>
+          <path d="M5 13.8V9.5h6v4.3"/>
+        </svg>
+        <span>保存</span>
+      </button>
     </div>
-    <div class="topbar-group">
-      <button class="btn" type="button" id="btn-new" title="新建项目（Ctrl+N）">新建</button>
-      <button class="btn" type="button" id="btn-open" title="打开本地项目（Ctrl+O）">打开</button>
-      <button class="btn" type="button" id="btn-save" title="保存（Ctrl+S）">保存</button>
-      <button class="btn" type="button" id="btn-save-as" title="另存为（Ctrl+Shift+S）">另存为</button>
-      <button class="btn" type="button" id="btn-drafts" title="草稿列表：保存当前为草稿、恢复或删除草稿（Ctrl+Shift+D）">草稿</button>
-      <button class="btn" type="button" id="btn-markdown" title="导入或导出 Markdown">Markdown</button>
-    </div>
-    <div class="topbar-group">
-      <button class="btn" type="button" id="btn-undo" title="撤销（Ctrl+Z）">撤销</button>
-      <button class="btn" type="button" id="btn-redo" title="重做（Ctrl+Y）">重做</button>
-    </div>
-    <div class="topbar-group">
-      <button class="btn" type="button" id="btn-search" title="搜索节点（Ctrl+K）">搜索</button>
-    </div>
-    <div class="topbar-group">
-      <span class="seg" role="group" aria-label="视图方向">
-        <button class="seg-btn" type="button" id="btn-vertical" title="纵向：时间自上而下">纵向</button>
-        <button class="seg-btn" type="button" id="btn-horizontal" title="横向：时间自左向右">横向</button>
-      </span>
-      <label class="topbar-select" title="连接线的画法">
-        <span class="topbar-select-label">连接线</span>
-        <select id="sel-connector" class="select"></select>
-      </label>
-    </div>
-    <div class="topbar-group">
+    <div class="topbar-group topbar-center">
+      <button class="btn topbar-icon-btn" type="button" id="btn-undo" title="撤销（Ctrl+Z）" aria-label="撤销">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5.5 4L2.5 7l3 3"/>
+          <path d="M3 7h6.5a4 4 0 1 1 0 8H7.5"/>
+        </svg>
+      </button>
+      <button class="btn topbar-icon-btn" type="button" id="btn-redo" title="重做（Ctrl+Y）" aria-label="重做">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.5 4l3 3-3 3"/>
+          <path d="M13 7H6.5a4 4 0 1 0 0 8H8.5"/>
+        </svg>
+      </button>
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <button class="btn topbar-menu-btn" type="button" id="btn-view-menu" aria-haspopup="true" aria-expanded="false" title="视图方向、连接线与节点主题">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 4.5h11"/>
+          <circle cx="5.5" cy="4.5" r="1.5" fill="var(--surface, #fff)"/>
+          <path d="M2.5 8h11"/>
+          <circle cx="10.5" cy="8" r="1.5" fill="var(--surface, #fff)"/>
+          <path d="M2.5 11.5h11"/>
+          <circle cx="6.5" cy="11.5" r="1.5" fill="var(--surface, #fff)"/>
+        </svg>
+        <span>视图</span><span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <span class="topbar-sep" aria-hidden="true"></span>
       <span class="seg" role="group" aria-label="缩放">
         <button class="seg-btn" type="button" id="btn-zoom-out" title="缩小（Ctrl+-）">－</button>
         <button class="seg-btn seg-value" type="button" id="btn-zoom-reset" title="恢复 100%（Ctrl+0）">100%</button>
         <button class="seg-btn" type="button" id="btn-zoom-in" title="放大（Ctrl+=）">＋</button>
       </span>
-      <button class="btn" type="button" id="btn-zoom-fit" title="缩到刚好铺满窗口">适应窗口</button>
+      <button class="btn topbar-icon-btn" type="button" id="btn-zoom-fit" title="适应窗口" aria-label="适应窗口">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 5.5V3a.5.5 0 0 1 .5-.5h2.5"/>
+          <path d="M10.5 2.5H13a.5.5 0 0 1 .5.5v2.5"/>
+          <path d="M13.5 10.5V13a.5.5 0 0 1-.5.5h-2.5"/>
+          <path d="M5.5 13.5H3a.5.5 0 0 1-.5-.5v-2.5"/>
+          <rect x="5" y="5" width="6" height="6" rx="0.8"/>
+        </svg>
+      </button>
     </div>
     <div class="topbar-group topbar-end">
-      <button class="btn" type="button" id="btn-help" title="功能介绍与界面布局（Ctrl+H）">帮助</button>
-      <button class="btn" type="button" id="btn-settings" title="应用设置：快捷键、字体（保存在应用根目录）">设置</button>
-      <button class="btn btn-primary" type="button" id="btn-print" title="生成打印视图（Ctrl+P）">打印视图</button>
+      <button class="btn topbar-menu-btn topbar-fav-btn" type="button" id="btn-favorites" aria-haspopup="true" aria-expanded="false" title="已收藏的时间轴">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 2.2l1.8 3.65 4.02.58-2.91 2.84.69 4.01L8 11.38l-3.6 1.9.69-4.01-2.91-2.84 4.02-.58L8 2.2Z"/>
+        </svg>
+        <span>收藏</span><span class="favorites-badge" id="favorites-count" hidden>0</span><span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <button class="btn btn-search-pill" type="button" id="btn-search" title="搜索节点（Ctrl+K）">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.3"/>
+          <path d="M10.2 10.2L13.5 13.5"/>
+        </svg>
+        <span>搜索</span><kbd class="topbar-kbd" id="search-kbd-hint">Ctrl+K</kbd>
+      </button>
+      <button class="btn topbar-icon-btn" type="button" id="btn-settings" title="应用设置：快捷键、字体（保存在应用根目录）" aria-label="设置">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M8 2.1v1.4M8 12.5v1.4M2.1 8h1.4M12.5 8h1.4M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1"/>
+        </svg>
+      </button>
+      <button class="btn topbar-icon-btn" type="button" id="btn-help" title="功能介绍与界面布局（Ctrl+H）" aria-label="帮助">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.8"/>
+          <path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.1-1.7 1.4-1.7 2.4"/>
+          <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none"/>
+        </svg>
+      </button>
     </div>
   </header>
+
+  <div class="topbar-popover popover-menu" id="file-menu-popover" role="menu" aria-label="文件菜单" hidden>
+    <button class="popover-item" type="button" role="menuitem" id="btn-new" title="新建项目（Ctrl+N）"><span class="popover-label">新建项目</span><span class="popover-shortcut" data-sc="project.new">Ctrl+N</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-open" title="打开本地项目（Ctrl+O）"><span class="popover-label">打开本地项目…</span><span class="popover-shortcut" data-sc="project.open">Ctrl+O</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-file-save" title="保存（Ctrl+S）"><span class="popover-label">保存</span><span class="popover-shortcut" data-sc="project.save">Ctrl+S</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-save-as" title="另存为（Ctrl+Shift+S）"><span class="popover-label">另存为…</span><span class="popover-shortcut" data-sc="project.saveAs">Ctrl+Shift+S</span></button>
+    <div class="popover-sep" role="separator"></div>
+    <button class="popover-item" type="button" role="menuitem" id="btn-drafts" title="草稿列表"><span class="popover-label">草稿列表…</span><span class="popover-shortcut" data-sc="drafts.open">Ctrl+Shift+D</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-markdown" title="导入或导出 Markdown"><span class="popover-label">Markdown 导入 / 导出…</span></button>
+    <div class="popover-sep" role="separator"></div>
+    <button class="popover-item" type="button" role="menuitem" id="btn-print" title="生成打印视图（Ctrl+P）"><span class="popover-label">打印视图 / 导出…</span><span class="popover-shortcut" data-sc="print.open">Ctrl+P</span></button>
+  </div>
+
+  <div class="topbar-popover popover-view" id="view-menu-popover" role="dialog" aria-label="视图与主题" hidden>
+    <div class="popover-section">
+      <span class="popover-section-label">排列方向</span>
+      <span class="seg seg-full" role="group" aria-label="视图方向">
+        <button class="seg-btn" type="button" id="btn-vertical" title="纵向：时间自上而下">纵向</button>
+        <button class="seg-btn" type="button" id="btn-horizontal" title="横向：时间自左向右">横向</button>
+      </span>
+    </div>
+    <div class="popover-section">
+      <span class="popover-section-label">连接线</span>
+      <div class="connector-grid" role="group" aria-label="连接线样式">
+        <button class="connector-opt" type="button" data-connector-opt="curve">
+          <svg width="24" height="16" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 12 C 11 12, 13 4, 22 4"/>
+          </svg>
+          <span>曲线</span>
+        </button>
+        <button class="connector-opt" type="button" data-connector-opt="rounded">
+          <svg width="24" height="16" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 12 H 9 A 3 3 0 0 0 12 9 V 7 A 3 3 0 0 1 15 4 H 22"/>
+          </svg>
+          <span>圆角折线</span>
+        </button>
+        <button class="connector-opt" type="button" data-connector-opt="orthogonal">
+          <svg width="24" height="16" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12 H 12 V 4 H 22"/>
+          </svg>
+          <span>直角折线</span>
+        </button>
+        <button class="connector-opt" type="button" data-connector-opt="straight">
+          <svg width="24" height="16" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 12 L 22 4"/>
+          </svg>
+          <span>斜线</span>
+        </button>
+      </div>
+      <select id="sel-connector" class="sr-only" aria-label="连接线" tabindex="-1"></select>
+    </div>
+    <div class="popover-sep" role="separator"></div>
+    <button class="popover-theme-btn" type="button" id="btn-theme" title="切换节点颜色方案">
+      <span>节点主题</span>
+      <span class="popover-theme-preview">
+        <span id="current-theme-label">经典柔和</span>
+        <span class="theme-dots" id="current-theme-dots" aria-hidden="true"></span>
+        <span class="popover-arrow" aria-hidden="true">▸</span>
+      </span>
+    </button>
+  </div>
+
+  <div class="topbar-popover popover-favorites" id="favorites-popover" role="dialog" aria-label="已收藏的时间轴" hidden></div>
 
   <div class="workspace-banner" id="workspace-banner" hidden>
     <span class="workspace-banner-text" id="workspace-banner-text"></span>
@@ -60,16 +163,23 @@
 
   <nav class="page-tabs" id="page-tabs" aria-label="页面"></nav>
 
-  <main class="workspace">
+  <main class="workspace" id="workspace">
     <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
+    <div class="panel-resizer" id="panel-resizer" role="separator" aria-orientation="vertical" aria-label="调节属性面板宽度" tabindex="0">
+      <button class="panel-collapse-btn" id="btn-panel-toggle" type="button" title="收起属性面板" aria-label="收起属性面板">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2L6.5 5L3.5 8"/></svg>
+      </button>
+    </div>
     <aside class="panel" id="panel" aria-label="属性"></aside>
   </main>
 
   <footer class="statusbar">
     <span id="status"></span>
-    <span class="statusbar-help">
-      回车 新增同级 · Tab 新增子节点 · Delete 删除 · Ctrl+Z 撤销 · Ctrl+点击 多选 · 按住 Alt 悬停 出加号 · 双击 改名 · 右键 更多操作
-    </span>
+    <div class="statusbar-right" id="statusbar-right">
+      <div class="statusbar-help" id="statusbar-help"></div>
+      <button class="statusbar-close" type="button" id="btn-status-tips-close" title="关闭操作提示" aria-label="关闭操作提示">×</button>
+      <button class="statusbar-reopen" type="button" id="btn-status-tips-show" title="显示操作提示" hidden>操作提示</button>
+    </div>
   </footer>
 
   <!-- 打印视图：平时隐藏，生成后覆盖整个窗口 -->

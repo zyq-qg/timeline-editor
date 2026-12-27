@@ -290,6 +290,76 @@ async function runSortSection(
     );
   });
 
+  await suite.check('BUG-P2-01：3 项多选拖拽下移与非连续 2 项拖拽精确落位', async () => {
+    const setupSix = async () => {
+      const res = await page.evaluate<{ ax: string; ids: string[] }>(`
+        const s = TL.store;
+        s.reset();
+        const ax = s.activePage().axes[0].id;
+        const ids = ['A', 'B', 'C', 'D', 'E', 'F'].map((t) => {
+          const id = s.addNodeToAxis(ax);
+          s.setField(id, 'title', t);
+          return id;
+        });
+        s.select(null);
+        return { ax, ids };
+      `);
+      await nextFrames(page);
+      return res;
+    };
+
+    // 1. 选中 B, C, D 拖到 E 的 after -> [A, E, B, C, D, F]
+    {
+      const { ids } = await setupSix();
+      const [A, B, C, D, E, F] = ids as [string, string, string, string, string, string];
+      const out = await page.evaluate<{ order: string[] }>(`
+        TL.store.select(${JSON.stringify(B)});
+        TL.store.select(${JSON.stringify(C)}, null, { additive: true });
+        TL.store.select(${JSON.stringify(D)}, null, { additive: true });
+        await new Promise((r) => requestAnimationFrame(r));
+
+        const src = document.querySelector('li.node[data-node-id="${B}"] > .node-card');
+        const dst = document.querySelector('li.node[data-node-id="${E}"] > .node-card');
+        const r = dst.getBoundingClientRect();
+        const dt = new DataTransfer();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height * 0.9;
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        await new Promise((r) => requestAnimationFrame(r));
+        return { order: TL.store.activePage().axes[0].nodes.slice() };
+      `);
+      assert.deepStrictEqual(out.order, [A, E, B, C, D, F]);
+    }
+
+    // 2. 非连续选中 A, E 拖到 F 的 before -> [B, C, D, A, E, F]
+    {
+      const { ids } = await setupSix();
+      const [A, B, C, D, E, F] = ids as [string, string, string, string, string, string];
+      const out = await page.evaluate<{ order: string[] }>(`
+        TL.store.select(${JSON.stringify(A)});
+        TL.store.select(${JSON.stringify(E)}, null, { additive: true });
+        await new Promise((r) => requestAnimationFrame(r));
+
+        const src = document.querySelector('li.node[data-node-id="${A}"] > .node-card');
+        const dst = document.querySelector('li.node[data-node-id="${F}"] > .node-card');
+        const r = dst.getBoundingClientRect();
+        const dt = new DataTransfer();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height * 0.1;
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        await new Promise((r) => requestAnimationFrame(r));
+        return { order: TL.store.activePage().axes[0].nodes.slice() };
+      `);
+      assert.deepStrictEqual(out.order, [B, C, D, A, E, F]);
+    }
+  });
+
   await suite.check('禁止把父节点拖进自己的子孙（防环）', async () => {
     const ids = await setupFourNodes(page);
     const tree = await page.evaluate<{ child: string; grand: string }>(`

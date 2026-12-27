@@ -2,7 +2,7 @@ import { guessMime, mediaKind } from '../utils/format.ts';
 
 export const LINK_LABEL = '**链接：**';
 export const MEDIA_LABEL = '**媒体：**';
-export const LINK_LABEL_RE = /^\*\*(链接|媒体)[：:]?\*\*$/;
+export const LINK_LABEL_RE = /^[ ]{0,3}\*\*(链接|媒体)[：:]?\*\*[ \t]*$/;
 export const MEDIA_EXT_RE =
   /\.(png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|ogv|mkv|mp3|wav|ogg|m4a|aac|flac|opus)$/i;
 
@@ -43,10 +43,15 @@ export function baseName(name: string | null | undefined): string {
 }
 
 export function cleanEntryName(name: string | null | undefined): string {
-  return String(name ?? '')
+  const normalized = String(name ?? '')
     .replace(/\\/g, '/')
     .replace(/^\.\/+/, '')
     .replace(/^\/+/, '');
+  if (!normalized) return '';
+  if (/^[a-zA-Z]:/.test(normalized)) return '';
+  const segments = normalized.split('/');
+  if (segments.includes('..')) return '';
+  return normalized;
 }
 
 export function mediaKindFromName(name: string | null | undefined): 'image' | 'video' | 'audio' | 'file' {
@@ -58,17 +63,35 @@ export function mediaKindFromName(name: string | null | undefined): 'image' | 'v
 /* 转义与还原                                                           */
 /* ------------------------------------------------------------------ */
 
-/** 对标题做 Markdown ATX 转义：拍平换行，并转义末尾的闭合井号 */
+const CONTROL_CHARS_RE = /[\r\n\t\x00-\x1f]/g;
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const HTTP_SCHEME_RE = /^https?:/i;
+
+/** 对标题做 Markdown ATX 转义：拍平换行，并对称转义反斜杠与井号 */
 export function escapeHeadingTitle(title: string | null | undefined): string {
   const s = String(title ?? '')
     .replace(/\r\n?/g, ' ')
     .replace(/\n/g, ' ')
     .trim();
-  return s.replace(/([ \t])(#+)([ \t]*)$/, '$1\\$2$3');
+  return s.replace(/\\/g, '\\\\').replace(/#/g, '\\#');
 }
 
 export function unescapeHeadingTitle(title: string | null | undefined): string {
-  return String(title ?? '').replace(/\\#/g, '#');
+  const s = String(title ?? '');
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charAt(i);
+    if (ch === '\\' && i + 1 < s.length) {
+      const next = s.charAt(i + 1);
+      if (next === '\\' || next === '#') {
+        out += next;
+        i++;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
 }
 
 /** 对链接文本或图片 alt 文本做转义 */
@@ -287,9 +310,20 @@ export function decodeDestPath(dest: string | null | undefined): string {
   }
 }
 
+/** 清洗网页链接目标：剥离控制字符并仅允许无 scheme（默认补 https://）或 http:/https: 协议 */
+export function sanitizeWebTarget(raw: string | null | undefined): string | null {
+  const cleaned = String(raw ?? '').replace(CONTROL_CHARS_RE, '').trim();
+  if (!cleaned) return null;
+  if (EXPLICIT_SCHEME_RE.test(cleaned) && !HTTP_SCHEME_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
 export function encodeWebDest(url: string | null | undefined): string {
-  return String(url ?? '')
-    .trim()
+  const safe = sanitizeWebTarget(url);
+  if (!safe) return '';
+  return safe
     .replace(/ /g, '%20')
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29')
@@ -298,9 +332,9 @@ export function encodeWebDest(url: string | null | undefined): string {
 }
 
 export function normalizeWebTarget(target: string | null | undefined): string {
-  const s = String(target ?? '').trim();
+  const s = sanitizeWebTarget(target);
   if (!s) return '';
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  if (HTTP_SCHEME_RE.test(s)) return s;
   return `https://${s.replace(/^\/+/, '')}`;
 }
 

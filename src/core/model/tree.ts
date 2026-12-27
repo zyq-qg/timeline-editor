@@ -1,9 +1,10 @@
-import { DEFAULT_CONNECTOR, FORMAT, VERSION } from '../constants.ts';
+import { DEFAULT_CONNECTOR, DEFAULT_NODE_THEME, FORMAT, VERSION } from '../constants.ts';
 import { cnNum, hasOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import type { Axis, Page, Project, ProjectContent, TimelineNode } from './types.ts';
 
-const MAX_TRAVERSAL_STEPS = 200_000;
+const MAX_TRAVERSAL_STEPS = 5_000_000;
+const TRAVERSAL_LIMIT_ERROR = '节点层级或数量超出安全上限，操作已中止';
 
 export function emptyProject(nowIso?: string): Project {
   const now = nowIso || new Date().toISOString();
@@ -22,6 +23,8 @@ export function emptyProject(nowIso?: string): Project {
       activePage: pageId,
       connector: DEFAULT_CONNECTOR,
       collapsed: {},
+      theme: DEFAULT_NODE_THEME,
+      favoriteAxes: [],
     },
     assets: {},
     pages: [
@@ -127,6 +130,7 @@ export function locateNode(
       unfiled: true,
     });
 
+    const seen = new Set<string>();
     let steps = 0;
     while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
       const frame = stack.pop()!;
@@ -143,7 +147,8 @@ export function locateNode(
       }
       for (let i = frame.list.length - 1; i >= 0; i--) {
         const childId = frame.list[i];
-        if (!childId || !hasOwn(content.nodes, childId)) continue;
+        if (!childId || seen.has(childId) || !hasOwn(content.nodes, childId)) continue;
+        seen.add(childId);
         const childNode = content.nodes[childId];
         if (childNode && childNode.children.length > 0) {
           stack.push({
@@ -155,6 +160,9 @@ export function locateNode(
           });
         }
       }
+    }
+    if (stack.length > 0) {
+      throw new Error(TRAVERSAL_LIMIT_ERROR);
     }
   }
   return null;
@@ -204,6 +212,9 @@ export function subtreeIds(
       }
     }
   }
+  if (stack.length > 0) {
+    throw new Error(TRAVERSAL_LIMIT_ERROR);
+  }
   return result;
 }
 
@@ -232,6 +243,9 @@ export function isInside(
       }
     }
   }
+  if (stack.length > 0) {
+    throw new Error(TRAVERSAL_LIMIT_ERROR);
+  }
   return false;
 }
 
@@ -249,16 +263,22 @@ export function pageOrder(
       const r = roots[i];
       if (r) stack.push(r);
     }
+    const seen = new Set<string>();
     let steps = 0;
     while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
       const id = stack.pop()!;
+      if (seen.has(id)) continue;
       const node = findNode(content, id);
       if (!node) continue;
+      seen.add(id);
       order.push(id);
       for (let i = node.children.length - 1; i >= 0; i--) {
         const cid = node.children[i];
         if (cid) stack.push(cid);
       }
+    }
+    if (stack.length > 0) {
+      throw new Error(TRAVERSAL_LIMIT_ERROR);
     }
   };
 

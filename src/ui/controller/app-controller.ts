@@ -16,11 +16,15 @@ import {
   createContextMenu,
   createDialog,
   createPageTabs,
+  createPanelResizer,
   createSearchModal,
   createToast,
   createTopbarAndStatus,
+  createTopbarPopovers,
   type PageTabsApi,
+  type PanelResizerApi,
   type SearchModalApi,
+  type TopbarPopoversApi,
   type TopbarStatusApi,
 } from '../shell/index.ts';
 import type {
@@ -105,6 +109,8 @@ export interface AppController {
   readonly menu: ContextMenuApi;
   readonly tabs: PageTabsApi;
   readonly topbarStatus: TopbarStatusApi;
+  readonly topbarPopovers: TopbarPopoversApi;
+  readonly panelResizer: PanelResizerApi | null;
   readonly searchModal: SearchModalApi;
   readonly canvasView: CanvasViewApi;
   readonly focusKeeper: FocusKeeper;
@@ -137,6 +143,9 @@ export function createAppController(): AppController {
   const tabsEl = document.getElementById('page-tabs');
   const toastEl = document.getElementById('toast');
   const printPreviewEl = document.getElementById('print-preview');
+  const workspaceEl = document.getElementById('workspace');
+  const resizerEl = document.getElementById('panel-resizer');
+  const panelToggleBtn = document.getElementById('btn-panel-toggle');
 
   if (!canvasEl || !panelEl || !tabsEl || !toastEl) {
     throw new Error('缺少必需的界面容器元素（#canvas / #panel / #page-tabs / #toast）');
@@ -198,6 +207,8 @@ export function createAppController(): AppController {
   let canvasView!: CanvasViewApi;
   let tabs!: PageTabsApi;
   let topbarStatus!: TopbarStatusApi;
+  let topbarPopovers!: TopbarPopoversApi;
+  let panelResizer: PanelResizerApi | null = null;
   let searchModal!: SearchModalApi;
   let focusKeeper!: FocusKeeper;
   let panel!: PropertyPanel;
@@ -253,12 +264,23 @@ export function createAppController(): AppController {
     return countSubtreeNodes(roots);
   }
 
-  function performDeleteNodes(tops: readonly string[], count: number): void {
+  let activeDeleteUndoRev: number | null = null;
+
+  function performDeleteNodes(tops: readonly string[]): void {
     const removed = store.deleteNodes(tops);
     if (removed <= 0) return;
-    toast.show(`已删除 ${count} 个节点`, {
+    const expectedRev = store.rev;
+    activeDeleteUndoRev = expectedRev;
+    toast.show(`已删除 ${removed} 个节点`, {
       duration: UNDO_TOAST_MS,
-      action: { label: '撤销', onClick: doUndo },
+      action: {
+        label: '撤销',
+        onClick: () => {
+          if (store.rev !== expectedRev) return;
+          activeDeleteUndoRev = null;
+          doUndo();
+        },
+      },
     });
   }
 
@@ -277,11 +299,13 @@ export function createAppController(): AppController {
           danger: true,
         })
         .then((ok) => {
-          if (ok) performDeleteNodes(tops, count);
+          if (!ok) return;
+          const liveTops = store.topmost(tops.filter((id) => Boolean(store.findNode(id))));
+          performDeleteNodes(liveTops);
         });
       return;
     }
-    performDeleteNodes(tops, count);
+    performDeleteNodes(tops);
   }
 
   function deleteAxisWithConfirm(axisId: string): void {
@@ -523,6 +547,17 @@ export function createAppController(): AppController {
     getShortcuts,
     getZoomPercent: () => Math.round(canvasView ? canvasView.zoom.get() * 100 : 100),
   });
+  topbarPopovers = createTopbarPopovers({
+    store,
+    dialog,
+    menu,
+    toast,
+    onGotoAxis: (axisId) => gotoAxis(store, canvasView, axisId),
+  });
+  panelResizer =
+    workspaceEl && resizerEl && panelToggleBtn
+      ? createPanelResizer(workspaceEl, resizerEl, panelToggleBtn, panelEl)
+      : null;
   searchModal = createSearchModal(store, (nodeId) => {
     gotoNode(store, canvasView, nodeId);
   });
@@ -567,6 +602,9 @@ export function createAppController(): AppController {
       }
       topbarStatus.render(nextInfo);
       focusKeeper.syncTypingHint();
+      if (topbarPopovers.isOpen) {
+        topbarPopovers.refreshFavorites();
+      }
       return;
     }
 
@@ -577,6 +615,9 @@ export function createAppController(): AppController {
       panel.render();
       focusKeeper.restore(snap);
       focusKeeper.syncTypingHint();
+      if (topbarPopovers.isOpen) {
+        topbarPopovers.refreshFavorites();
+      }
       return;
     }
 
@@ -584,13 +625,16 @@ export function createAppController(): AppController {
     tabs.render();
     topbarStatus.render(nextInfo);
 
-    if (nextInfo.origin !== 'panel') {
+    if (nextInfo.origin !== 'panel' || nextInfo.field === 'color') {
       const snap = focusKeeper.capture();
       panel.render();
       focusKeeper.restore(snap);
     }
 
     focusKeeper.syncTypingHint();
+    if (topbarPopovers.isOpen) {
+      topbarPopovers.refreshFavorites();
+    }
   }
 
   // 键盘与全局粘贴分流
@@ -648,16 +692,19 @@ export function createAppController(): AppController {
   });
 
   // 顶栏按钮接线
+  const handleSaveClick = (): void => {
+    if (features.saveProject) void features.saveProject();
+    else showPendingFeature('保存项目');
+  };
+
   const unbinders: Array<() => void> = [
     bindClick('btn-new', () => void newProject()),
     bindClick('btn-open', () => {
       if (features.openProject) void features.openProject();
       else showPendingFeature('打开项目');
     }),
-    bindClick('btn-save', () => {
-      if (features.saveProject) void features.saveProject();
-      else showPendingFeature('保存项目');
-    }),
+    bindClick('btn-save', handleSaveClick),
+    bindClick('btn-file-save', handleSaveClick),
     bindClick('btn-save-as', () => {
       if (features.saveProjectAs) void features.saveProjectAs();
       else showPendingFeature('另存为');
@@ -705,7 +752,7 @@ export function createAppController(): AppController {
     }),
   ];
 
-  // 连接线样式下拉
+  // 连接线样式下拉与视图弹层按钮
   const selConnector = document.getElementById('sel-connector') as HTMLSelectElement | null;
   if (selConnector) {
     const onConnectorChange = (): void => {
@@ -714,6 +761,17 @@ export function createAppController(): AppController {
     selConnector.addEventListener('change', onConnectorChange);
     unbinders.push(() => selConnector.removeEventListener('change', onConnectorChange));
   }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-connector-opt]').forEach((btn) => {
+    const onConnectorOptClick = (): void => {
+      const opt = btn.dataset.connectorOpt;
+      if (opt) {
+        store.setConnector(connectorStyle(opt));
+      }
+    };
+    btn.addEventListener('click', onConnectorOptClick);
+    unbinders.push(() => btn.removeEventListener('click', onConnectorOptClick));
+  });
 
   // 面板单行输入框按回车：失焦以便继续用单键新增节点
   const onPanelKeyDown = (ev: KeyboardEvent): void => {
@@ -740,7 +798,13 @@ export function createAppController(): AppController {
   window.addEventListener('beforeunload', onBeforeUnload);
 
   // 订阅 store 并做首次渲染
-  const unsubscribeStore = store.subscribe(render);
+  const unsubscribeStore = store.subscribe((info) => {
+    if (!info.transient && activeDeleteUndoRev !== null && store.rev !== activeDeleteUndoRev) {
+      activeDeleteUndoRev = null;
+      toast.hide();
+    }
+    render(info);
+  });
   topbarStatus.syncShortcutTitles();
   render(lastInfo);
 
@@ -831,6 +895,10 @@ export function createAppController(): AppController {
     window.removeEventListener('beforeunload', onBeforeUnload);
     panelEl!.removeEventListener('keydown', onPanelKeyDown);
     for (const off of unbinders) off();
+    topbarPopovers.destroy();
+    panelResizer?.destroy();
+    tabs.destroy?.();
+    topbarStatus.destroy?.();
     keyboardPaste.destroy();
     detachNavBus();
     focusKeeper.destroy();
@@ -850,6 +918,8 @@ export function createAppController(): AppController {
     menu,
     tabs,
     topbarStatus,
+    topbarPopovers,
+    panelResizer,
     searchModal,
     canvasView,
     focusKeeper,

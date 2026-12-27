@@ -490,6 +490,68 @@ try {
       }
     });
 
+    await suite.check('BUG-P2-10：另存为选「收进文件」后系统保存框 AbortError 取消，素材保持 path 且不脏不入撤销栈', async () => {
+      await resetClean(page);
+      await page.evaluate(`
+        window.__origSavePickerCancel = window.showSaveFilePicker;
+        window.showSaveFilePicker = async () => {
+          throw new DOMException('用户取消保存', 'AbortError');
+        };
+
+        const ax = TL.store.activePage().axes[0].id;
+        const n = TL.store.addNodeToAxis(ax);
+        TL.store.setField(n, 'title', '取消另存为保护节点');
+        const bytes = new Uint8Array(${JSON.stringify(samplePng)});
+        TL.assets.adopt('as_path_tx', bytes, 'image/png');
+        TL.store.addAsset({
+          id: 'as_path_tx',
+          name: 'tx.png',
+          mime: 'image/png',
+          mode: 'path',
+          path: 'D:\\\\素材\\\\tx.png',
+          size: bytes.length,
+        }, n);
+        TL.store.markSaved('file');
+        window.__txUndoBefore = TL.store.canUndo();
+        window.__txRevBefore = TL.store.rev;
+        return true;
+      `);
+
+      try {
+        await hlp.click('#btn-save-as');
+        await hlp.waitFor('!!document.querySelector(".overlay .dialog .btn-primary")', '另存为收进询问框');
+        await hlp.click('.overlay .dialog .btn-primary');
+        await hlp.waitFor('!document.querySelector(".overlay .dialog")', '取消系统保存框后关闭弹窗');
+        await sleep(80);
+
+        const after = await page.evaluate<{
+          mode: string;
+          file: string;
+          dirty: boolean;
+          rev: number;
+          revBefore: number;
+        }>(`
+          const asset = TL.store.project.assets.as_path_tx;
+          return {
+            mode: asset?.mode ?? '',
+            file: asset?.file ?? '',
+            dirty: TL.store.isDirty(),
+            rev: TL.store.rev,
+            revBefore: window.__txRevBefore,
+          };
+        `);
+        assert.strictEqual(after.mode, 'path', '系统保存框取消后素材必须保持 path');
+        assert.strictEqual(after.file, '', '系统保存框取消后 file 字段不应被写入');
+        assert.strictEqual(after.dirty, false, 'isDirty() 必须保持原值 false');
+        assert.strictEqual(after.rev, after.revBefore, 'undo 栈不应新增「把路径素材嵌入项目」步骤');
+      } finally {
+        await page.evaluate(`
+          window.showSaveFilePicker = window.__origSavePickerCancel;
+          return true;
+        `);
+      }
+    });
+
     assert.deepStrictEqual(page.errors, [], 'saveas-embed 节不应产生页面错误');
   });
 
@@ -764,6 +826,317 @@ try {
     });
 
     assert.deepStrictEqual(page.errors, [], 'drop-protect 节不应产生页面错误');
+  });
+
+  /* ================================================================= *
+   * 5. p1-safety：P1 数据安全闭环（BUG-P1-01 / P1-02 / P1-05(b) / P2-09）
+   * ================================================================= */
+  await suite.section('p1-safety', async () => {
+    await suite.check('BUG-P1-01：慢写盘期间修改标题，放行后仍保持脏状态、自动草稿保留且 baseJson 停留在旧盘面', async () => {
+      await resetClean(page);
+      const res = await page.evaluate<{
+        dirtyAfterSave: boolean;
+        baseTitle: string;
+        diskTitle: string;
+        editorTitle: string;
+        tempDraftCount: number;
+      }>(`
+        ${MEMORY_HANDLE_HELPER}
+        await TL.draftDb.clearAll();
+        // 内存 mock handle 含函数属性，无法被 IndexedDB 结构化克隆，测试里临时剥离 handle 仅落盘草稿文本
+        const origDbPut = TL.draftDb.put.bind(TL.draftDb);
+        TL.draftDb.put = (rec) => origDbPut({ ...rec, fileHandle: null });
+
+        let closeEntered;
+        const closeEnteredPromise = new Promise((r) => { closeEntered = r; });
+        let releaseClose;
+        const closeGate = new Promise((r) => { releaseClose = r; });
+        let slowNext = false;
+
+        const baseHandle = createMemoryHandle('slow-save.zip');
+        const origCreateWritable = baseHandle.createWritable.bind(baseHandle);
+        baseHandle.createWritable = async () => {
+          const w = await origCreateWritable();
+          const origClose = w.close.bind(w);
+          w.close = async () => {
+            if (slowNext) {
+              closeEntered();
+              await closeGate;
+            }
+            return origClose();
+          };
+          return w;
+        };
+
+        const origSavePicker = window.showSaveFilePicker;
+        window.showSaveFilePicker = async () => baseHandle;
+        try {
+          const ax = TL.store.activePage().axes[0].id;
+          const n = TL.store.addNodeToAxis(ax);
+          TL.store.setField(n, 'title', '磁盘旧标题');
+          await TL.actions.saveAs();
+          await new Promise((r) => setTimeout(r, 80));
+
+          // 产生待保存改动并写入自动草稿
+          TL.store.setField(n, 'title', '磁盘版本');
+          await TL.drafts.flush();
+
+          // 开始慢写盘
+          slowNext = true;
+          const savePromise = TL.actions.save();
+          await closeEnteredPromise;
+
+          // 写盘期间继续编辑标题并刷出自动草稿
+          TL.store.setField(n, 'title', '保存期间新标题', 'action');
+          await TL.drafts.flush();
+          releaseClose();
+          await savePromise;
+          await new Promise((r) => setTimeout(r, 120));
+
+          const entries = await TL.core.readZip(baseHandle.getBytes());
+          const diskJson = JSON.parse(new TextDecoder().decode(entries.find((e) => e.name === 'project.json').bytes));
+          const drafts = await TL.draftDb.list();
+          return {
+            dirtyAfterSave: TL.store.isDirty(),
+            baseTitle: JSON.parse(TL.fsio.baseJson).nodes[n]?.title ?? '',
+            diskTitle: diskJson.nodes[n]?.title ?? '',
+            editorTitle: TL.store.findNode(n)?.title ?? '',
+            tempDraftCount: drafts.filter((d) => !d.manual).length,
+          };
+        } finally {
+          window.showSaveFilePicker = origSavePicker;
+          TL.draftDb.put = origDbPut;
+        }
+      `);
+
+      assert.strictEqual(res.dirtyAfterSave, true, '慢写盘期间新编辑完成后 store.isDirty() 必须为 true');
+      assert.strictEqual(res.baseTitle, '磁盘版本', 'localBaseJson 必须等于磁盘旧版本而非新编辑');
+      assert.strictEqual(res.diskTitle, '磁盘版本');
+      assert.strictEqual(res.editorTitle, '保存期间新标题');
+      assert.ok(res.tempDraftCount >= 1, '自动草稿在仍有未保存编辑时绝不能被删除');
+    });
+
+    await suite.check('BUG-P1-02：慢保存 A 期间加载 B 不把 handle 指回 A；慢打开期间产生新编辑被二次确认保护', async () => {
+      await resetClean(page);
+      const resA = await page.evaluate<{
+        fileName: string;
+        projectTitle: string;
+        isHandleA: boolean;
+      }>(`
+        ${MEMORY_HANDLE_HELPER}
+        let closeEntered;
+        const closeEnteredPromise = new Promise((r) => { closeEntered = r; });
+        let releaseClose;
+        const closeGate = new Promise((r) => { releaseClose = r; });
+        let slowNext = false;
+
+        const handleA = createMemoryHandle('proj-a.zip');
+        const origCreateWritable = handleA.createWritable.bind(handleA);
+        handleA.createWritable = async () => {
+          const w = await origCreateWritable();
+          const origClose = w.close.bind(w);
+          w.close = async () => {
+            if (slowNext) {
+              closeEntered();
+              await closeGate;
+            }
+            return origClose();
+          };
+          return w;
+        };
+
+        const origSavePicker = window.showSaveFilePicker;
+        window.showSaveFilePicker = async () => handleA;
+        try {
+          TL.store.setProjectTitle('项目A');
+          await TL.fsio.saveAs();
+
+          const bStore = TL.core.createStore();
+          bStore.setProjectTitle('项目B');
+          const bBytes = await TL.core.writeZip([{ name: 'project.json', bytes: bStore.serialize() }]);
+
+          slowNext = true;
+          const savePromise = TL.fsio.save();
+          await closeEnteredPromise;
+
+          await TL.fsio.loadFromBytes(bBytes, 'proj-b.zip');
+          releaseClose();
+          await savePromise;
+
+          return {
+            fileName: TL.fsio.fileName,
+            projectTitle: TL.store.project.meta.title,
+            isHandleA: TL.fsio.handle === handleA,
+          };
+        } finally {
+          window.showSaveFilePicker = origSavePicker;
+        }
+      `);
+      assert.strictEqual(resA.isHandleA, false, '慢保存 A 结束后绝不能把 fsio.handle 指回 A');
+      assert.strictEqual(resA.fileName, 'proj-b.zip');
+      assert.strictEqual(resA.projectTitle, '项目B');
+
+      // Part B: 慢打开期间产生新编辑 -> 弹出二次确认 -> 取消后不覆盖且不删除临时草稿
+      await resetClean(page);
+      await page.evaluate(`
+        await TL.draftDb.clearAll();
+        const bStore = TL.core.createStore();
+        bStore.setProjectTitle('即将打开的项目B');
+        const bBytes = await TL.core.writeZip([{ name: 'project.json', bytes: bStore.serialize() }]);
+
+        let getFileEntered;
+        window.__slowOpenEntered = new Promise((r) => { getFileEntered = r; });
+        let releaseGetFile;
+        const gate = new Promise((r) => { releaseGetFile = r; });
+        window.__releaseSlowOpen = () => releaseGetFile();
+
+        const handleB = {
+          name: 'proj-b.zip',
+          async getFile() {
+            getFileEntered();
+            await gate;
+            return new File([bBytes], 'proj-b.zip', { type: 'application/zip' });
+          },
+          async createWritable() {
+            throw new Error('不应写入');
+          },
+        };
+
+        window.__origOpenSlow = window.showOpenFilePicker;
+        window.showOpenFilePicker = async () => [handleB];
+        window.__slowOpenPromise = TL.actions.open();
+        await window.__slowOpenEntered;
+
+        const ax = TL.store.activePage().axes[0].id;
+        const n = TL.store.addNodeToAxis(ax);
+        TL.store.setField(n, 'title', '打开期间新编辑');
+        await TL.drafts.flush();
+        window.__releaseSlowOpen();
+        return true;
+      `);
+
+      try {
+        await hlp.waitFor('!!document.querySelector(".overlay .dialog")', '慢打开覆盖未保存修改确认框');
+        await hlp.click('.overlay .dialog-actions .btn:first-child');
+        await page.evaluate('await window.__slowOpenPromise; return true;');
+        const resB = await page.evaluate<{
+          titles: string[];
+          dirty: boolean;
+          draftCount: number;
+          projectTitle: string;
+        }>(`
+          const drafts = await TL.draftDb.list();
+          return {
+            titles: Object.values(TL.store.project.nodes).map((n) => n.title),
+            dirty: TL.store.isDirty(),
+            draftCount: drafts.filter((d) => !d.manual).length,
+            projectTitle: TL.store.project.meta.title,
+          };
+        `);
+        assert.ok(resB.titles.includes('打开期间新编辑'), '取消二次确认后新编辑必须完好保留');
+        assert.notStrictEqual(resB.projectTitle, '即将打开的项目B');
+        assert.strictEqual(resB.dirty, true);
+        assert.ok(resB.draftCount >= 1, '取消打开时绝不能删除临时草稿');
+      } finally {
+        await page.evaluate(`
+          if (window.__origOpenSlow) window.showOpenFilePicker = window.__origOpenSlow;
+          return true;
+        `);
+      }
+    });
+
+    await suite.check('BUG-P1-05(b)：writeHandle 首次 write 抛错时调用 abort 且绝不调用 close', async () => {
+      await resetClean(page);
+      const res = await page.evaluate<{
+        rejected: boolean;
+        aborted: number;
+        closed: number;
+        msg: string;
+      }>(`
+        let aborted = 0;
+        let closed = 0;
+        const badHandle = {
+          name: 'fail.zip',
+          async getFile() {
+            return new File([], 'fail.zip');
+          },
+          async createWritable() {
+            return {
+              async write() {
+                throw new Error('模拟磁盘写入失败');
+              },
+              async close() {
+                closed++;
+              },
+              async abort() {
+                aborted++;
+              },
+            };
+          },
+        };
+        let rejected = false;
+        let msg = '';
+        try {
+          await TL.fsio.writeHandle(badHandle, new Uint8Array([1, 2, 3]));
+        } catch (err) {
+          rejected = true;
+          msg = err?.message ?? String(err);
+        }
+        return { rejected, aborted, closed, msg };
+      `);
+      assert.strictEqual(res.rejected, true);
+      assert.match(res.msg, /模拟磁盘写入失败/);
+      assert.strictEqual(res.aborted, 1, 'write 抛错时必须调用 abort');
+      assert.strictEqual(res.closed, 0, 'write 抛错时绝不能调用 close');
+    });
+
+    await suite.check('BUG-P2-09：跨项目同 ID 同文件名但不同 path 的路径素材不复用旧字节', async () => {
+      await resetClean(page);
+      const res = await page.evaluate<{
+        diffPathHasAsset: boolean;
+        samePathHasAsset: boolean;
+      }>(`
+        const png = new Uint8Array(${JSON.stringify(samplePng)});
+        const ax = TL.store.activePage().axes[0].id;
+        const n = TL.store.addNodeToAxis(ax);
+        TL.assets.adopt('as_p209', png, 'image/png');
+        TL.store.addAsset({
+          id: 'as_p209',
+          name: 'photo.png',
+          mime: 'image/png',
+          mode: 'path',
+          path: 'C:\\\\ProjA\\\\photo.png',
+          size: png.length,
+        }, n);
+
+        // 构造项目 B：同 ID 同文件名但不同 path
+        const bStore = TL.core.createStore();
+        const bAx = bStore.activePage().axes[0].id;
+        const bN = bStore.addNodeToAxis(bAx);
+        bStore.addAsset({
+          id: 'as_p209',
+          name: 'photo.png',
+          mime: 'image/png',
+          mode: 'path',
+          path: 'C:\\\\ProjB\\\\photo.png',
+          size: png.length,
+        }, bN);
+        const bBytes = await TL.core.writeZip([{ name: 'project.json', bytes: bStore.serialize() }]);
+        await TL.fsio.loadFromBytes(bBytes, 'proj-b.zip');
+        const diffPathHasAsset = TL.assets.has('as_p209');
+
+        // 再载入相同 path 且相同 name 的项目 B，应可复用
+        TL.assets.adopt('as_p209', png, 'image/png');
+        await TL.fsio.loadFromBytes(bBytes, 'proj-b.zip');
+        const samePathHasAsset = TL.assets.has('as_p209');
+
+        return { diffPathHasAsset, samePathHasAsset };
+      `);
+      assert.strictEqual(res.diffPathHasAsset, false, '不同 path 的同名同 ID 路径素材绝不能复用旧项目字节');
+      assert.strictEqual(res.samePathHasAsset, true, '相同 path 且相同 name 的路径素材应正常复用');
+    });
+
+    assert.deepStrictEqual(page.errors, [], 'p1-safety 节不应产生页面错误');
   });
 } finally {
   await browser.close();

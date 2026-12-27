@@ -28,6 +28,11 @@ export interface MediaAttachResult {
   oversized: number;
 }
 
+export type SaveAsEmbedDecision =
+  | { mode: 'embed'; assetIds: string[] }
+  | { mode: 'keep' }
+  | null;
+
 export interface MediaImporter {
   askMode(files: readonly File[]): Promise<AssetMode | null>;
   requestImportMedia(nodeId: string, acceptKind?: MediaAcceptKind): Promise<void>;
@@ -35,7 +40,7 @@ export interface MediaImporter {
   handleDrop(ev: DragEvent, targetNodeId?: string | null): Promise<void>;
   relinkFlow(targetAssetId?: string): Promise<void>;
   embedPathAssetsFlow(assetIds: readonly string[]): void;
-  askEmbedBeforeSaveAs(): Promise<'embed' | 'keep' | null>;
+  askEmbedBeforeSaveAs(): Promise<SaveAsEmbedDecision>;
   destroy(): void;
 }
 
@@ -344,14 +349,14 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
     }
   }
 
-  /** 另存为前询问是否将当前会话已加载字节的「只存路径」素材一并收进新项目包 */
-  async function askEmbedBeforeSaveAs(): Promise<'embed' | 'keep' | null> {
+  /** 另存为前询问是否将当前会话已加载字节的「只存路径」素材一并收进新项目包（不直接修改 store，交由保存事务提交） */
+  async function askEmbedBeforeSaveAs(): Promise<SaveAsEmbedDecision> {
     const linkedPath = Object.keys(store.project.assets).filter((id) => {
       if (!hasOwn(store.project.assets, id)) return false;
       const asset = store.project.assets[id];
       return Boolean(asset && asset.mode === 'path' && assets.has(id));
     });
-    if (linkedPath.length === 0) return 'keep';
+    if (linkedPath.length === 0) return { mode: 'keep' };
 
     const choice = await dialog.open<'embed' | 'keep' | null>({
       title: '另存为',
@@ -369,9 +374,12 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
     });
 
     if (choice === 'embed') {
-      store.embedPathAssets(linkedPath);
+      return { mode: 'embed', assetIds: linkedPath };
     }
-    return choice;
+    if (choice === 'keep') {
+      return { mode: 'keep' };
+    }
+    return null;
   }
 
   function onWindowDragOver(ev: DragEvent): void {

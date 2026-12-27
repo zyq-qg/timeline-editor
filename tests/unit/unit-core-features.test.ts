@@ -4,7 +4,9 @@ import { createStore } from '../../src/core/store/store.ts';
 import { excerpt, keywords, searchNodes } from '../../src/core/search/search.ts';
 import {
   applyParsedOutlineToStore,
+  buildOutlineTree,
   classifyPasteText,
+  decodeNodeClipMarker,
   encodeNodeClipMarker,
 } from '../../src/core/paste/parse-paste.ts';
 import {
@@ -228,5 +230,62 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
 
     const roundtrip = parseAppSettingsJson(serializeAppSettings(norm));
     assert.equal(roundtrip.typography.roles.title.size, 28);
+  });
+
+  it('P3-01, P3-07, P3-08, P3-09：快捷键别名与配置清洗、粘贴边界、Unicode 摘要与排版/字体校验', () => {
+    // P3-01：validateShortcutBinding 拦截别名及 Ctrl+F5；normalizeAppSettings 清洗手改坏绑定
+    const bindings = defaultShortcutBindings();
+    assert.equal(validateShortcutBinding('project.open', 'Ctrl+F', bindings).ok, false);
+    assert.equal(validateShortcutBinding('project.open', 'Ctrl+Shift+Z', bindings).ok, false);
+    const f5Res = validateShortcutBinding('project.open', 'Ctrl+F5', bindings);
+    assert.equal(f5Res.ok, false);
+    if (!f5Res.ok) assert.equal(f5Res.code, 'reserved');
+
+    const cleanedSettings = normalizeAppSettings({
+      shortcuts: {
+        'project.open': 'Ctrl+W',
+        'project.save': 'A',
+        'project.saveAs': 'Ctrl+N',
+        'help.open': 'Ctrl+F',
+      },
+    });
+    assert.equal(cleanedSettings.shortcuts['project.open'], 'Ctrl+O', '保留键 Ctrl+W 应回退默认值');
+    assert.equal(cleanedSettings.shortcuts['project.save'], 'Ctrl+S', '全局无修饰单键 A 应回退默认值');
+    assert.equal(cleanedSettings.shortcuts['project.saveAs'], 'Ctrl+Shift+S', '与默认键冲突应回退默认值');
+    assert.equal(cleanedSettings.shortcuts['help.open'], 'Ctrl+H', '与固定别名冲突应回退默认值');
+
+    // P3-07：粘贴分类边界
+    assert.equal(classifyPasteText('notes.md').kind, 'text');
+    assert.equal(classifyPasteText('report.pdf').kind, 'text');
+    assert.deepEqual(classifyPasteText('/Users/张三/我的文档.md'), {
+      kind: 'path',
+      path: '/Users/张三/我的文档.md',
+    });
+    assert.equal(decodeNodeClipMarker('timeline-edit:node:'), null);
+    assert.equal(classifyPasteText('timeline-edit:node:').kind, 'text');
+    const outlineTree = buildOutlineTree([{ title: '异常深度', depth: Number.NaN }]);
+    assert.equal(outlineTree.length, 1);
+    assert.equal(outlineTree[0]?.depth, 0);
+
+    // P3-08：土耳其语 İ 导致 toLowerCase() 长度膨胀时摘要定位依然精准
+    const unicodeText = 'İ'.repeat(40) + 'TARGET_KEYWORD' + 'tail';
+    const ex = excerpt(unicodeText, keywords('target_keyword'));
+    assert.ok(ex.includes('TARGET_KEYWORD'), `摘要应包含 TARGET_KEYWORD，实际：${ex}`);
+
+    // P3-09：null / 空字符串不强转为最小夹紧值；含冒号字体文件名被过滤
+    const typoNorm = normalizeAppSettings({
+      typography: {
+        roles: {
+          ui: { fontId: '', size: null, weight: '', lineHeight: '' },
+        },
+      },
+      fonts: [
+        { id: 'ft_colon', file: 'C:x.ttf', name: '冒号坏名', format: 'ttf', size: 100, hash: 'h' },
+      ],
+    });
+    assert.equal(typoNorm.typography.roles.ui.size, 14);
+    assert.equal(typoNorm.typography.roles.ui.weight, 400);
+    assert.equal(typoNorm.typography.roles.ui.lineHeight, 1.6);
+    assert.equal(typoNorm.fonts.some((f) => f.id === 'ft_colon'), false);
   });
 });

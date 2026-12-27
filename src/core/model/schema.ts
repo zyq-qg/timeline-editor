@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { FORMAT, LINK_TYPES, VERSION, type LinkType } from '../constants.ts';
-import { connectorStyle } from '../utils/color.ts';
+import { sanitizeWebTarget } from '../markdown/escape.ts';
+import { connectorStyle, nodeThemeId } from '../utils/color.ts';
 import { cnNum, ext, guessMime, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import { emptyProject, findAxis } from './tree.ts';
@@ -97,20 +98,44 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
 
   // 2. Assets
   const assets: Record<string, Asset> = {};
+  const usedAssetFiles = new Set<string>();
+  const isUnsafeAssetFile = (file: string): boolean => {
+    if (!file || /[\x00-\x1f]/.test(file) || file.includes('\\')) return true;
+    if (file.startsWith('/') || /^[a-zA-Z]:/.test(file)) return true;
+    return file.split('/').includes('..');
+  };
   if (isPlainObject(raw.assets)) {
     for (const id of Object.keys(raw.assets)) {
       if (!id) continue;
       const item = raw.assets[id];
       if (!isPlainObject(item)) continue;
       const name = asString(item.name, id) || id;
-      const mime = asString(item.mime, '') || guessMime(name);
+      const mime = (typeof item.mime === 'string' && item.mime) || guessMime(name);
       const mode = item.mode === 'path' ? 'path' : 'embed';
       const path = asString(item.path, '');
-      const rawFile = asString(item.file, '');
-      const file =
-        mode === 'path'
-          ? ''
-          : rawFile || `assets/${id}.${ext(name) || 'bin'}`;
+      const rawFile = typeof item.file === 'string' ? item.file : '';
+      let file = '';
+      if (mode === 'embed') {
+        const unsafe = isUnsafeAssetFile(rawFile);
+        const dup = !unsafe && usedAssetFiles.has(rawFile.toLowerCase());
+        if (!rawFile || unsafe || dup) {
+          const safeBase = id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'asset';
+          const fileExt = (ext(name) || 'bin').replace(/[^a-zA-Z0-9]/g, '') || 'bin';
+          let candidate = `assets/${safeBase}.${fileExt}`;
+          let seq = 2;
+          while (usedAssetFiles.has(candidate.toLowerCase())) {
+            candidate = `assets/${safeBase}-${seq}.${fileExt}`;
+            seq++;
+          }
+          file = candidate;
+          if (rawFile) {
+            warnings.push(`素材「${name}」的包内路径无效或重复，已自动修正为「${file}」`);
+          }
+        } else {
+          file = rawFile;
+        }
+        usedAssetFiles.add(file.toLowerCase());
+      }
       setOwn(assets, id, { name, mime, mode, path, file });
     }
   }
@@ -118,6 +143,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
   // 3. Nodes (first pass: validate object & normalize fields except link target existence)
   const nodes: Record<string, TimelineNode> = {};
   const legacyCollapsed: Record<string, boolean> = {};
+  const allEntityIds = new Set<string>();
 
   if (raw.nodes !== undefined && raw.nodes !== null) {
     if (!isPlainObject(raw.nodes)) {
@@ -125,10 +151,14 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     }
     for (const id of Object.keys(raw.nodes)) {
       if (!id) continue;
+      if (id.startsWith('unfiled:')) {
+        throw new Error('实体 ID 不能使用保留前缀 unfiled:');
+      }
       const item = raw.nodes[id];
       if (!isPlainObject(item)) {
         throw new Error(`节点「${id}」的数据无效`);
       }
+      allEntityIds.add(id);
 
       const media: MediaRef[] = [];
       if (Array.isArray(item.media)) {
@@ -194,11 +224,22 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     for (let pi = 0; pi < raw.pages.length; pi++) {
       const rp = raw.pages[pi];
       if (!isPlainObject(rp)) continue;
-      const pageId = asString(rp.id, '') || uid('pg');
+      let pageId = asString(rp.id, '');
+      if (!pageId) {
+        pageId = uid('pg');
+        while (allEntityIds.has(pageId)) pageId = uid('pg');
+      }
+      if (pageId.startsWith('unfiled:')) {
+        throw new Error('实体 ID 不能使用保留前缀 unfiled:');
+      }
       if (seenPages.has(pageId)) {
         throw new Error(`页面 ID 重复：${pageId}`);
       }
+      if (allEntityIds.has(pageId)) {
+        throw new Error(`项目结构已损坏：存在跨类型重复的 ID「${pageId}」`);
+      }
       seenPages.add(pageId);
+      allEntityIds.add(pageId);
 
       const pageTitle = asString(rp.title, '') || `页面${cnNum(pages.length + 1)}`;
       const axes: Axis[] = [];
@@ -207,11 +248,22 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
         for (let ai = 0; ai < rp.axes.length; ai++) {
           const ra = rp.axes[ai];
           if (!isPlainObject(ra)) continue;
-          const axisId = asString(ra.id, '') || uid('ax');
+          let axisId = asString(ra.id, '');
+          if (!axisId) {
+            axisId = uid('ax');
+            while (allEntityIds.has(axisId)) axisId = uid('ax');
+          }
+          if (axisId.startsWith('unfiled:')) {
+            throw new Error('实体 ID 不能使用保留前缀 unfiled:');
+          }
           if (seenAxes.has(axisId)) {
             throw new Error(`时间轴 ID 重复：${axisId}`);
           }
+          if (allEntityIds.has(axisId)) {
+            throw new Error(`项目结构已损坏：存在跨类型重复的 ID「${axisId}」`);
+          }
           seenAxes.add(axisId);
+          allEntityIds.add(axisId);
 
           const defaultAxisTitle = axes.length === 0 ? '主时间轴' : `时间轴 ${axes.length + 1}`;
           const axisTitle = asString(ra.title, '') || defaultAxisTitle;
@@ -229,8 +281,11 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
 
       if (axes.length === 0) {
         let fallbackAxisId = uid('ax');
-        while (seenAxes.has(fallbackAxisId)) fallbackAxisId = uid('ax');
+        while (seenAxes.has(fallbackAxisId) || allEntityIds.has(fallbackAxisId)) {
+          fallbackAxisId = uid('ax');
+        }
         seenAxes.add(fallbackAxisId);
+        allEntityIds.add(fallbackAxisId);
         axes.push({ id: fallbackAxisId, title: '主时间轴', nodes: [] });
       }
 
@@ -346,6 +401,14 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
           droppedLinks++;
           continue;
         }
+      } else if (link.type === 'web') {
+        const cleaned = sanitizeWebTarget(link.target);
+        if (!cleaned) {
+          droppedLinks++;
+          continue;
+        }
+        kept.push({ ...link, target: cleaned });
+        continue;
       }
       kept.push(link);
     }
@@ -363,6 +426,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
       : {};
   const view = rawView.view === 'horizontal' ? 'horizontal' : 'vertical';
   const connector = connectorStyle(rawView.connector);
+  const theme = nodeThemeId(rawView.theme);
   const rawActivePage = asString(rawView.activePage, '');
   const activePage = pages.some((p) => p.id === rawActivePage)
     ? rawActivePage
@@ -383,11 +447,24 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     }
   }
 
+  const favoriteAxes: string[] = [];
+  if (Array.isArray(rawView.favoriteAxes)) {
+    const seenFav = new Set<string>();
+    for (const id of rawView.favoriteAxes) {
+      if (typeof id === 'string' && id && !seenFav.has(id) && findAxis(contentRef, id)) {
+        seenFav.add(id);
+        favoriteAxes.push(id);
+      }
+    }
+  }
+
   const viewState: ViewState = {
     view,
     activePage,
     connector,
     collapsed,
+    theme,
+    favoriteAxes,
   };
 
   return {

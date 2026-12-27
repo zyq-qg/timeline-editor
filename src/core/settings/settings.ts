@@ -3,7 +3,8 @@ import { hasOwn, setOwn } from '../utils/format.ts';
 import {
   SHORTCUT_ACTIONS,
   defaultShortcutBindings,
-  normalizeCombo,
+  validateShortcutBinding,
+  type ShortcutActionId,
   type ShortcutBindings,
 } from './shortcuts.ts';
 
@@ -113,11 +114,10 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  if (n < min) return min;
-  if (n > max) return max;
-  return n;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
 }
 
 function normalizeRole(
@@ -148,7 +148,7 @@ function normalizeFonts(raw: unknown): FontEntry[] {
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     const file = typeof item.file === 'string' ? item.file.trim() : '';
     if (!id || !file || seen.has(id)) continue;
-    if (/[\\/]|\.\./.test(file)) continue;
+    if (/[\\/:]|\.\./.test(file)) continue;
     const format = typeof item.format === 'string' ? item.format.toLowerCase() : '';
     if (!isAllowedFontFormat(format)) continue;
     const size = Math.max(0, Math.round(Number(item.size) || 0));
@@ -220,23 +220,49 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   const base = defaultAppSettings();
   const obj = isPlainObject(raw) ? raw : {};
 
-  // 1. shortcuts
+  // 1. shortcuts（防止手改 settings.json 绕过保留键、全局修饰键、别名占用与重复绑定校验）
   const shortcuts = base.shortcuts;
   if (isPlainObject(obj.shortcuts)) {
     const rawShortcuts = obj.shortcuts;
+    const accepted: Partial<Record<ShortcutActionId, string | null>> = {};
+
+    // 第一遍：先固定未显式修改的默认绑定及显式清空项，避免非法输入挤掉未改动的默认项
+    for (const action of SHORTCUT_ACTIONS) {
+      if (!hasOwn(rawShortcuts, action.id)) {
+        setOwn(accepted as Record<string, string | null>, action.id, action.defaultKey);
+        continue;
+      }
+      const value = rawShortcuts[action.id];
+      if (value === null || value === '') {
+        setOwn(accepted as Record<string, string | null>, action.id, null);
+      }
+    }
+
+    // 第二遍：逐个校验显式提供的非空绑定；不合法或冲突时回退默认绑定（默认亦冲突则置 null）
     for (const action of SHORTCUT_ACTIONS) {
       if (!hasOwn(rawShortcuts, action.id)) continue;
       const value = rawShortcuts[action.id];
-      if (value === null || value === '') {
-        setOwn(shortcuts as Record<string, string | null>, action.id, null);
-        continue;
+      if (value === null || value === '') continue;
+
+      const check =
+        typeof value === 'string'
+          ? validateShortcutBinding(action.id, value, accepted)
+          : ({ ok: false } as const);
+      if (check.ok && check.combo !== null) {
+        setOwn(accepted as Record<string, string | null>, action.id, check.combo);
+      } else {
+        const fallbackCheck = validateShortcutBinding(action.id, action.defaultKey, accepted);
+        setOwn(
+          accepted as Record<string, string | null>,
+          action.id,
+          fallbackCheck.ok ? action.defaultKey : null
+        );
       }
-      const normalized = normalizeCombo(value);
-      setOwn(
-        shortcuts as Record<string, string | null>,
-        action.id,
-        normalized || action.defaultKey
-      );
+    }
+
+    for (const action of SHORTCUT_ACTIONS) {
+      const resolved = hasOwn(accepted, action.id) ? (accepted[action.id] ?? null) : null;
+      setOwn(shortcuts as Record<string, string | null>, action.id, resolved);
     }
   }
 

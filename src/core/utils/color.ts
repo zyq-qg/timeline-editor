@@ -1,14 +1,35 @@
 import {
-  BRANCH_COLORS,
   CONNECTOR_STYLES,
   DEFAULT_CONNECTOR,
+  DEFAULT_NODE_THEME,
+  NODE_THEMES,
   type ConnectorStyleId,
+  type NodeThemeId,
 } from '../constants.ts';
 
-export function branchColor(index: number): string {
-  const len = BRANCH_COLORS.length;
+export function nodeThemeId(value: unknown): NodeThemeId {
+  const found = NODE_THEMES.find((t) => t.id === value);
+  return found ? found.id : DEFAULT_NODE_THEME;
+}
+
+export function getNodeTheme(themeId?: unknown): (typeof NODE_THEMES)[number] {
+  const id = nodeThemeId(themeId);
+  return NODE_THEMES.find((t) => t.id === id) ?? NODE_THEMES[0];
+}
+
+export function branchColor(index: number, themeId?: unknown): string {
+  const colors = getNodeTheme(themeId).colors;
+  const len = colors.length;
   const idx = ((index % len) + len) % len;
-  return BRANCH_COLORS[idx] ?? BRANCH_COLORS[0];
+  return colors[idx] ?? colors[0];
+}
+
+export function colorChoicesForTheme(themeId?: unknown): readonly string[] {
+  return ['', ...getNodeTheme(themeId).colors];
+}
+
+export function colorLabelsForTheme(themeId?: unknown): readonly string[] {
+  return ['自动', ...getNodeTheme(themeId).colorLabels];
 }
 
 function mixColor(hex: string, target: number, amount: number): string {

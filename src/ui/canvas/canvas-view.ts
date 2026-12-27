@@ -73,10 +73,13 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
   function renderAxis(axis: Axis, orientation: 'vertical' | 'horizontal'): HTMLElement {
     const selected = store.selection.axisId === axis.id;
+    const isFav = store.isFavoriteAxis(axis.id);
     const body = h(
       'ol',
       { class: 'axis-body' },
-      axis.nodes.map((nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index), false))
+      axis.nodes.map((nid, index) =>
+        renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), false)
+      )
     );
 
     if (axis.nodes.length === 0) {
@@ -112,6 +115,23 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
             },
           },
           axis.title || '未命名时间轴'
+        ),
+        h(
+          'button',
+          {
+            class: `axis-fav-btn${isFav ? ' is-fav' : ''}`,
+            type: 'button',
+            title: isFav ? '取消收藏这条时间轴' : '收藏这条时间轴',
+            'aria-label': isFav
+              ? `取消收藏「${axis.title || '未命名时间轴'}」`
+              : `收藏「${axis.title || '未命名时间轴'}」`,
+            'aria-pressed': String(isFav),
+            onclick: (event: MouseEvent) => {
+              event.stopPropagation();
+              store.toggleFavoriteAxis(axis.id);
+            },
+          },
+          isFav ? '★' : '☆'
         ),
         h('span', { class: 'axis-count' }, `${axis.nodes.length} 个顶层节点`),
         h(
@@ -156,7 +176,9 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     const body = h(
       'ol',
       { class: 'axis-body unfiled-body' },
-      ids.map((nid, index) => renderNodeItem(cardCtx, nid, 0, branchColor(index), true))
+      ids.map((nid, index) =>
+        renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), true)
+      )
     );
 
     const head = h('div', { class: 'axis-head' }, [

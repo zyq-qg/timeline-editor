@@ -1,12 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../../src/core/store/store.ts';
+import { normalizeProject } from '../../src/core/model/schema.ts';
 import { readZip, toBytes } from '../../src/core/zip/zip.ts';
 import {
   applyMarkdownImportToStore,
   buildMarkdownExport,
   collectMediaRefs,
   createSlugger,
+  encodeWebDest,
+  escapeHeadingTitle,
   escapeMarkdownBody,
   expandExportSelectionForLinks,
   exportMarkdown,
@@ -15,6 +18,8 @@ import {
   precheckMarkdownExport,
   prepareMarkdownImport,
   safeMdName,
+  sanitizeWebTarget,
+  unescapeHeadingTitle,
   unescapeMarkdownBody,
 } from '../../src/core/markdown/index.ts';
 
@@ -222,5 +227,130 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
       }
     );
     assert.equal(matched.embeddedAssets.size, 1);
+  });
+
+  it('BUG-P2-08(1)：4 空格缩进的 **链接：** / **媒体：** 正文导出再导入一字不差（长度 54）', () => {
+    const body = 'intro\n\n    **链接：**\n\nafter label\n\n    **媒体：**\n\nend body';
+    assert.equal(body.length, 54);
+
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    s.setField(n, 'title', '缩进标签节点');
+    s.setField(n, 'body', body);
+
+    const exp = buildMarkdownExport(s.project, [ax]);
+    assert.equal(exp.kind, 'md');
+    if (exp.kind !== 'md') return;
+
+    const parsed = parseMarkdown(exp.text);
+    assert.equal(parsed.nodes.length, 1);
+    assert.equal(parsed.nodes[0]?.body, body);
+    assert.equal(parsed.nodes[0]?.body.length, 54);
+    assert.equal(parsed.nodes[0]?.links.length, 0);
+    assert.equal(parsed.nodes[0]?.media.length, 0);
+  });
+
+  it('BUG-P2-08(2) & P3-02：Web URL 控制字符清洗、括号对称还原与 http/https 协议白名单', () => {
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    s.setField(n, 'title', '链接测试');
+
+    // 危险协议在 addLink / setLink 中被拒绝
+    assert.equal(s.addLink(n, { type: 'web', target: 'javascript:alert(1)', label: 'XSS' }), false);
+    assert.equal(s.addLink(n, { type: 'web', target: 'data:text/html,<script>1</script>', label: 'Data' }), false);
+    assert.equal(s.addLink(n, { type: 'web', target: 'java\tscript:alert(1)', label: 'TabXSS' }), false);
+    assert.equal(s.addLink(n, { type: 'web', target: 'vbscript:msgbox(1)', label: 'VB' }), false);
+    assert.equal(s.findNode(n)?.links.length, 0);
+
+    // 含控制字符的合法 URL 被清洗，不会注入换行破坏 Markdown 结构
+    assert.equal(
+      s.addLink(n, { type: 'web', target: 'https://example.com/a\n# injected', label: '清洗测试' }),
+      true
+    );
+    assert.equal(s.findNode(n)?.links[0]?.target, 'https://example.com/a# injected');
+    assert.equal(sanitizeWebTarget('https://example.com/\r\n\tfoo'), 'https://example.com/foo');
+    assert.equal(encodeWebDest('https://example.com/a\nb(c)'), 'https://example.com/ab%28c%29');
+
+    // 含圆括号的维基 URL 往返精确保持原 URL，同时保留已有查询参数编码
+    const wikiUrl = 'https://en.wikipedia.org/wiki/Foo_(bar)?q=%20test';
+    assert.equal(s.addLink(n, { type: 'web', target: wikiUrl, label: 'Wiki' }), true);
+    const exp = buildMarkdownExport(s.project, [ax]);
+    assert.equal(exp.kind, 'md');
+    if (exp.kind !== 'md') return;
+    assert.ok(exp.text.includes('Foo_%28bar%29?q=%20test'), '导出时圆括号应编码为 %28/%29');
+
+    const imported = prepareMarkdownImport({
+      level: 'axis',
+      title: '测试',
+      pages: [{ title: '页', axes: [{ title: '轴', path: '轴.md', text: exp.text, assets: {} }] }],
+      warnings: [],
+    });
+    const importedNode = Object.values(imported.nodes)[0]!;
+    const wikiLink = importedNode.links.find((l) => l.label === 'Wiki');
+    assert.equal(wikiLink?.target, wikiUrl);
+
+    // 导入危险 scheme 不产生 web 链接，降级保留在正文并产生警告
+    const badMd = [
+      '# 危险链接节点',
+      '',
+      '**链接：**',
+      '',
+      '- [点我](javascript:alert(1))',
+      '- [数据](data:text/html,hi)',
+    ].join('\n');
+    const badImported = prepareMarkdownImport({
+      level: 'axis',
+      title: '危险',
+      pages: [{ title: '页', axes: [{ title: '轴', path: '轴.md', text: badMd, assets: {} }] }],
+      warnings: [],
+    });
+    const badNode = Object.values(badImported.nodes)[0]!;
+    assert.equal(badNode.links.length, 0);
+    assert.ok(badNode.body.includes('点我〔失效链接：'));
+    assert.ok(badNode.body.includes('数据〔失效链接：'));
+    assert.ok(badImported.warnings.length >= 2);
+
+    // normalizeProject 同样剔除危险协议并清洗控制字符
+    const raw = JSON.parse(s.serialize()) as Record<string, unknown>;
+    const rawNodes = raw.nodes as Record<string, { links: Array<{ type: string; target: string; label: string }> }>;
+    rawNodes[n]!.links.push({ type: 'web', target: 'javascript:evil()', label: '坏' });
+    rawNodes[n]!.links.push({ type: 'web', target: 'https://ok.example/\tpath', label: '好' });
+    const norm = normalizeProject(raw);
+    const normLinks = norm.project.nodes[n]!.links;
+    assert.equal(normLinks.some((l) => l.label === '坏'), false);
+    assert.equal(normLinks.find((l) => l.label === '好')?.target, 'https://ok.example/path');
+  });
+
+  it('BUG-P2-08(3)：标题字面反斜杠与 # 对称转义往返无损还原', () => {
+    const titles = ['C:\\#tag \\#', '# 标题', 'a\\b', '末尾反斜杠 \\', '普通 # 结尾'];
+    for (const t of titles) {
+      assert.equal(unescapeHeadingTitle(escapeHeadingTitle(t)), t);
+    }
+
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    s.setField(n, 'title', 'C:\\#tag \\#');
+
+    const exp = buildMarkdownExport(s.project, [ax]);
+    assert.equal(exp.kind, 'md');
+    if (exp.kind !== 'md') return;
+    const parsed = parseMarkdown(exp.text);
+    assert.equal(parsed.nodes[0]?.title, 'C:\\#tag \\#');
+  });
+
+  it('P3-12(2)：inspectMarkdownZipEntries 拦截反斜杠归一化后的重名冲突', () => {
+    const entries = [
+      { name: 'P\\a.md', bytes: toBytes('# 甲\n') },
+      { name: 'P\\assets\\p.png', bytes: toBytes('1') },
+      { name: 'P/a.md', bytes: toBytes('# 乙\n') },
+      { name: 'P/assets/p.png', bytes: toBytes('2') },
+    ];
+    assert.throws(
+      () => inspectMarkdownZipEntries(entries),
+      /压缩包内存在路径冲突的重复文件/
+    );
   });
 });

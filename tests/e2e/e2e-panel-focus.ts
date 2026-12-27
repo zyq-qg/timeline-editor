@@ -315,6 +315,153 @@ try {
       assert.strictEqual(res.afterTitle, '项目');
     });
 
+    await suite.check('BUG-P2-05：面板链接草稿输入框在 IME 组合态下按 Enter/Escape 不提交不取消', async () => {
+      const ids = await resetProject();
+      const res = await page.evaluate<{
+        stillHasDraftBtn: boolean;
+        linksCount: number;
+      }>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.n1)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const addBtn = Array.from(document.querySelectorAll('#panel button')).find(b => b.textContent === '＋ 链接');
+        addBtn.click();
+        await new Promise(r => requestAnimationFrame(r));
+        const targetIn = document.querySelector('#panel [data-field="link:0:target"]');
+        targetIn.value = 'https://example.com/ime';
+        targetIn.dispatchEvent(new Event('input', { bubbles: true }));
+        targetIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+        targetIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+        const e229 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        Object.defineProperty(e229, 'keyCode', { value: 229 });
+        targetIn.dispatchEvent(e229);
+        const esc229 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        Object.defineProperty(esc229, 'keyCode', { value: 229 });
+        targetIn.dispatchEvent(esc229);
+        return {
+          stillHasDraftBtn: Boolean(document.querySelector('#panel button[aria-label="取消新增链接"]')),
+          linksCount: s.findNode(${JSON.stringify(ids.n1)}).links.length,
+        };
+      `);
+      assert.strictEqual(res.stillHasDraftBtn, true, 'IME 组合态下草稿行不应被取消');
+      assert.strictEqual(res.linksCount, 0, 'IME 组合态下不应提交链接');
+    });
+
+    await suite.check('BUG-P2-11：画布双击时间轴改名同步更新右侧面板；点击色块精确切换 .swatch.is-active', async () => {
+      const ids = await resetProject();
+      await page.evaluate(`
+        TL.store.select(null, ${JSON.stringify(ids.ax1)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return true;
+      `);
+      await helper.dblclick(`.axis[data-axis-id="${ids.ax1}"] > .axis-head > .axis-title`);
+      await helper.waitFor('!!document.querySelector(".axis-head .rename-input")', '时间轴改名框出现');
+      await helper.type('同步新轴名');
+      await helper.key('Enter', 'Enter', 13);
+      await helper.waitFor('!document.querySelector(".axis-head .rename-input")', '时间轴改名提交');
+
+      const panelAxisVal = await page.evaluate<string>(
+        `return document.querySelector('#panel input[data-field="axis-title"]')?.value ?? '';`
+      );
+      assert.strictEqual(panelAxisVal, '同步新轴名', '右侧面板时间轴名称输入框应同步刷新');
+
+      const swatchInfo = await page.evaluate<{
+        activeAfterSecond: number[];
+        activeAfterThird: number[];
+      }>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.n1)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const getActiveIndices = () =>
+          Array.from(document.querySelectorAll('#panel .swatches .swatch'))
+            .map((el, i) => (el.classList.contains('is-active') ? i : -1))
+            .filter(i => i >= 0);
+
+        document.querySelectorAll('#panel .swatches .swatch')[1].click();
+        await new Promise(r => requestAnimationFrame(r));
+        const activeAfterSecond = getActiveIndices();
+
+        document.querySelectorAll('#panel .swatches .swatch')[2].click();
+        await new Promise(r => requestAnimationFrame(r));
+        const activeAfterThird = getActiveIndices();
+
+        return { activeAfterSecond, activeAfterThird };
+      `);
+      assert.deepStrictEqual(swatchInfo.activeAfterSecond, [1], '点击第 2 个色块后应仅索引 1 为 is-active');
+      assert.deepStrictEqual(swatchInfo.activeAfterThird, [2], '点击第 3 个色块后应仅索引 2 为 is-active');
+    });
+
+    await suite.check('BUG-P2-13：面板新增链接点「添加」或按 Enter 后零草稿行残留', async () => {
+      const ids = await resetProject();
+
+      // 方式一：点「添加」按钮
+      const clickRes = await page.evaluate<{
+        linksLen: number;
+        totalRows: number;
+        draftRows: number;
+      }>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.n1)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const addLinkBtn = Array.from(document.querySelectorAll('#panel button')).find(b => b.textContent === '＋ 链接');
+        addLinkBtn.click();
+        await new Promise(r => requestAnimationFrame(r));
+        const targetIn = document.querySelector('#panel [data-field="link:0:target"]');
+        targetIn.value = 'https://example.com/click-add';
+        targetIn.dispatchEvent(new Event('input', { bubbles: true }));
+        const saveBtn = Array.from(document.querySelectorAll('#panel li.panel-link button')).find(b => b.textContent === '添加');
+        saveBtn.click();
+        await new Promise(r => requestAnimationFrame(r));
+        const rows = Array.from(document.querySelectorAll('#panel li.panel-link'));
+        const draftRows = rows.filter(li =>
+          Array.from(li.querySelectorAll('button')).some(
+            b => b.textContent === '添加' || b.getAttribute('aria-label') === '取消新增链接'
+          )
+        );
+        return {
+          linksLen: s.findNode(${JSON.stringify(ids.n1)}).links.length,
+          totalRows: rows.length,
+          draftRows: draftRows.length,
+        };
+      `);
+      assert.strictEqual(clickRes.linksLen, 1);
+      assert.strictEqual(clickRes.totalRows, 1);
+      assert.strictEqual(clickRes.draftRows, 0, '点击「添加」后不应残留草稿行');
+
+      // 方式二：按 Enter 提交
+      const enterRes = await page.evaluate<{
+        linksLen: number;
+        totalRows: number;
+        draftRows: number;
+      }>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.n2)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const addLinkBtn = Array.from(document.querySelectorAll('#panel button')).find(b => b.textContent === '＋ 链接');
+        addLinkBtn.click();
+        await new Promise(r => requestAnimationFrame(r));
+        const targetIn = document.querySelector('#panel [data-field="link:0:target"]');
+        targetIn.value = 'https://example.com/enter-add';
+        targetIn.dispatchEvent(new Event('input', { bubbles: true }));
+        targetIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await new Promise(r => requestAnimationFrame(r));
+        const rows = Array.from(document.querySelectorAll('#panel li.panel-link'));
+        const draftRows = rows.filter(li =>
+          Array.from(li.querySelectorAll('button')).some(
+            b => b.textContent === '添加' || b.getAttribute('aria-label') === '取消新增链接'
+          )
+        );
+        return {
+          linksLen: s.findNode(${JSON.stringify(ids.n2)}).links.length,
+          totalRows: rows.length,
+          draftRows: draftRows.length,
+        };
+      `);
+      assert.strictEqual(enterRes.linksLen, 1);
+      assert.strictEqual(enterRes.totalRows, 1);
+      assert.strictEqual(enterRes.draftRows, 0, '按 Enter 提交后不应残留草稿行');
+    });
+
     assert.deepStrictEqual(page.errors, [], 'panel 节不应产生页面错误');
   });
 

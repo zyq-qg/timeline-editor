@@ -11,13 +11,15 @@ import {
   UNDO_LIMIT,
   VERSION,
   type ConnectorStyleId,
+  type NodeThemeId,
   type ViewOrientation,
 } from '../constants.ts';
 import { bus } from '../utils/bus.ts';
-import { connectorStyle } from '../utils/color.ts';
+import { connectorStyle, nodeThemeId } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import { normalizeProject } from '../model/schema.ts';
+import { sanitizeWebTarget } from '../markdown/escape.ts';
 import {
   assetUsage,
   canContain,
@@ -140,6 +142,8 @@ function cloneViewState(vs: ViewState): ViewState {
     activePage: vs.activePage,
     connector: vs.connector,
     collapsed: { ...vs.collapsed },
+    theme: nodeThemeId(vs.theme),
+    favoriteAxes: Array.isArray(vs.favoriteAxes) ? [...vs.favoriteAxes] : [],
   };
 }
 
@@ -211,6 +215,18 @@ export function createStore() {
     if (selection.axisId && !findAxis(content, selection.axisId)) {
       selection.axisId = null;
     }
+    // 4. 清理失效或重复的收藏时间轴 ID
+    const nextFav: string[] = [];
+    const seenFav = new Set<string>();
+    if (Array.isArray(viewState.favoriteAxes)) {
+      for (const id of viewState.favoriteAxes) {
+        if (typeof id === 'string' && !seenFav.has(id) && findAxis(content, id)) {
+          seenFav.add(id);
+          nextFav.push(id);
+        }
+      }
+    }
+    viewState.favoriteAxes = nextFav;
   }
 
   function emit(partial: Partial<StoreChangeInfo>): void {
@@ -299,7 +315,8 @@ export function createStore() {
     }
 
     const now = Date.now();
-    const coalesce = opts?.coalesce ?? null;
+    const effectiveOrigin = opts?.origin ?? 'action';
+    const coalesce = opts?.coalesce ? `${effectiveOrigin}:${opts.coalesce}` : null;
     const canMerge =
       coalesce !== null &&
       coalesce === lastCoalesceKey &&
@@ -607,9 +624,15 @@ export function createStore() {
 
   function addLink(nodeId: string, link: LinkRef): boolean {
     if (!findNode(content, nodeId)) return false;
+    let target = String(link.target || '').trim();
+    if (link.type === 'web') {
+      const cleaned = sanitizeWebTarget(target);
+      if (!cleaned) return false;
+      target = cleaned;
+    }
     const clean: LinkRef = {
       type: link.type,
-      target: String(link.target || '').trim(),
+      target,
       label: String(link.label || ''),
     };
     if (!linkIsValid(content, clean, nodeId)) return false;
@@ -627,9 +650,15 @@ export function createStore() {
     const node = findNode(content, nodeId);
     const existing = node?.links[index];
     if (!node || !existing) return false;
+    let target = String(link.target || '').trim();
+    if (link.type === 'web') {
+      const cleaned = sanitizeWebTarget(target);
+      if (!cleaned) return false;
+      target = cleaned;
+    }
     const clean: LinkRef = {
       type: link.type,
-      target: String(link.target || '').trim(),
+      target,
       label: String(link.label || ''),
     };
     if (!linkIsValid(content, clean, nodeId)) return false;
@@ -829,6 +858,52 @@ export function createStore() {
     viewState.connector = normalized;
     emit({ label: '修改连接线样式', origin: 'view', transient: true });
     return true;
+  }
+
+  function getTheme(): NodeThemeId {
+    return nodeThemeId(viewState.theme);
+  }
+
+  function setTheme(theme: NodeThemeId | string): boolean {
+    const normalized = nodeThemeId(theme);
+    if (getTheme() === normalized && viewState.theme === normalized) return false;
+    viewState.theme = normalized;
+    emit({ label: '修改节点配色主题', origin: 'view', transient: true });
+    return true;
+  }
+
+  function isFavoriteAxis(axisId: string): boolean {
+    return Boolean(
+      Array.isArray(viewState.favoriteAxes) &&
+        viewState.favoriteAxes.includes(axisId) &&
+        findAxis(content, axisId)
+    );
+  }
+
+  function toggleFavoriteAxis(axisId: string): boolean {
+    if (!findAxis(content, axisId)) return false;
+    const list = Array.isArray(viewState.favoriteAxes) ? [...viewState.favoriteAxes] : [];
+    const idx = list.indexOf(axisId);
+    let nextState: boolean;
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      nextState = false;
+    } else {
+      list.push(axisId);
+      nextState = true;
+    }
+    viewState.favoriteAxes = list;
+    emit({
+      label: nextState ? '收藏时间轴' : '取消收藏时间轴',
+      origin: 'view',
+      transient: true,
+    });
+    return nextState;
+  }
+
+  function favoriteAxisIds(): string[] {
+    if (!Array.isArray(viewState.favoriteAxes)) return [];
+    return viewState.favoriteAxes.filter((id) => Boolean(findAxis(content, id)));
   }
 
   /* ---------------- 选择 ---------------- */
@@ -1040,8 +1115,12 @@ export function createStore() {
     emit({ label: '新建项目', origin: 'io' });
   }
 
-  function markSaved(kind: 'file' | 'draft' = 'file', whenIso?: string): void {
-    savedRev = currentRev;
+  function markSaved(
+    kind: 'file' | 'draft' = 'file',
+    whenIso?: string,
+    savedAtRev?: number
+  ): void {
+    savedRev = typeof savedAtRev === 'number' ? savedAtRev : currentRev;
     lastSavedAt = whenIso || new Date().toISOString();
     lastSavedKind = kind;
     lastCoalesceKey = null;
@@ -1078,6 +1157,9 @@ export function createStore() {
     },
     get clipboard(): ClipboardData | null {
       return clipboard;
+    },
+    get rev(): number {
+      return currentRev;
     },
     get lastSavedAt(): string {
       return lastSavedAt;
@@ -1150,6 +1232,11 @@ export function createStore() {
     setActivePage,
     setView,
     setConnector,
+    getTheme,
+    setTheme,
+    isFavoriteAxis,
+    toggleFavoriteAxis,
+    favoriteAxisIds,
     select,
     selectAll,
 

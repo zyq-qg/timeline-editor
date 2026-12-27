@@ -410,6 +410,82 @@ try {
       assert.strictEqual(res.diskTextAfter, corruptRaw, '损坏的 settings.json 原文件内容必须逐字保留');
     });
 
+    await suite.check('P3-11：readFromRoot 挂起期间 saveSettings 写入新值，放行旧读取后不被旧快照覆盖', async () => {
+      const res = await page.evaluate<{
+        memAfterStaleRead: string | null;
+        diskAfterStaleRead: string | null;
+        memAfterResave: string | null;
+        diskAfterResave: string | null;
+      }>(`
+        const dir = window.__createMockRootDir('race-root', {
+          withIndex: true,
+          withFontsDir: true,
+          settingsText: JSON.stringify(
+            {
+              schemaVersion: 1,
+              onboarding: { helpSeen: true },
+              shortcuts: { 'help.open': 'Ctrl+H' },
+            },
+            null,
+            2,
+          ),
+        });
+        window.showDirectoryPicker = async () => dir;
+        await TL.workspace.bindRoot();
+
+        // 拦截下一次 getFileHandle('settings.json').getFile() 返回挂起中的旧内容
+        let releaseOldRead;
+        const oldReadGate = new Promise((r) => { releaseOldRead = r; });
+        const origGetFileHandle = dir.getFileHandle.bind(dir);
+        let interceptOnce = true;
+        dir.getFileHandle = async (name, options) => {
+          const fh = await origGetFileHandle(name, options);
+          if (name === 'settings.json' && interceptOnce && !options?.create) {
+            interceptOnce = false;
+            const origGetFile = fh.getFile.bind(fh);
+            const staleSnapshot = await origGetFile();
+            return {
+              ...fh,
+              async getFile() {
+                await oldReadGate;
+                return staleSnapshot;
+              },
+            };
+          }
+          return fh;
+        };
+
+        const staleReadPromise = TL.workspace.readFromRoot({ create: false });
+        await new Promise((r) => setTimeout(r, 30));
+
+        // 在旧读取挂起期间保存新快捷键 Ctrl+Shift+H
+        await TL.workspace.saveSettings((d) => {
+          d.shortcuts['help.open'] = 'Ctrl+Shift+H';
+        });
+
+        // 放行旧读取
+        releaseOldRead();
+        await staleReadPromise;
+
+        const memAfterStaleRead = TL.workspace.getSettings().shortcuts['help.open'];
+        const diskAfterStaleRead = JSON.parse(dir.__readText('settings.json')).shortcuts['help.open'];
+
+        // 再做一次无关保存，验证磁盘也不会被旧值回写
+        await TL.workspace.saveSettings((d) => {
+          d.shortcuts['zoom.reset'] = 'Ctrl+0';
+        });
+        const memAfterResave = TL.workspace.getSettings().shortcuts['help.open'];
+        const diskAfterResave = JSON.parse(dir.__readText('settings.json')).shortcuts['help.open'];
+
+        return { memAfterStaleRead, diskAfterStaleRead, memAfterResave, diskAfterResave };
+      `);
+
+      assert.strictEqual(res.memAfterStaleRead, 'Ctrl+Shift+H');
+      assert.strictEqual(res.diskAfterStaleRead, 'Ctrl+Shift+H');
+      assert.strictEqual(res.memAfterResave, 'Ctrl+Shift+H');
+      assert.strictEqual(res.diskAfterResave, 'Ctrl+Shift+H');
+    });
+
     assert.deepStrictEqual(page.errors, [], 'workspace 节不应产生页面错误');
   });
 

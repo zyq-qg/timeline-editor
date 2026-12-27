@@ -3,6 +3,7 @@ import type {
   ConnectorStyleId,
   FORMAT,
   LinkType,
+  NodeThemeId,
   VERSION,
   ViewOrientation,
 } from '../constants.ts';
@@ -19,6 +20,8 @@ export interface ViewState {
   connector: ConnectorStyleId;
   /** 被折叠的节点 ID 映射（true 表示已折叠） */
   collapsed: Record<string, boolean>;
+  theme?: NodeThemeId;
+  favoriteAxes?: string[];
 }
 
 export interface Asset {

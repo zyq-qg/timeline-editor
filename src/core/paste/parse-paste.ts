@@ -6,6 +6,17 @@ export const NODE_CLIP_PREFIX = 'timeline-edit:node:' as const;
 /** 大纲里允许的列表前缀：- * + 1. 1) 一、等 */
 const BULLET_PREFIX_RE = /^[\s\u3000]*(?:[-*+]|\d+[.)]|[一二三四五六七八九十]+[、.])\s+/;
 
+/** 常见本地文件扩展名，避免 notes.md / report.pdf 等被误识别为裸域名网址 */
+const LOCAL_FILE_EXTENSIONS = new Set([
+  'md', 'markdown', 'txt', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  'csv', 'json', 'yaml', 'yml', 'toml', 'ini', 'log',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico',
+  'mp4', 'webm', 'mov', 'mkv', 'avi', 'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac',
+  'zip', 'rar', '7z', 'tar', 'gz',
+  'ts', 'js', 'tsx', 'jsx', 'py', 'rs', 'go', 'java', 'c', 'cpp', 'h',
+  'css', 'scss', 'less', 'xml', 'sql', 'exe', 'dll', 'bat', 'ps1',
+]);
+
 export interface OutlineRow {
   title: string;
   depth: number;
@@ -39,14 +50,15 @@ export function decodeNodeClipMarker(text: string): string[] | null {
   if (typeof text !== 'string' || !text.startsWith(NODE_CLIP_PREFIX)) {
     return null;
   }
-  return text
+  const ids = text
     .slice(NODE_CLIP_PREFIX.length)
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  return ids.length > 0 ? ids : null;
 }
 
-/** 识别单个网址（支持裸域名自动补 https://，排除 Windows 盘符路径） */
+/** 识别单个网址（支持裸域名自动补 https://，排除 Windows 盘符路径与常见本地文件扩展名） */
 export function asUrl(text: string): string | null {
   const trimmed = String(text ?? '').trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
@@ -55,6 +67,10 @@ export function asUrl(text: string): string | null {
     /^[\w-]+(\.[\w-]+)+(\/[^\s]*)?$/.test(trimmed) &&
     !/^[a-z]:\\/i.test(trimmed)
   ) {
+    const hostPart = trimmed.split('/')[0] ?? '';
+    const dotIdx = hostPart.lastIndexOf('.');
+    const hostExt = dotIdx >= 0 ? hostPart.slice(dotIdx + 1).toLowerCase() : '';
+    if (hostExt && LOCAL_FILE_EXTENSIONS.has(hostExt)) return null;
     return `https://${trimmed}`;
   }
   return null;
@@ -66,7 +82,13 @@ export function asPath(text: string): string | null {
   if (!trimmed || /\n/.test(trimmed)) return null;
   if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return trimmed;
   if (/^\\\\[\w.-]+\\/.test(trimmed)) return trimmed;
-  if (/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(trimmed) && trimmed.length > 1) return trimmed;
+  if (
+    trimmed.length > 1 &&
+    /^\/(?!\/|\s)[^\r\n\x00:*?"<>|]+$/.test(trimmed) &&
+    !/\s$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
   return null;
 }
 
@@ -123,7 +145,7 @@ export function buildOutlineTree(rows: readonly OutlineRow[]): OutlineTreeItem[]
   const stack: OutlineTreeItem[] = [];
 
   for (const row of rows) {
-    const depth = Math.max(0, Math.floor(row.depth));
+    const depth = Number.isFinite(row.depth) ? Math.max(0, Math.floor(row.depth)) : 0;
     stack.length = Math.min(stack.length, depth);
     const node: OutlineTreeItem = {
       title: row.title,

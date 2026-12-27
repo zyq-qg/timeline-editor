@@ -14,7 +14,7 @@ import type {
   ViewState,
 } from '../model/types.ts';
 import { pruneLinksInDraft } from '../ops/links-assets.ts';
-import { connectorStyle } from '../utils/color.ts';
+import { connectorStyle, nodeThemeId } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 
@@ -36,6 +36,8 @@ export interface ProjectIndex {
   assets: Record<string, Asset>;
   containers: Record<string, string[]>;
   placements: Record<string, MergePlacement>;
+  ownNodeSig: Map<string, string>;
+  subtreeSig: Map<string, string>;
 }
 
 export interface MergeDeleteConflict {
@@ -285,6 +287,88 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
 }
 
 /**
+ * 双 32 位哈希 + 长度摘要（定长、无递归，用于深层子树 O(N) 签名折叠）。
+ */
+function hashDigest(str: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + (h1 >>> 16);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}:${str.length}`;
+}
+
+/** 显式栈后序遍历一次性预计算所有节点的扁平自身签名与子树定长摘要（O(N)，永不爆栈） */
+function precomputeNodeSignatures(idx: ProjectIndex): void {
+  const allIds = Object.keys(idx.nodes);
+  for (const id of allIds) {
+    const node = idx.nodes[id]!;
+    const container = hasOwn(idx.placements, id)
+      ? (idx.placements[id]?.container ?? null)
+      : null;
+    idx.ownNodeSig.set(
+      id,
+      JSON.stringify({
+        id: node.id,
+        title: node.title,
+        body: node.body,
+        time: node.time,
+        color: node.color,
+        media: node.media,
+        links: node.links,
+        container,
+        children: node.children,
+      })
+    );
+  }
+
+  type Frame = { id: string; expanded: boolean };
+  const active = new Set<string>();
+  const stack: Frame[] = [];
+
+  for (const rootId of allIds) {
+    if (idx.subtreeSig.has(rootId)) continue;
+    stack.push({ id: rootId, expanded: false });
+
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      if (idx.subtreeSig.has(frame.id)) continue;
+      if (!hasOwn(idx.nodes, frame.id)) continue;
+      const node = idx.nodes[frame.id]!;
+
+      if (!frame.expanded) {
+        if (active.has(frame.id)) continue;
+        active.add(frame.id);
+        stack.push({ id: frame.id, expanded: true });
+        for (let i = node.children.length - 1; i >= 0; i--) {
+          const cid = node.children[i];
+          if (cid && hasOwn(idx.nodes, cid) && !idx.subtreeSig.has(cid) && !active.has(cid)) {
+            stack.push({ id: cid, expanded: false });
+          }
+        }
+      } else {
+        active.delete(frame.id);
+        const own = idx.ownNodeSig.get(frame.id) ?? '';
+        let combined = own;
+        if (node.children.length > 0) {
+          const childParts: string[] = new Array(node.children.length);
+          for (let i = 0; i < node.children.length; i++) {
+            const cid = node.children[i]!;
+            childParts[i] = idx.subtreeSig.get(cid) ?? `cycle:${cid}`;
+          }
+          combined = `${own}|[${childParts.join(',')}]`;
+        }
+        idx.subtreeSig.set(frame.id, hashDigest(combined));
+      }
+    }
+  }
+}
+
+/**
  * 构建项目实体、容器列表与节点归属位置索引。
  */
 export function indexProject(project: ProjectContent | null | undefined): ProjectIndex {
@@ -295,6 +379,8 @@ export function indexProject(project: ProjectContent | null | undefined): Projec
     assets: {},
     containers: {},
     placements: {},
+    ownNodeSig: new Map(),
+    subtreeSig: new Map(),
   };
   if (!project) return idx;
 
@@ -350,6 +436,8 @@ export function indexProject(project: ProjectContent | null | undefined): Projec
     setOwn(idx.assets, id, asset);
   }
 
+  precomputeNodeSignatures(idx);
+
   return idx;
 }
 
@@ -364,89 +452,39 @@ function hasEntity(idx: ProjectIndex, type: MergeEntityType, id: string): boolea
   return hasOwn(getEntityMap(idx, type), id);
 }
 
-/** 显式栈计算节点子树签名（带环保护，不含顶层节点在父列表中的下标） */
-function nodeSignatureObj(idx: ProjectIndex, rootId: string): unknown {
-  if (!hasOwn(idx.nodes, rootId)) return null;
-
-  type Frame = { id: string; expanded: boolean };
-  const resultMap = new Map<string, unknown>();
-  const active = new Set<string>();
-  const stack: Frame[] = [{ id: rootId, expanded: false }];
-
-  while (stack.length > 0) {
-    const frame = stack.pop()!;
-    if (resultMap.has(frame.id)) continue;
-    const node = hasOwn(idx.nodes, frame.id) ? idx.nodes[frame.id] : undefined;
-    if (!node) {
-      resultMap.set(frame.id, null);
-      continue;
-    }
-
-    if (!frame.expanded) {
-      if (active.has(frame.id)) {
-        resultMap.set(frame.id, { cycle: frame.id });
-        continue;
-      }
-      active.add(frame.id);
-      stack.push({ id: frame.id, expanded: true });
-      for (let i = node.children.length - 1; i >= 0; i--) {
-        const cid = node.children[i];
-        if (cid && !resultMap.has(cid) && !active.has(cid)) {
-          stack.push({ id: cid, expanded: false });
-        }
-      }
-    } else {
-      active.delete(frame.id);
-      const container = hasOwn(idx.placements, frame.id)
-        ? (idx.placements[frame.id]?.container ?? null)
-        : null;
-      const childrenSigs = node.children.map((cid) =>
-        resultMap.has(cid) ? resultMap.get(cid) : { cycle: cid }
-      );
-      resultMap.set(frame.id, {
-        title: node.title,
-        body: node.body,
-        time: node.time,
-        color: node.color,
-        media: node.media,
-        links: node.links,
-        container,
-        children: childrenSigs,
-      });
-    }
-  }
-
-  return resultMap.get(rootId) ?? null;
-}
-
-function axisSignatureObj(idx: ProjectIndex, axisId: string): unknown {
-  if (!hasOwn(idx.axes, axisId)) return null;
+function axisSignature(idx: ProjectIndex, axisId: string): string {
+  if (!hasOwn(idx.axes, axisId)) return '';
   const axis = idx.axes[axisId]!;
   const container = hasOwn(idx.placements, axisId)
     ? (idx.placements[axisId]?.container ?? null)
     : null;
-  return {
-    title: axis.title,
-    container,
-    nodes: axis.nodes.map((nid) => nodeSignatureObj(idx, nid)),
-  };
+  const nodeSigs = axis.nodes.map((nid) => idx.subtreeSig.get(nid) ?? null);
+  return hashDigest(
+    JSON.stringify({
+      title: axis.title,
+      container,
+      nodes: nodeSigs,
+    })
+  );
 }
 
 function entitySignature(type: MergeEntityType, id: string, idx: ProjectIndex): string {
   if (type === 'node') {
-    return JSON.stringify(nodeSignatureObj(idx, id));
+    return idx.subtreeSig.get(id) ?? '';
   }
   if (type === 'axis') {
-    return JSON.stringify(axisSignatureObj(idx, id));
+    return axisSignature(idx, id);
   }
   if (type === 'page') {
     if (!hasOwn(idx.pages, id)) return '';
     const page = idx.pages[id]!;
-    return JSON.stringify({
-      title: page.title,
-      axes: page.axes.map((ax) => axisSignatureObj(idx, ax.id)),
-      unfiled: page.unfiled.map((nid) => nodeSignatureObj(idx, nid)),
-    });
+    return hashDigest(
+      JSON.stringify({
+        title: page.title,
+        axes: page.axes.map((ax) => axisSignature(idx, ax.id)),
+        unfiled: page.unfiled.map((nid) => idx.subtreeSig.get(nid) ?? null),
+      })
+    );
   }
   const asset = hasOwn(idx.assets, id) ? idx.assets[id] : undefined;
   if (!asset) return '';
@@ -486,7 +524,8 @@ function ownerOfContainer(key: string): { type: 'page' | 'axis' | 'node'; id: st
 function repairTreeStructure(
   pages: Page[],
   nodes: Record<string, TimelineNode>,
-  warnings: string[]
+  warnings: string[],
+  handledOrphans: ReadonlySet<string> = new Set()
 ): void {
   // 1. 确保至少有一页，且每页至少有一条时间轴
   const usedPageIds = new Set<string>();
@@ -600,6 +639,14 @@ function repairTreeStructure(
     if (orphanRoots.length > 0) {
       firstPage.unfiled.push(...orphanRoots);
       visitFrom(orphanRoots);
+      for (const orphanId of orphanRoots) {
+        if (!handledOrphans.has(orphanId)) {
+          const title = nodes[orphanId]?.title || '（无标题）';
+          warnings.push(
+            `节点「${title}」原所在容器已不存在，已移入「${firstPage.title || '未命名'}」的未归类区`
+          );
+        }
+      }
     }
 
     // 剩余未访问节点必然位于孤立环中：每次摘除一个节点与其父节点的连边并挂载到首页未归类区
@@ -1202,24 +1249,120 @@ export function mergeProjects(
     });
   }
 
+  // 先扫描保留节点实际引用的素材 ID，防止一侧删原节点裁剪了 asset 元数据而另一侧复用了同一 assetId
+  const referencedAssetIds = new Set<string>();
+  const refByLocal = new Set<string>();
+  const refByDraft = new Set<string>();
+  for (const nid of Object.keys(nodes)) {
+    const node = nodes[nid];
+    if (!node) continue;
+    const localNode = hasOwn(L.nodes, nid) ? L.nodes[nid] : undefined;
+    const draftNode = hasOwn(D.nodes, nid) ? D.nodes[nid] : undefined;
+    for (const m of node.media) {
+      referencedAssetIds.add(m.asset);
+      if (localNode?.media.some((lm) => lm.asset === m.asset)) {
+        refByLocal.add(m.asset);
+      }
+      if (draftNode?.media.some((dm) => dm.asset === m.asset)) {
+        refByDraft.add(m.asset);
+      }
+    }
+  }
+
+  const allAssetIds = new Set<string>([
+    ...Object.keys(kept.asset),
+    ...referencedAssetIds,
+  ]);
   const assets: Record<string, Asset> = {};
-  for (const aid of Object.keys(kept.asset)) {
-    if (!kept.asset[aid]) continue;
-    const af = hasOwn(assetFields, aid) ? assetFields[aid] : undefined;
+  for (const aid of allAssetIds) {
+    if (kept.asset[aid]) {
+      const af = hasOwn(assetFields, aid) ? assetFields[aid] : undefined;
+      setOwn(assets, aid, {
+        name: typeof af?.name === 'string' && af.name ? af.name : aid,
+        mime: typeof af?.mime === 'string' ? af.mime : '',
+        mode: af?.mode === 'path' ? 'path' : 'embed',
+        path: typeof af?.path === 'string' ? af.path : '',
+        file: typeof af?.file === 'string' ? af.file : '',
+      });
+      continue;
+    }
+    if (!referencedAssetIds.has(aid)) continue;
+    const candidate =
+      (refByLocal.has(aid) && hasEntity(L, 'asset', aid) ? L.assets[aid] : undefined) ??
+      (refByDraft.has(aid) && hasEntity(D, 'asset', aid) ? D.assets[aid] : undefined) ??
+      (hasEntity(L, 'asset', aid) ? L.assets[aid] : undefined) ??
+      (hasEntity(D, 'asset', aid) ? D.assets[aid] : undefined) ??
+      (hasEntity(B, 'asset', aid) ? B.assets[aid] : undefined);
+    if (!candidate) continue;
     setOwn(assets, aid, {
-      name: typeof af?.name === 'string' && af.name ? af.name : aid,
-      mime: typeof af?.mime === 'string' ? af.mime : '',
-      mode: af?.mode === 'path' ? 'path' : 'embed',
-      path: typeof af?.path === 'string' ? af.path : '',
-      file: typeof af?.file === 'string' ? af.file : '',
+      name: candidate.name || aid,
+      mime: candidate.mime || '',
+      mode: candidate.mode === 'path' ? 'path' : 'embed',
+      path: candidate.path || '',
+      file: candidate.file || '',
     });
   }
 
-  /* ---------------- 6. 结构合法化、剪枝与规范化 ---------------- */
+  /* ---------------- 6. 结构合法化、孤立轴/节点挽救、剪枝与规范化 ---------------- */
   const warnings: string[] = [];
+  const handledOrphans = new Set<string>();
+
+  // 确保至少有一页，用于承载被保留但原属页面已删的孤立轴以及失去目标容器的节点
+  const ensureFirstPage = (): Page => {
+    if (pages.length === 0) {
+      const fallback = emptyProject(nowIso);
+      pages.push(...fallback.pages);
+      warnings.push('合并后没有任何页面，已自动补一个空页面');
+    }
+    return pages[0]!;
+  };
+
+  // BUG-P2-02 场景 1：父页删除 + 子轴保留 → 安全挂载到首个保留页面并给出 warning
+  const placedAxisIds = new Set<string>();
+  for (const pg of pages) {
+    for (const ax of pg.axes) {
+      placedAxisIds.add(ax.id);
+    }
+  }
+  for (const aid of Object.keys(kept.axis)) {
+    if (!kept.axis[aid] || placedAxisIds.has(aid)) continue;
+    const firstPage = ensureFirstPage();
+    const aNodesKey = `axis:${aid}:nodes`;
+    const aNodes = (hasOwn(mergedLists, aNodesKey) ? (mergedLists[aNodesKey] ?? []) : []).filter(
+      (nid) => isKept('node', nid)
+    );
+    const af = hasOwn(axisFields, aid) ? axisFields[aid] : undefined;
+    const axisTitle = (typeof af?.title === 'string' && af.title) || nameOf('axis', aid);
+    firstPage.axes.push({ id: aid, title: axisTitle, nodes: aNodes });
+    placedAxisIds.add(aid);
+    warnings.push(
+      `时间轴「${axisTitle}」原所在页面已删除，已自动移入「${firstPage.title || '未命名'}」`
+    );
+  }
+
+  // BUG-P2-02 场景 2：存活节点的目标容器在另一侧被删除 → 移入存活首页未归类区并给出明确 warning
+  for (const nid of Object.keys(nodes)) {
+    const targetKey = hasOwn(resolvedContainer.node, nid)
+      ? (resolvedContainer.node[nid] ?? null)
+      : null;
+    if (!targetKey) continue;
+    const owner = ownerOfContainer(targetKey);
+    if (!owner || isKept(owner.type, owner.id)) continue;
+    const firstPage = ensureFirstPage();
+    const pb = hasOwn(B.placements, nid) ? (B.placements[nid]?.container ?? null) : null;
+    const isMoved = pb !== null && pb !== targetKey;
+    const title = nodes[nid]?.title || '（无标题）';
+    const ownerLabel =
+      owner.type === 'axis' ? '时间轴' : owner.type === 'page' ? '页面' : '父节点';
+    firstPage.unfiled.push(nid);
+    handledOrphans.add(nid);
+    warnings.push(
+      `节点「${title}」${isMoved ? '移入' : '原所在'}的${ownerLabel}已删除，已移入「${firstPage.title || '未命名'}」的未归类区`
+    );
+  }
 
   // 消除重复挂载、悬空引用、并发移动产生的环与孤儿节点，并兜底至少一页每页一轴
-  repairTreeStructure(pages, nodes, warnings);
+  repairTreeStructure(pages, nodes, warnings, handledOrphans);
 
   // 只保留仍被节点引用的素材（与 store.serialize 剪枝一致）
   const usedAssets = new Set<string>();
@@ -1252,6 +1395,7 @@ export function mergeProjects(
         ? 'horizontal'
         : 'vertical';
   const connector = connectorStyle(draftView?.connector ?? localView?.connector);
+  const theme = nodeThemeId(draftView?.theme ?? localView?.theme);
   const firstPageId = pages[0]!.id;
   const activePage =
     draftView?.activePage && pages.some((p) => p.id === draftView.activePage)
@@ -1273,11 +1417,31 @@ export function mergeProjects(
     }
   }
 
+  const validAxisIds = new Set<string>();
+  for (const pg of pages) {
+    for (const ax of pg.axes) {
+      validAxisIds.add(ax.id);
+    }
+  }
+  const favoriteAxes: string[] = [];
+  const seenFav = new Set<string>();
+  for (const list of [draftView?.favoriteAxes, localView?.favoriteAxes]) {
+    if (!Array.isArray(list)) continue;
+    for (const id of list) {
+      if (typeof id === 'string' && validAxisIds.has(id) && !seenFav.has(id)) {
+        seenFav.add(id);
+        favoriteAxes.push(id);
+      }
+    }
+  }
+
   const viewState: ViewState = {
     view,
     activePage,
     connector,
     collapsed,
+    theme,
+    favoriteAxes,
   };
 
   const assembled: Project = {

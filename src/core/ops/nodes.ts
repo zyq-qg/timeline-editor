@@ -129,11 +129,12 @@ export function computeMovePlan(
       (orderMap.get(b) ?? Number.MAX_SAFE_INTEGER)
   );
 
-  let to = Math.max(0, Math.min(index, target.length));
+  const rawTo = Math.max(0, Math.min(index, target.length));
+  let to = rawTo;
   const topSet = new Set(sortedTops);
   for (const id of sortedTops) {
     const at = target.indexOf(id);
-    if (at >= 0 && at < to) {
+    if (at >= 0 && at < rawTo) {
       to--;
     }
   }
@@ -167,9 +168,10 @@ export function applyMoveNodesDraft(
   // 先从所有旧父容器摘除
   for (const id of tops) {
     const loc = locateNode(draft, id);
-    if (loc) {
-      loc.list.splice(loc.index, 1);
+    if (!loc) {
+      throw new Error(`找不到待移动的节点「${id}」`);
     }
+    loc.list.splice(loc.index, 1);
   }
   const target = containerList(draft, containerId);
   if (!target) return;

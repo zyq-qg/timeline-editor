@@ -6,6 +6,7 @@ import {
   lineDiff,
   mergeProjects,
   normalizeProject,
+  readZip,
   setOwn,
   type MergeChoices,
   type MergeResult,
@@ -60,6 +61,22 @@ export interface DraftFsioBridge {
   pickZipHandle?(): Promise<FileSystemFileHandle | null>;
 }
 
+export interface DraftApplyOptions {
+  handle?: FileSystemFileHandle;
+  baseJson?: string;
+  entries?: DraftZipEntry[];
+  restoreAssets?: boolean;
+  clean?: boolean;
+  savedKind?: 'file' | 'draft' | '';
+  savedAt?: string;
+}
+
+export interface BackupTarget {
+  key?: string;
+  at?: string;
+  expectedAt?: string;
+}
+
 export interface DraftPrepareResult {
   record: DraftRecord;
   mode: 'draft' | 'same' | 'written';
@@ -69,6 +86,8 @@ export interface DraftPrepareResult {
   clean?: boolean;
   savedKind?: 'file' | 'draft' | '';
   savedAt?: string;
+  backup?: BackupTarget;
+  warnings?: string[];
 }
 
 export interface DraftMergeModalOptions {
@@ -76,14 +95,17 @@ export interface DraftMergeModalOptions {
   fsio: DraftFsioBridge;
   dialog: DialogApi;
   toast: ToastApi;
-  onApplyRecord?: (record: DraftRecord) => void;
+  assets?: AssetRuntimeProvider;
+  isDirty?: () => boolean;
+  confirmDiscard?: (what: string) => Promise<boolean>;
+  onApplyRecord?: (record: DraftRecord, opts?: DraftApplyOptions) => void;
 }
 
 export interface DraftMergeController {
   prepare(record: DraftRecord, overrideHandle?: FileSystemFileHandle | null): Promise<DraftPrepareResult | null>;
-  afterWriteback(record: DraftRecord): void;
-  restoreLatestBackup(): Promise<boolean>;
-  undoBackup(): Promise<boolean>;
+  afterWriteback(record: DraftRecord, target?: BackupTarget): void;
+  restoreLatestBackup(target?: BackupTarget): Promise<boolean>;
+  undoBackup(target?: BackupTarget): Promise<boolean>;
 }
 
 type PermissionMode = 'read' | 'readwrite';
@@ -205,7 +227,8 @@ export function restoreEmbeddedAssets(
 function collectExtraEmbedBytes(
   merged: Project,
   localProject: Project,
-  entries: readonly DraftZipEntry[]
+  entries: readonly DraftZipEntry[],
+  runtimeAssets?: AssetRuntimeProvider
 ): Record<string, Uint8Array> {
   const byName = new Map<string, Uint8Array>();
   for (const entry of entries) {
@@ -219,8 +242,8 @@ function collectExtraEmbedBytes(
     const localAsset = hasOwn(localProject.assets, id) ? localProject.assets[id] : undefined;
     const entryName =
       (localAsset && localAsset.mode === 'embed' && localAsset.file) || asset.file || '';
-    if (!entryName) continue;
-    const bytes = byName.get(entryName);
+    const bytes =
+      (entryName ? byName.get(entryName) : undefined) ?? runtimeAssets?.bytesOf(id) ?? null;
     if (bytes) {
       setOwn(extraBytes, id, bytes);
     }
@@ -295,8 +318,9 @@ type MergeDialogOutcome =
   | null;
 
 export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeController {
-  const { db, fsio, dialog, toast, onApplyRecord } = opts;
+  const { db, fsio, dialog, toast, assets: runtimeAssets, isDirty, confirmDiscard, onApplyRecord } = opts;
   let lastSkipped = 0;
+  let lastWarnings: string[] = [];
 
   async function readLocal(handle: FileSystemFileHandle): Promise<LocalReadOutcome> {
     const ok = await ensurePermission(handle, 'read');
@@ -364,6 +388,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     record: DraftRecord,
     info: DraftLocalFileInfo,
     draftProject: Project,
+    baseProject: Project | null,
     initial: MergeResult
   ): Promise<MergeDialogOutcome> {
     const conflicts = initial.conflicts;
@@ -419,6 +444,16 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       ]),
     ]);
 
+    if (initial.warnings.length > 0) {
+      content.appendChild(
+        h(
+          'div',
+          { class: 'merge-warning is-visible', role: 'status', 'data-role': 'merge-warnings' },
+          initial.warnings.join('；')
+        )
+      );
+    }
+
     if (conflicts.length > 0) {
       content.appendChild(h('div', { class: 'merge-section-title' }, '需要你决定的冲突'));
       content.appendChild(
@@ -446,6 +481,24 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
           ),
         ])
       );
+
+      const deletedPageConflictIds = new Set<string>();
+      for (const c of conflicts) {
+        if (c.kind === 'delete' && c.entityType === 'page') {
+          deletedPageConflictIds.add(c.entityId);
+        }
+      }
+      const axisToPageId = new Map<string, string>();
+      for (const proj of [draftProject, info.project, baseProject]) {
+        if (!proj) continue;
+        for (const pg of proj.pages) {
+          for (const ax of pg.axes) {
+            if (!axisToPageId.has(ax.id)) {
+              axisToPageId.set(ax.id, pg.id);
+            }
+          }
+        }
+      }
 
       const list = h('div', { class: 'merge-conflicts' });
       for (const c of conflicts) {
@@ -488,6 +541,26 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
           draftRadio: draftChoice.radio,
         });
 
+        const children: HTMLElement[] = [
+          h('div', { class: 'merge-conflict-head' }, [
+            h('span', { class: 'merge-badge' }, '冲突'),
+            h('span', { class: 'merge-conflict-label' }, c.label),
+          ]),
+        ];
+        if (c.kind === 'delete' && c.entityType === 'axis') {
+          const parentPageId = axisToPageId.get(c.entityId);
+          if (parentPageId && deletedPageConflictIds.has(parentPageId)) {
+            children.push(
+              h(
+                'div',
+                { class: 'dialog-hint merge-conflict-hint' },
+                '若上方页面选择删除而本轴选择保留，本轴将自动移入保留页面'
+              )
+            );
+          }
+        }
+        children.push(h('div', { class: 'merge-sides' }, [localChoice.card, draftChoice.card]));
+
         list.appendChild(
           h(
             'div',
@@ -496,13 +569,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
               'data-conflict-id': c.id,
               'data-kind': c.kind,
             },
-            [
-              h('div', { class: 'merge-conflict-head' }, [
-                h('span', { class: 'merge-badge' }, '冲突'),
-                h('span', { class: 'merge-conflict-label' }, c.label),
-              ]),
-              h('div', { class: 'merge-sides' }, [localChoice.card, draftChoice.card]),
-            ]
+            children
           )
         );
       }
@@ -662,16 +729,18 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     }
 
     const initial = mergeProjects(baseProject, localProject, draftProject, {});
-    const outcome = await openMergeDialog(record, info, draftProject, initial);
+    const outcome = await openMergeDialog(record, info, draftProject, baseProject, initial);
     if (!outcome) return null;
 
-    const merged: Project =
+    const mergedResult =
       outcome.action === 'overwrite'
-        ? structuredClone(draftProject)
-        : mergeProjects(baseProject, localProject, draftProject, outcome.choices).project;
+        ? { project: structuredClone(draftProject), warnings: [] as string[] }
+        : mergeProjects(baseProject, localProject, draftProject, outcome.choices);
+    const merged: Project = mergedResult.project;
+    const finalWarnings = mergedResult.warnings;
 
-    // 从本地原包里按素材 ID 取回嵌入素材字节，写回时一并带上（绝不丢失本地图片/音视频）
-    const extraBytes = collectExtraEmbedBytes(merged, localProject, info.entries);
+    // 从本地原包（优先）或运行时素材缓存中取回嵌入素材字节，写回时一并带上
+    const extraBytes = collectExtraEmbedBytes(merged, localProject, info.entries, runtimeAssets);
 
     let packed: DraftPackResult;
     try {
@@ -682,23 +751,48 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     }
 
     lastSkipped = packed.skipped ?? 0;
+    lastWarnings = finalWarnings;
     const at = nowIso();
     const prev: DraftRecord = { ...record };
     const resolvedFileName = info.name || handle.name || record.fileName;
+    const slotKey = record.key && record.key.trim() ? record.key.trim() : 'latest';
+
+    const backupOk = await db.putBackup({
+      at,
+      fileName: resolvedFileName,
+      handle,
+      bytes: info.bytes,
+      previousRecord: prev,
+      previousKey: slotKey,
+    });
+    if (!backupOk) {
+      await dialog.alert({
+        title: '备份失败，已中止写回',
+        message: '无法在浏览器本地保存写回前备份，已中止写回以保护本地文件未被覆盖。请清理浏览器存储空间或检查权限后重试。',
+      });
+      return null;
+    }
 
     try {
-      await db.putBackup({
-        at,
-        fileName: resolvedFileName,
-        handle,
-        bytes: info.bytes,
-        previousRecord: prev,
-        previousKey: record.key,
-      });
       await fsio.writeHandle(handle, packed.bytes, JSON.stringify(merged));
     } catch (err) {
       toast.show(`写回本地失败：${errorMessage(err)}；本地文件未被修改`, { kind: 'warn' });
       return null;
+    }
+
+    let finalEntries: DraftZipEntry[] = info.entries;
+    try {
+      finalEntries = await readZip(packed.bytes);
+    } catch {
+      finalEntries = info.entries.slice();
+      for (const id of Object.keys(merged.assets)) {
+        if (!hasOwn(merged.assets, id)) continue;
+        const asset = merged.assets[id];
+        if (!asset || asset.mode !== 'embed' || !asset.file) continue;
+        if (hasOwn(extraBytes, id)) {
+          finalEntries.push({ name: asset.file, bytes: extraBytes[id]! });
+        }
+      }
     }
 
     const updated: DraftRecord = {
@@ -721,38 +815,68 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       record: updated,
       mode: 'written',
       handle,
-      entries: info.entries,
+      entries: finalEntries,
       restoreAssets: true,
       clean: true,
       savedKind: 'file',
       savedAt: at,
+      backup: { key: slotKey, at },
+      warnings: finalWarnings,
     };
   }
 
-  function afterWriteback(record: DraftRecord): void {
+  function afterWriteback(record: DraftRecord, target?: BackupTarget): void {
     const name = record.fileName || '本地项目';
     let msg = `已恢复草稿并写回本地「${name}」`;
     if (lastSkipped > 0) {
       msg += `；有 ${lastSkipped} 个嵌入素材在本地原包里没有内容，未能写入`;
     }
+    if (lastWarnings.length > 0) {
+      msg += `；${lastWarnings.join('；')}`;
+    }
+    const backupTarget: BackupTarget = target ?? {
+      key: record.key && record.key.trim() ? record.key.trim() : undefined,
+      expectedAt: record.baseAt || undefined,
+    };
+    const resolvedTarget: BackupTarget = {
+      key: backupTarget.key,
+      expectedAt: backupTarget.expectedAt ?? backupTarget.at,
+    };
     toast.show(msg, {
-      kind: lastSkipped > 0 ? 'warn' : 'info',
+      kind: lastSkipped > 0 || lastWarnings.length > 0 ? 'warn' : 'info',
       duration: WRITEBACK_TOAST_MS,
       action: {
         label: '撤销写回',
         onClick: () => {
-          void restoreLatestBackup();
+          void restoreLatestBackup(resolvedTarget);
         },
       },
     });
   }
 
-  async function restoreLatestBackup(): Promise<boolean> {
+  async function restoreLatestBackup(target?: BackupTarget): Promise<boolean> {
     try {
-      const backup = await db.getBackup();
+      const backup = await db.getBackup(target?.key);
       if (!backup) {
         toast.show('没有可恢复的写回备份');
         return false;
+      }
+      const expectedAt = target?.expectedAt ?? target?.at;
+      if (expectedAt && backup.at !== expectedAt) {
+        toast.show('该写回备份已失效，未能恢复', { kind: 'warn' });
+        return false;
+      }
+      if (isDirty?.()) {
+        const ok = confirmDiscard
+          ? await confirmDiscard('恢复写回前备份')
+          : await dialog.confirm({
+              title: '放弃未保存的修改？',
+              message: '当前项目有尚未保存的修改，恢复写回前备份将覆盖编辑区内容。确定继续吗？',
+              okLabel: '放弃修改',
+              cancelLabel: '返回',
+              danger: true,
+            });
+        if (!ok) return false;
       }
 
       let wrote = false;
@@ -778,12 +902,31 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       }
 
       const prev = backup.previousRecord;
+      let restoredEntries: DraftZipEntry[] | undefined;
+      let restoredBaseJson = '';
+      try {
+        restoredEntries = await readZip(backup.bytes);
+        const main = restoredEntries.find(
+          (e) => e.name === 'project.json' || /(^|\/)project\.json$/.test(e.name)
+        );
+        if (main) {
+          restoredBaseJson = new TextDecoder('utf-8').decode(main.bytes);
+        }
+      } catch {
+        // 解包失败时不阻塞草稿记录还原
+      }
+
       if (prev) {
         await db.put(prev);
       }
-      await db.clearBackup();
+      await db.clearBackup(backup.key);
       if (prev && onApplyRecord) {
-        onApplyRecord(prev);
+        onApplyRecord(prev, {
+          handle: backup.handle ?? undefined,
+          baseJson: restoredBaseJson || prev.baseJson || prev.json,
+          entries: restoredEntries,
+          restoreAssets: Boolean(restoredEntries),
+        });
       }
       toast.show('已恢复写回前的本地文件与草稿记录');
       return true;

@@ -8,3 +8,9 @@ export {
   type TopbarStatusOptions,
 } from './topbar-status.ts';
 export { createSearchModal, type SearchModalApi } from './search-modal.ts';
+export {
+  createTopbarPopovers,
+  type TopbarPopoversApi,
+  type TopbarPopoversOptions,
+} from './topbar-popovers.ts';
+export { createPanelResizer, type PanelResizerApi } from './panel-resizer.ts';

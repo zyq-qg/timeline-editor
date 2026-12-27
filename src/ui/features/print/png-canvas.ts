@@ -171,6 +171,7 @@ const MAX_SIDE = 16000;
 const MAX_PIXELS = 60_000_000;
 const DEFAULT_SCALE = 2;
 const MIN_SCALE = 0.5;
+const MAX_DECODE_CONCURRENCY = 4;
 
 const LINK_TYPE_LABEL: Readonly<Record<LinkRef['type'], string>> = {
   web: '网页',
@@ -291,6 +292,7 @@ function resolveEffectiveTypography(opts: ExportOutlinePngOptions): ResolvedTypo
  * 统计分支继承颜色：沿父链向上找最近带有显式 color 的祖先，若均无则取其顶层节点在轴中的位置色。
  */
 export function resolveInheritedNodeColor(store: TimelineStore, nodeId: string): string {
+  const theme = store.viewState.theme;
   let cur: string | null = nodeId;
   let rootCandidate: string = nodeId;
   let guard = 0;
@@ -306,25 +308,206 @@ export function resolveInheritedNodeColor(store: TimelineStore, nodeId: string):
         const found = store.findAxis(loc.axisId);
         if (found) {
           const idx = found.axis.nodes.indexOf(rootCandidate);
-          if (idx >= 0) return branchColor(idx);
+          if (idx >= 0) return branchColor(idx, theme);
         }
       }
-      return branchColor(0);
+      return branchColor(0, theme);
     }
     cur = loc.parentId;
   }
-  return branchColor(0);
+  return branchColor(0, theme);
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] ?? 0) << 8) | (bytes[offset + 1] ?? 0);
+}
+
+function readUint16LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8);
+}
+
+function readUint24LE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] ?? 0) |
+    ((bytes[offset + 1] ?? 0) << 8) |
+    ((bytes[offset + 2] ?? 0) << 16)
+  );
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] ?? 0) * 0x1000000 +
+    (((bytes[offset + 1] ?? 0) << 16) |
+      ((bytes[offset + 2] ?? 0) << 8) |
+      (bytes[offset + 3] ?? 0))
+  );
+}
+
+/** 从 PNG / JPEG / GIF / WebP 字节头轻量解析原图宽高 */
+export function sniffImageDimensions(
+  bytes: Uint8Array
+): { width: number; height: number } | null {
+  const len = bytes.length;
+  if (len < 10) return null;
+
+  // PNG: signature + IHDR
+  if (
+    len >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a &&
+    bytes[12] === 0x49 &&
+    bytes[13] === 0x48 &&
+    bytes[14] === 0x44 &&
+    bytes[15] === 0x52
+  ) {
+    const width = readUint32BE(bytes, 16);
+    const height = readUint32BE(bytes, 20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // GIF: GIF87a / GIF89a
+  if (
+    len >= 10 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    const width = readUint16LE(bytes, 6);
+    const height = readUint16LE(bytes, 8);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // JPEG: SOI + SOFn
+  if (len >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 3 < len) {
+      if (bytes[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      while (i < len && bytes[i] === 0xff) i++;
+      if (i >= len) break;
+      const marker = bytes[i]!;
+      i++;
+      if (
+        marker === 0xd8 ||
+        marker === 0xd9 ||
+        marker === 0x01 ||
+        (marker >= 0xd0 && marker <= 0xd7)
+      ) {
+        continue;
+      }
+      if (i + 1 >= len) break;
+      const segLen = readUint16BE(bytes, i);
+      if (segLen < 2 || i + segLen > len) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && segLen >= 7 && i + 6 < len) {
+        const height = readUint16BE(bytes, i + 3);
+        const width = readUint16BE(bytes, i + 5);
+        if (width > 0 && height > 0) return { width, height };
+        return null;
+      }
+      i += segLen;
+    }
+    return null;
+  }
+
+  // WebP: RIFF....WEBP (VP8X / VP8L / VP8 )
+  if (
+    len >= 30 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const b12 = bytes[12];
+    const b13 = bytes[13];
+    const b14 = bytes[14];
+    const b15 = bytes[15];
+    if (b12 === 0x56 && b13 === 0x50 && b14 === 0x38 && b15 === 0x58) {
+      const width = 1 + readUint24LE(bytes, 24);
+      const height = 1 + readUint24LE(bytes, 27);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (
+      b12 === 0x56 &&
+      b13 === 0x50 &&
+      b14 === 0x38 &&
+      b15 === 0x4c &&
+      bytes[20] === 0x2f
+    ) {
+      const bits =
+        (bytes[21] ?? 0) |
+        ((bytes[22] ?? 0) << 8) |
+        ((bytes[23] ?? 0) << 16) |
+        ((bytes[24] ?? 0) << 24);
+      const width = 1 + (bits & 0x3fff);
+      const height = 1 + ((bits >>> 14) & 0x3fff);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (
+      b12 === 0x56 &&
+      b13 === 0x50 &&
+      b14 === 0x38 &&
+      b15 === 0x20 &&
+      bytes[23] === 0x9d &&
+      bytes[24] === 0x01 &&
+      bytes[25] === 0x2a
+    ) {
+      const width = readUint16LE(bytes, 26) & 0x3fff;
+      const height = readUint16LE(bytes, 28) & 0x3fff;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+
+  return null;
 }
 
 function collectImageAssetIds(store: TimelineStore, scope: PrintScope): string[] {
   const imageIds = new Set<string>();
   const visitedNodes = new Set<string>();
+  const stack: string[] = [];
 
-  const walkNode = (nodeId: string): void => {
-    if (visitedNodes.has(nodeId)) return;
+  if (scope.mode === 'subtree') {
+    stack.push(scope.nodeId);
+  } else {
+    const page = store.findPage(scope.pageId) ?? store.activePage();
+    const axes =
+      scope.mode === 'axes'
+        ? page.axes.filter((axis) => scope.axisIds.includes(axis.id))
+        : page.axes;
+    for (let a = axes.length - 1; a >= 0; a--) {
+      const axis = axes[a]!;
+      for (let i = axis.nodes.length - 1; i >= 0; i--) {
+        const nid = axis.nodes[i];
+        if (nid) stack.push(nid);
+      }
+    }
+  }
+
+  while (stack.length > 0) {
+    const nodeId = stack.pop()!;
+    if (visitedNodes.has(nodeId)) continue;
     visitedNodes.add(nodeId);
     const node = store.findNode(nodeId);
-    if (!node) return;
+    if (!node) continue;
     for (const ref of node.media) {
       const asset = hasOwn(store.project.assets, ref.asset)
         ? store.project.assets[ref.asset]
@@ -333,23 +516,9 @@ function collectImageAssetIds(store: TimelineStore, scope: PrintScope): string[]
         imageIds.add(ref.asset);
       }
     }
-    for (const cid of node.children) {
-      walkNode(cid);
-    }
-  };
-
-  if (scope.mode === 'subtree') {
-    walkNode(scope.nodeId);
-  } else {
-    const page = store.findPage(scope.pageId) ?? store.activePage();
-    const axes =
-      scope.mode === 'axes'
-        ? page.axes.filter((axis) => scope.axisIds.includes(axis.id))
-        : page.axes;
-    for (const axis of axes) {
-      for (const nid of axis.nodes) {
-        walkNode(nid);
-      }
+    for (let c = node.children.length - 1; c >= 0; c--) {
+      const cid = node.children[c];
+      if (cid) stack.push(cid);
     }
   }
 
@@ -392,15 +561,32 @@ async function decodeImageAsset(
   asset: Asset | undefined,
   bytes: Uint8Array | null,
   url: string | null,
-  tempUrls: string[]
+  tempUrls: string[],
+  targetMaxW: number,
+  targetMaxH: number
 ): Promise<LoadedImageAsset | null> {
   try {
     if (bytes && bytes.length > 0) {
       const mime = asset?.mime || 'image/png';
       const blob = new Blob([toBlobPart(bytes)], { type: mime });
       if (typeof createImageBitmap === 'function') {
+        const dims = sniffImageDimensions(bytes);
+        const resizeOptions: ImageBitmapOptions = dims
+          ? (() => {
+              const r = Math.min(1, targetMaxW / dims.width, targetMaxH / dims.height);
+              return {
+                resizeWidth: Math.max(1, Math.round(dims.width * r)),
+                resizeHeight: Math.max(1, Math.round(dims.height * r)),
+                resizeQuality: 'high',
+              };
+            })()
+          : {
+              resizeWidth: targetMaxW,
+              resizeHeight: targetMaxH,
+              resizeQuality: 'high',
+            };
         try {
-          const bitmap = await createImageBitmap(blob);
+          const bitmap = await createImageBitmap(blob, resizeOptions);
           if (bitmap.width > 0 && bitmap.height > 0) {
             return {
               drawable: bitmap,
@@ -411,7 +597,20 @@ async function decodeImageAsset(
           }
           bitmap.close();
         } catch {
-          // 例如 SVG 等格式在部分浏览器不支持 createImageBitmap，降级为 HTMLImageElement
+          try {
+            const bitmap = await createImageBitmap(blob);
+            if (bitmap.width > 0 && bitmap.height > 0) {
+              return {
+                drawable: bitmap,
+                width: bitmap.width,
+                height: bitmap.height,
+                bitmap,
+              };
+            }
+            bitmap.close();
+          } catch {
+            // 例如 SVG 等格式在部分浏览器不支持 createImageBitmap，降级为 HTMLImageElement
+          }
         }
       }
       const tempUrl = URL.createObjectURL(blob);
@@ -445,29 +644,47 @@ async function decodeImageAsset(
 async function preloadImages(
   store: TimelineStore,
   assets: AssetRuntimeProvider,
-  scope: PrintScope
+  scope: PrintScope,
+  targetMaxW: number,
+  targetMaxH: number
 ): Promise<{ map: Map<string, LoadedImageAsset | null>; cleanup: () => void }> {
   const ids = collectImageAssetIds(store, scope);
   const map = new Map<string, LoadedImageAsset | null>();
   const bitmaps: ImageBitmap[] = [];
   const tempUrls: string[] = [];
 
-  await Promise.all(
-    ids.map(async (id) => {
-      const asset = hasOwn(store.project.assets, id) ? store.project.assets[id] : undefined;
-      const bytes = assets.bytesOf(id);
-      const url = assets.urlOf(id);
-      if (!bytes && !url) {
-        map.set(id, null);
-        return;
-      }
-      const loaded = await decodeImageAsset(asset, bytes, url, tempUrls);
-      if (loaded?.bitmap) {
-        bitmaps.push(loaded.bitmap);
-      }
-      map.set(id, loaded);
-    })
-  );
+  let nextIndex = 0;
+  const workerCount = Math.min(MAX_DECODE_CONCURRENCY, ids.length);
+  const workers: Array<Promise<void>> = [];
+  for (let w = 0; w < workerCount; w++) {
+    workers.push(
+      (async () => {
+        while (nextIndex < ids.length) {
+          const id = ids[nextIndex++]!;
+          const asset = hasOwn(store.project.assets, id) ? store.project.assets[id] : undefined;
+          const bytes = assets.bytesOf(id);
+          const url = assets.urlOf(id);
+          if (!bytes && !url) {
+            map.set(id, null);
+            continue;
+          }
+          const loaded = await decodeImageAsset(
+            asset,
+            bytes,
+            url,
+            tempUrls,
+            targetMaxW,
+            targetMaxH
+          );
+          if (loaded?.bitmap) {
+            bitmaps.push(loaded.bitmap);
+          }
+          map.set(id, loaded);
+        }
+      })()
+    );
+  }
+  await Promise.all(workers);
 
   const cleanup = (): void => {
     for (const bmp of bitmaps) {
@@ -670,322 +887,371 @@ function layoutOutline(
 
   const visitedNodes = new Set<string>();
 
+  interface LayoutNodeEnterFrame {
+    phase: 'enter';
+    nodeId: string;
+    depth: number;
+    inheritedColor: string;
+    parentExit: LayoutNodeExitFrame | null;
+  }
+
+  interface LayoutNodeExitFrame {
+    phase: 'exit';
+    depth: number;
+    color: string;
+    childrenStartY: number;
+    firstDotY: number | null;
+    lastDotY: number | null;
+  }
+
+  type LayoutFrame = LayoutNodeEnterFrame | LayoutNodeExitFrame;
+
   const layoutNode = (
-    nodeId: string,
-    depth: number,
-    inheritedColor: string
-  ): { dotCenterY: number } | null => {
-    if (visitedNodes.has(nodeId)) return null;
-    const node = store.findNode(nodeId);
-    if (!node) return null;
-    visitedNodes.add(nodeId);
+    rootId: string,
+    rootDepth: number,
+    rootInheritedColor: string
+  ): void => {
+    const stack: LayoutFrame[] = [
+      {
+        phase: 'enter',
+        nodeId: rootId,
+        depth: rootDepth,
+        inheritedColor: rootInheritedColor,
+        parentExit: null,
+      },
+    ];
 
-    const color = node.color || inheritedColor;
-    const indentDepth = Math.min(depth, MAX_INDENT_DEPTH);
-    const baseX = MARGIN_X + indentDepth * INDENT_STEP;
-    const contentX = baseX + TEXT_OFFSET_X;
-    const contentW = Math.max(180, LOGICAL_WIDTH - MARGIN_X - contentX);
-
-    const dotCenterX = baseX + DOT_OFFSET_X;
-    const dotCenterY = y + nodeTitleLinePx * 0.5;
-    bgCmds.push({
-      kind: 'dot',
-      cx: dotCenterX,
-      cy: dotCenterY,
-      radius: DOT_RADIUS,
-      color,
-    });
-
-    // 标题与时刻
-    const titleText = node.title || '未命名节点';
-    const titleLines = wrapText(measureCtx, titleText, contentW, typo.nodeTitleFont);
-    fgCmds.push({
-      kind: 'text',
-      x: contentX,
-      y,
-      lines: titleLines,
-      font: typo.nodeTitleFont,
-      color: '#2b2b2b',
-      lineHeightPx: nodeTitleLinePx,
-    });
-
-    const titleBottomY = y + titleLines.length * nodeTitleLinePx;
-    const timeText = node.time.trim();
-    if (timeText) {
-      const padX = 7;
-      const padY = 2;
-      const timeTextW = measureLineWidth(measureCtx, timeText, typo.timeFont);
-      const pillW = Math.min(contentW, Math.ceil(timeTextW + padX * 2));
-      const pillH = Math.ceil(typo.timeSize * typo.timeLineHeight) + padY * 2;
-      const lastLineText = titleLines[titleLines.length - 1] ?? '';
-      const lastLineW = measureLineWidth(measureCtx, lastLineText, typo.nodeTitleFont);
-      const gap = 10;
-
-      if (lastLineW + gap + pillW <= contentW) {
-        const lastRowY = y + (titleLines.length - 1) * nodeTitleLinePx;
-        const pillY = lastRowY + Math.max(0, (nodeTitleLinePx - pillH) * 0.5);
-        fgCmds.push({
-          kind: 'pill',
-          x: contentX + lastLineW + gap,
-          y: pillY,
-          width: pillW,
-          height: pillH,
-          text: timeText,
-          font: typo.timeFont,
-          textColor: '#6a6a6a',
-          borderColor: '#e2e2e2',
-          padX,
-          padY,
-        });
-        y = Math.max(titleBottomY, pillY + pillH);
-      } else {
-        const pillY = titleBottomY + 4;
-        fgCmds.push({
-          kind: 'pill',
-          x: contentX,
-          y: pillY,
-          width: pillW,
-          height: pillH,
-          text: timeText,
-          font: typo.timeFont,
-          textColor: '#6a6a6a',
-          borderColor: '#e2e2e2',
-          padX,
-          padY,
-        });
-        y = pillY + pillH;
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      if (frame.phase === 'exit') {
+        if (frame.firstDotY !== null && frame.lastDotY !== null) {
+          const childIndent = Math.min(frame.depth + 1, MAX_INDENT_DEPTH);
+          const childRailX = MARGIN_X + childIndent * INDENT_STEP + DOT_OFFSET_X;
+          vlines.push({
+            kind: 'vline',
+            x: childRailX,
+            y1: Math.min(frame.childrenStartY, frame.firstDotY),
+            y2: Math.max(frame.lastDotY, y - 10),
+            color: frame.color,
+            width: RAIL_WIDTH,
+          });
+        }
+        continue;
       }
-    } else {
-      y = titleBottomY;
-    }
 
-    // 正文
-    if (node.body) {
-      y += 4;
-      const bodyLines = wrapText(measureCtx, node.body, contentW, typo.bodyFont);
+      if (visitedNodes.has(frame.nodeId)) continue;
+      const node = store.findNode(frame.nodeId);
+      if (!node) continue;
+      visitedNodes.add(frame.nodeId);
+
+      const depth = frame.depth;
+      const color = node.color || frame.inheritedColor;
+      const indentDepth = Math.min(depth, MAX_INDENT_DEPTH);
+      const baseX = MARGIN_X + indentDepth * INDENT_STEP;
+      const contentX = baseX + TEXT_OFFSET_X;
+      const contentW = Math.max(180, LOGICAL_WIDTH - MARGIN_X - contentX);
+
+      const dotCenterX = baseX + DOT_OFFSET_X;
+      const dotCenterY = y + nodeTitleLinePx * 0.5;
+      bgCmds.push({
+        kind: 'dot',
+        cx: dotCenterX,
+        cy: dotCenterY,
+        radius: DOT_RADIUS,
+        color,
+      });
+
+      if (frame.parentExit) {
+        if (frame.parentExit.firstDotY === null) frame.parentExit.firstDotY = dotCenterY;
+        frame.parentExit.lastDotY = dotCenterY;
+      }
+
+      // 标题与时刻
+      const titleText = node.title || '未命名节点';
+      const titleLines = wrapText(measureCtx, titleText, contentW, typo.nodeTitleFont);
       fgCmds.push({
         kind: 'text',
         x: contentX,
         y,
-        lines: bodyLines,
-        font: typo.bodyFont,
-        color: '#3f3f3f',
-        lineHeightPx: bodyLinePx,
+        lines: titleLines,
+        font: typo.nodeTitleFont,
+        color: '#2b2b2b',
+        lineHeightPx: nodeTitleLinePx,
       });
-      y += bodyLines.length * bodyLinePx;
-    }
 
-    // 媒体：图片保持宽高比缩略或虚线占位框；音视频条目
-    if (node.media.length > 0) {
-      interface CardItem {
-        width: number;
-        boxHeight: number;
-        captionLines: string[];
-        totalHeight: number;
-        draw: (x: number, topY: number) => void;
-      }
+      const titleBottomY = y + titleLines.length * nodeTitleLinePx;
+      const timeText = node.time.trim();
+      if (timeText) {
+        const padX = 7;
+        const padY = 2;
+        const timeTextW = measureLineWidth(measureCtx, timeText, typo.timeFont);
+        const pillW = Math.min(contentW, Math.ceil(timeTextW + padX * 2));
+        const pillH = Math.ceil(typo.timeSize * typo.timeLineHeight) + padY * 2;
+        const lastLineText = titleLines[titleLines.length - 1] ?? '';
+        const lastLineW = measureLineWidth(measureCtx, lastLineText, typo.nodeTitleFont);
+        const gap = 10;
 
-      const visualCards: CardItem[] = [];
-      const avLines: Array<{ text: string; isVideo: boolean }> = [];
-
-      for (const ref of node.media) {
-        const asset = hasOwn(store.project.assets, ref.asset)
-          ? store.project.assets[ref.asset]
-          : undefined;
-        const kind = asset ? mediaKind(asset.mime) : 'other';
-
-        if (kind === 'image') {
-          const loaded = images.get(ref.asset) ?? null;
-          if (loaded) {
-            const fitScale =
-              loaded.width > THUMB_MAX_W || loaded.height > THUMB_MAX_H
-                ? Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height)
-                : Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height, 1);
-            const drawW = Math.max(24, Math.round(loaded.width * fitScale));
-            const drawH = Math.max(24, Math.round(loaded.height * fitScale));
-            const captionLines = ref.caption
-              ? wrapText(measureCtx, ref.caption, drawW, typo.captionFont)
-              : [];
-            const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
-            visualCards.push({
-              width: drawW,
-              boxHeight: drawH,
-              captionLines,
-              totalHeight: drawH + capH,
-              draw: (cardX, cardY) => {
-                fgCmds.push({
-                  kind: 'image',
-                  x: cardX,
-                  y: cardY,
-                  width: drawW,
-                  height: drawH,
-                  drawable: loaded.drawable,
-                });
-                if (captionLines.length > 0) {
-                  fgCmds.push({
-                    kind: 'text',
-                    x: cardX,
-                    y: cardY + drawH + 4,
-                    lines: captionLines,
-                    font: typo.captionFont,
-                    color: '#6a6a6a',
-                    lineHeightPx: captionLinePx,
-                  });
-                }
-              },
-            });
-          } else {
-            const boxW = Math.min(MISSING_BOX_W, contentW);
-            const boxH = MISSING_BOX_H;
-            const labelText = `素材未关联：${asset?.name || ref.asset}`;
-            const missingLines = wrapText(measureCtx, labelText, boxW - 16, typo.captionFont);
-            const captionLines = ref.caption
-              ? wrapText(measureCtx, ref.caption, boxW, typo.captionFont)
-              : [];
-            const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
-            visualCards.push({
-              width: boxW,
-              boxHeight: boxH,
-              captionLines,
-              totalHeight: boxH + capH,
-              draw: (cardX, cardY) => {
-                fgCmds.push({
-                  kind: 'missing',
-                  x: cardX,
-                  y: cardY,
-                  width: boxW,
-                  height: boxH,
-                  lines: missingLines,
-                  font: typo.captionFont,
-                  lineHeightPx: captionLinePx,
-                });
-                if (captionLines.length > 0) {
-                  fgCmds.push({
-                    kind: 'text',
-                    x: cardX,
-                    y: cardY + boxH + 4,
-                    lines: captionLines,
-                    font: typo.captionFont,
-                    color: '#6a6a6a',
-                    lineHeightPx: captionLinePx,
-                  });
-                }
-              },
-            });
-          }
-        } else {
-          const icon = kind === 'video' ? '▶ 视频' : kind === 'audio' ? '♪ 音频' : '▢ 素材';
-          const linked = Boolean(assets.urlOf(ref.asset) || assets.bytesOf(ref.asset));
-          const status = linked ? '' : '（未关联）';
-          const cap = ref.caption ? ` — ${ref.caption}` : '';
-          avLines.push({
-            text: `${icon}：${asset ? asset.name : ref.asset}${status}${cap}`,
-            isVideo: kind === 'video',
+        if (lastLineW + gap + pillW <= contentW) {
+          const lastRowY = y + (titleLines.length - 1) * nodeTitleLinePx;
+          const pillY = lastRowY + Math.max(0, (nodeTitleLinePx - pillH) * 0.5);
+          fgCmds.push({
+            kind: 'pill',
+            x: contentX + lastLineW + gap,
+            y: pillY,
+            width: pillW,
+            height: pillH,
+            text: timeText,
+            font: typo.timeFont,
+            textColor: '#6a6a6a',
+            borderColor: '#e2e2e2',
+            padX,
+            padY,
           });
-        }
-      }
-
-      if (visualCards.length > 0) {
-        y += 8;
-        let rowX = contentX;
-        let rowMaxH = 0;
-        for (const card of visualCards) {
-          if (rowX > contentX && rowX + card.width > contentX + contentW) {
-            y += rowMaxH + THUMB_GAP;
-            rowX = contentX;
-            rowMaxH = 0;
-          }
-          card.draw(rowX, y);
-          rowX += card.width + THUMB_GAP;
-          rowMaxH = Math.max(rowMaxH, card.totalHeight);
-        }
-        y += rowMaxH;
-      }
-
-      if (avLines.length > 0) {
-        y += 6;
-        for (const item of avLines) {
-          const lines = wrapText(measureCtx, item.text, contentW - 16, typo.smallFont);
-          const itemH = lines.length * smallLinePx + 8;
-          bgCmds.push({
+          y = Math.max(titleBottomY, pillY + pillH);
+        } else {
+          const pillY = titleBottomY + 4;
+          fgCmds.push({
             kind: 'pill',
             x: contentX,
-            y,
-            width: contentW,
-            height: itemH,
-            text: '',
-            font: typo.smallFont,
-            textColor: '#555555',
+            y: pillY,
+            width: pillW,
+            height: pillH,
+            text: timeText,
+            font: typo.timeFont,
+            textColor: '#6a6a6a',
             borderColor: '#e2e2e2',
-            fillColor: item.isVideo ? '#f5f6f8' : '#fafafa',
-            padX: 8,
-            padY: 4,
+            padX,
+            padY,
           });
-          fgCmds.push({
-            kind: 'text',
-            x: contentX + 8,
-            y: y + 4,
-            lines,
-            font: typo.smallFont,
-            color: '#4a4a4a',
-            lineHeightPx: smallLinePx,
-          });
-          y += itemH + 4;
+          y = pillY + pillH;
         }
-        y -= 4;
+      } else {
+        y = titleBottomY;
       }
-    }
 
-    // 链接条目
-    if (node.links.length > 0) {
-      y += 6;
-      for (const link of node.links) {
-        const text = `• ${link.label || describeLink(store.content, link)}（${LINK_TYPE_LABEL[link.type]}）`;
-        const lines = wrapText(measureCtx, text, contentW, typo.smallFont);
+      // 正文
+      if (node.body) {
+        y += 4;
+        const bodyLines = wrapText(measureCtx, node.body, contentW, typo.bodyFont);
         fgCmds.push({
           kind: 'text',
           x: contentX,
           y,
-          lines,
-          font: typo.smallFont,
-          color: '#6a6a6a',
-          lineHeightPx: smallLinePx,
+          lines: bodyLines,
+          font: typo.bodyFont,
+          color: '#3f3f3f',
+          lineHeightPx: bodyLinePx,
         });
-        y += lines.length * smallLinePx + 2;
+        y += bodyLines.length * bodyLinePx;
       }
-    }
 
-    y += 12;
+      // 媒体：图片保持宽高比缩略或虚线占位框；音视频条目
+      if (node.media.length > 0) {
+        interface CardItem {
+          width: number;
+          boxHeight: number;
+          captionLines: string[];
+          totalHeight: number;
+          draw: (x: number, topY: number) => void;
+        }
 
-    // 子节点及左侧 2px 分支色竖线
-    if (node.children.length > 0) {
-      const childrenStartY = y;
-      let firstDotY: number | null = null;
-      let lastDotY: number | null = null;
+        const visualCards: CardItem[] = [];
+        const avLines: Array<{ text: string; isVideo: boolean }> = [];
 
-      for (const cid of node.children) {
-        const childPos = layoutNode(cid, depth + 1, color);
-        if (childPos) {
-          if (firstDotY === null) firstDotY = childPos.dotCenterY;
-          lastDotY = childPos.dotCenterY;
+        for (const ref of node.media) {
+          const asset = hasOwn(store.project.assets, ref.asset)
+            ? store.project.assets[ref.asset]
+            : undefined;
+          const kind = asset ? mediaKind(asset.mime) : 'other';
+
+          if (kind === 'image') {
+            const loaded = images.get(ref.asset) ?? null;
+            if (loaded) {
+              const fitScale =
+                loaded.width > THUMB_MAX_W || loaded.height > THUMB_MAX_H
+                  ? Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height)
+                  : Math.min(THUMB_MAX_W / loaded.width, THUMB_MAX_H / loaded.height, 1);
+              const drawW = Math.max(24, Math.round(loaded.width * fitScale));
+              const drawH = Math.max(24, Math.round(loaded.height * fitScale));
+              const captionLines = ref.caption
+                ? wrapText(measureCtx, ref.caption, drawW, typo.captionFont)
+                : [];
+              const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
+              visualCards.push({
+                width: drawW,
+                boxHeight: drawH,
+                captionLines,
+                totalHeight: drawH + capH,
+                draw: (cardX, cardY) => {
+                  fgCmds.push({
+                    kind: 'image',
+                    x: cardX,
+                    y: cardY,
+                    width: drawW,
+                    height: drawH,
+                    drawable: loaded.drawable,
+                  });
+                  if (captionLines.length > 0) {
+                    fgCmds.push({
+                      kind: 'text',
+                      x: cardX,
+                      y: cardY + drawH + 4,
+                      lines: captionLines,
+                      font: typo.captionFont,
+                      color: '#6a6a6a',
+                      lineHeightPx: captionLinePx,
+                    });
+                  }
+                },
+              });
+            } else {
+              const boxW = Math.min(MISSING_BOX_W, contentW);
+              const boxH = MISSING_BOX_H;
+              const labelText = `素材未关联：${asset?.name || ref.asset}`;
+              const missingLines = wrapText(measureCtx, labelText, boxW - 16, typo.captionFont);
+              const captionLines = ref.caption
+                ? wrapText(measureCtx, ref.caption, boxW, typo.captionFont)
+                : [];
+              const capH = captionLines.length > 0 ? 4 + captionLines.length * captionLinePx : 0;
+              visualCards.push({
+                width: boxW,
+                boxHeight: boxH,
+                captionLines,
+                totalHeight: boxH + capH,
+                draw: (cardX, cardY) => {
+                  fgCmds.push({
+                    kind: 'missing',
+                    x: cardX,
+                    y: cardY,
+                    width: boxW,
+                    height: boxH,
+                    lines: missingLines,
+                    font: typo.captionFont,
+                    lineHeightPx: captionLinePx,
+                  });
+                  if (captionLines.length > 0) {
+                    fgCmds.push({
+                      kind: 'text',
+                      x: cardX,
+                      y: cardY + boxH + 4,
+                      lines: captionLines,
+                      font: typo.captionFont,
+                      color: '#6a6a6a',
+                      lineHeightPx: captionLinePx,
+                    });
+                  }
+                },
+              });
+            }
+          } else {
+            const icon = kind === 'video' ? '▶ 视频' : kind === 'audio' ? '♪ 音频' : '▢ 素材';
+            const linked = Boolean(assets.urlOf(ref.asset) || assets.bytesOf(ref.asset));
+            const status = linked ? '' : '（未关联）';
+            const cap = ref.caption ? ` — ${ref.caption}` : '';
+            avLines.push({
+              text: `${icon}：${asset ? asset.name : ref.asset}${status}${cap}`,
+              isVideo: kind === 'video',
+            });
+          }
+        }
+
+        if (visualCards.length > 0) {
+          y += 8;
+          let rowX = contentX;
+          let rowMaxH = 0;
+          for (const card of visualCards) {
+            if (rowX > contentX && rowX + card.width > contentX + contentW) {
+              y += rowMaxH + THUMB_GAP;
+              rowX = contentX;
+              rowMaxH = 0;
+            }
+            card.draw(rowX, y);
+            rowX += card.width + THUMB_GAP;
+            rowMaxH = Math.max(rowMaxH, card.totalHeight);
+          }
+          y += rowMaxH;
+        }
+
+        if (avLines.length > 0) {
+          y += 6;
+          for (const item of avLines) {
+            const lines = wrapText(measureCtx, item.text, contentW - 16, typo.smallFont);
+            const itemH = lines.length * smallLinePx + 8;
+            bgCmds.push({
+              kind: 'pill',
+              x: contentX,
+              y,
+              width: contentW,
+              height: itemH,
+              text: '',
+              font: typo.smallFont,
+              textColor: '#555555',
+              borderColor: '#e2e2e2',
+              fillColor: item.isVideo ? '#f5f6f8' : '#fafafa',
+              padX: 8,
+              padY: 4,
+            });
+            fgCmds.push({
+              kind: 'text',
+              x: contentX + 8,
+              y: y + 4,
+              lines,
+              font: typo.smallFont,
+              color: '#4a4a4a',
+              lineHeightPx: smallLinePx,
+            });
+            y += itemH + 4;
+          }
+          y -= 4;
         }
       }
 
-      if (firstDotY !== null && lastDotY !== null) {
-        const childIndent = Math.min(depth + 1, MAX_INDENT_DEPTH);
-        const childRailX = MARGIN_X + childIndent * INDENT_STEP + DOT_OFFSET_X;
-        vlines.push({
-          kind: 'vline',
-          x: childRailX,
-          y1: Math.min(childrenStartY, firstDotY),
-          y2: Math.max(lastDotY, y - 10),
+      // 链接条目
+      if (node.links.length > 0) {
+        y += 6;
+        for (const link of node.links) {
+          const text = `• ${link.label || describeLink(store.content, link)}（${LINK_TYPE_LABEL[link.type]}）`;
+          const lines = wrapText(measureCtx, text, contentW, typo.smallFont);
+          fgCmds.push({
+            kind: 'text',
+            x: contentX,
+            y,
+            lines,
+            font: typo.smallFont,
+            color: '#6a6a6a',
+            lineHeightPx: smallLinePx,
+          });
+          y += lines.length * smallLinePx + 2;
+        }
+      }
+
+      y += 12;
+
+      // 子节点及左侧 2px 分支色竖线（显式栈：先压 exit 帧，再逆序压子节点 enter 帧）
+      if (node.children.length > 0) {
+        const exitFrame: LayoutNodeExitFrame = {
+          phase: 'exit',
+          depth,
           color,
-          width: RAIL_WIDTH,
-        });
+          childrenStartY: y,
+          firstDotY: null,
+          lastDotY: null,
+        };
+        stack.push(exitFrame);
+        for (let i = node.children.length - 1; i >= 0; i--) {
+          const cid = node.children[i];
+          if (cid) {
+            stack.push({
+              phase: 'enter',
+              nodeId: cid,
+              depth: depth + 1,
+              inheritedColor: color,
+              parentExit: exitFrame,
+            });
+          }
+        }
       }
     }
-
-    return { dotCenterY };
   };
 
   if (scope.mode === 'subtree') {
@@ -1047,7 +1313,7 @@ function layoutOutline(
         y += emptyLines.length * metaLinePx + 18;
       } else {
         for (let i = 0; i < axis.nodes.length; i++) {
-          layoutNode(axis.nodes[i]!, 0, branchColor(i));
+          layoutNode(axis.nodes[i]!, 0, branchColor(i, store.viewState.theme));
         }
         y += 14;
       }
@@ -1203,8 +1469,13 @@ function clampScale(requestedScale: number | undefined, logicalWidth: number, lo
     MAX_SIDE / logicalHeight,
     Math.sqrt(MAX_PIXELS / (logicalWidth * logicalHeight))
   );
+  if (limit < MIN_SCALE) {
+    throw new Error(
+      '当前导出内容过高，缩至最小倍率仍超出单张 PNG 的 16000 像素上限，请缩小导出范围或改用打印分页导出 PDF'
+    );
+  }
   if (limit < scale) {
-    scale = Math.max(MIN_SCALE, Math.floor(limit * 100) / 100);
+    scale = Math.floor(limit * 100) / 100;
   }
   return scale;
 }
@@ -1217,7 +1488,20 @@ export async function exportOutlineToPng(
 ): Promise<ExportOutlinePngResult> {
   await waitForFontsReady();
   const typo = resolveEffectiveTypography(opts);
-  const { map: images, cleanup } = await preloadImages(opts.store, opts.assets, opts.scope);
+  const requestedScale =
+    typeof opts.scale === 'number' && Number.isFinite(opts.scale) && opts.scale > 0
+      ? opts.scale
+      : DEFAULT_SCALE;
+  const decodeScale = Math.max(1, Math.min(DEFAULT_SCALE, requestedScale));
+  const targetMaxW = Math.ceil(THUMB_MAX_W * decodeScale);
+  const targetMaxH = Math.ceil(THUMB_MAX_H * decodeScale);
+  const { map: images, cleanup } = await preloadImages(
+    opts.store,
+    opts.assets,
+    opts.scope,
+    targetMaxW,
+    targetMaxH
+  );
 
   try {
     const measureCanvas = document.createElement('canvas');

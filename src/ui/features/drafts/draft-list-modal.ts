@@ -64,7 +64,8 @@ export function createDraftListModal(session: DraftSession): DraftListModalContr
     clear(body);
 
     const backupHandler = (): void => {
-      void merge.restoreLatestBackup().then((ok) => {
+      const target = backup ? { key: backup.key, expectedAt: backup.at } : undefined;
+      void merge.restoreLatestBackup(target).then((ok) => {
         if (ok && document.body.contains(box)) {
           void renderList(box);
         }

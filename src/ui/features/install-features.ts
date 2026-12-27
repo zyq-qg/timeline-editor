@@ -88,7 +88,7 @@ interface PickerWindowLike {
 function isCancelError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
-  return name === 'AbortError' || name === 'NotAllowedError';
+  return name === 'AbortError';
 }
 
 function errorMessage(err: unknown): string {
@@ -173,7 +173,11 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   }
 
   // 1. 项目文件读写
-  const fsio = createProjectFsio({ store, assets });
+  const fsio = createProjectFsio({
+    store,
+    assets,
+    confirmOverwriteDirty: () => controller.actions.confirmDiscard('打开别的项目'),
+  });
 
   // 2. 草稿数据库、合并控制器、会话与列表弹窗
   const draftDb = createDraftDb();
@@ -185,8 +189,11 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     fsio: draftFsio,
     dialog,
     toast,
-    onApplyRecord: (prev) => {
-      drafts.applyRecord(prev);
+    assets,
+    isDirty: () => store.isDirty(),
+    confirmDiscard: (what) => controller.actions.confirmDiscard(what),
+    onApplyRecord: (prev, applyOpts) => {
+      drafts.applyRecord(prev, applyOpts);
     },
   });
   drafts = createDraftSession({
@@ -201,12 +208,16 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   const draftList = createDraftListModal(drafts);
 
   // 3. 项目打开 / 保存 / 另存为流程
+  let isOpening = false;
+
   async function openProjectFlow(): Promise<LoadProjectResult | null> {
-    if (store.isDirty()) {
-      const ok = await controller.actions.confirmDiscard('打开别的项目');
-      if (!ok) return null;
-    }
+    if (isOpening) return null;
+    isOpening = true;
     try {
+      if (store.isDirty()) {
+        const ok = await controller.actions.confirmDiscard('打开别的项目');
+        if (!ok) return null;
+      }
       const result = await fsio.open();
       if (!result) return null;
       await drafts.abandonCurrent();
@@ -218,15 +229,19 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         await reportError('打开失败', err);
       }
       return null;
+    } finally {
+      isOpening = false;
     }
   }
 
   async function openFileFlow(file: File): Promise<LoadProjectResult | null> {
-    if (store.isDirty()) {
-      const ok = await controller.actions.confirmDiscard('打开别的项目');
-      if (!ok) return null;
-    }
+    if (isOpening) return null;
+    isOpening = true;
     try {
+      if (store.isDirty()) {
+        const ok = await controller.actions.confirmDiscard('打开别的项目');
+        if (!ok) return null;
+      }
       const result = await fsio.openFile(file);
       await drafts.abandonCurrent();
       controller.actions.refresh();
@@ -237,14 +252,16 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         await reportError('打开失败', err);
       }
       return null;
+    } finally {
+      isOpening = false;
     }
   }
 
   async function saveProjectFlow(): Promise<SaveProjectResult | null> {
     try {
       const result = await fsio.save();
-      store.markSaved('file');
-      await drafts.afterFileSave();
+      store.markSaved('file', undefined, result.savedRev);
+      await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;
     } catch (err) {
@@ -256,15 +273,28 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   }
 
   async function saveProjectAsFlow(): Promise<SaveProjectResult | null> {
-    const choice = await importer.askEmbedBeforeSaveAs();
-    if (!choice) return null;
+    const decision = await importer.askEmbedBeforeSaveAs();
+    if (!decision) return null;
+    let converted = false;
+    let wasDirty = false;
     try {
-      const result = await fsio.saveAs();
-      store.markSaved('file');
-      await drafts.afterFileSave();
+      const handle = fsio.supportsHandles() ? await fsio.pickSaveHandle() : null;
+      if (decision.mode === 'embed' && decision.assetIds.length > 0) {
+        wasDirty = store.isDirty();
+        converted = store.embedPathAssets(decision.assetIds) > 0;
+      }
+      const result = await fsio.saveToHandle(handle);
+      store.markSaved('file', undefined, result.savedRev);
+      await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;
     } catch (err) {
+      if (converted) {
+        store.undo();
+        if (!wasDirty && store.isDirty()) {
+          store.markSaved('file', undefined, store.rev);
+        }
+      }
       if (!isCancelError(err)) {
         await reportError('保存失败', err);
       }

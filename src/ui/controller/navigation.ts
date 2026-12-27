@@ -1,4 +1,4 @@
-import { bus, type LinkRef, type TimelineStore } from '../../core/index.ts';
+import { bus, sanitizeWebTarget, type LinkRef, type TimelineStore } from '../../core/index.ts';
 import { h } from '../dom.ts';
 import type { CanvasViewApi } from '../canvas/index.ts';
 import type { DialogApi, ToastApi } from '../types.ts';
@@ -69,6 +69,7 @@ export function gotoNode(
 
   store.select(nodeId);
   canvasView.scrollToNode(nodeId);
+  canvasView.focusSelectedCard();
   bus.emit('focus-node', { nodeId, from: opts?.from ?? null });
   return true;
 }
@@ -100,7 +101,12 @@ export function followLink(
   fromNodeId?: string
 ): void {
   if (link.type === 'web') {
-    const url = /^https?:\/\//i.test(link.target) ? link.target : `https://${link.target}`;
+    const cleaned = sanitizeWebTarget(link.target);
+    if (!cleaned) {
+      toast.show('链接协议不安全或地址无效，已拒绝打开', { kind: 'warn' });
+      return;
+    }
+    const url = /^https?:/i.test(cleaned) ? cleaned : `https://${cleaned.replace(/^\/+/, '')}`;
     window.open(url, '_blank', 'noopener');
     return;
   }

@@ -101,21 +101,31 @@ export function matchNode(
 }
 
 /**
- * 正文命中时截取一段带关键词的上下文。
+ * 正文命中时截取一段带关键词的上下文（精确处理大小写转换后长度变化的 Unicode 字符，如土耳其语 `İ`）。
  */
 export function excerpt(text: string, words: readonly string[]): string {
   if (!text) return '';
-  const lower = text.toLowerCase();
-  let at = -1;
+  let lower = '';
+  const lowerToOrig: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const part = text[i]!.toLowerCase();
+    for (let j = 0; j < part.length; j++) {
+      lowerToOrig.push(i);
+    }
+    lower += part;
+  }
+
+  let lowerAt = -1;
   for (const word of words) {
     if (!word) continue;
     const found = lower.indexOf(word);
     if (found >= 0) {
-      at = found;
+      lowerAt = found;
       break;
     }
   }
-  if (at < 0) return text.slice(0, 60);
+  if (lowerAt < 0) return text.slice(0, 60);
+  const at = lowerToOrig[lowerAt] ?? 0;
   const start = Math.max(0, at - 20);
   const piece = text.slice(start, start + 70);
   return (start > 0 ? '…' : '') + piece + (start + 70 < text.length ? '…' : '');

@@ -62,11 +62,13 @@ const NAV_KEY_BY_ACTION: Readonly<
   'canvas.last': 'End',
 };
 
-/** 焦点落在 BUTTON / A 上时让位的单键画布命令 */
+/** 焦点落在 BUTTON / A 上时让位的画布命令 */
 const INTERACTIVE_BLOCKED_ACTIONS = new Set([
   'node.addAfter',
   'node.addChild',
   'node.delete',
+  'node.moveUp',
+  'node.moveDown',
 ]);
 
 /**
@@ -244,6 +246,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
     }
 
     if (action === 'node.moveUp' || action === 'node.moveDown') {
+      if (isInteractiveControl(ev.target)) return;
       ev.preventDefault();
       if (nodeId && store.findNode(nodeId)) {
         moveSelectedByKeyboard(action === 'node.moveUp' ? -1 : 1);

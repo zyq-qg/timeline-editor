@@ -1,12 +1,14 @@
 import {
-  COLOR_CHOICES,
   branchColor,
+  colorChoicesForTheme,
+  colorLabelsForTheme,
   formatSize,
   mediaKind,
   nodePath,
   type LinkRef,
   type LinkType,
   type MediaKind,
+  type NodeThemeId,
   type TimelineNode,
   type TimelineStore,
 } from '../../core/index.ts';
@@ -37,17 +39,7 @@ interface DraftLinkState {
   label: string;
 }
 
-const COLOR_LABELS = [
-  '自动',
-  '珊瑚红',
-  '杏橙',
-  '鹅黄',
-  '薄荷绿',
-  '天蓝',
-  '淡紫',
-  '粉',
-  '青灰',
-] as const;
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
 
 const KIND_LABEL: Readonly<Record<MediaKind, string>> = {
   image: '图片',
@@ -146,10 +138,11 @@ function selectControl(
 
 /** 节点所在分支的颜色（「自动」色块显示它） */
 function autoColorOf(store: TimelineStore, nodeId: string): string {
+  const theme = store.viewState.theme;
   const loc = store.locate(nodeId);
-  if (!loc) return branchColor(0);
+  if (!loc) return branchColor(0, theme);
   const found = store.findAxis(loc.axisId);
-  if (!found) return branchColor(0);
+  if (!found) return branchColor(0, theme);
   let top = nodeId;
   const visited = new Set<string>();
   while (!visited.has(top)) {
@@ -159,20 +152,23 @@ function autoColorOf(store: TimelineStore, nodeId: string): string {
     top = current.parentId;
   }
   const index = found.axis.nodes.indexOf(top);
-  return branchColor(index >= 0 ? index : 0);
+  return branchColor(index >= 0 ? index : 0, theme);
 }
 
 function swatchRow(
   current: string,
   autoColor: string,
+  themeId: NodeThemeId | undefined,
   onPick: (color: string) => void
 ): HTMLDivElement {
+  const choices = colorChoicesForTheme(themeId);
+  const labels = colorLabelsForTheme(themeId);
   return h(
     'div',
     { class: 'swatches' },
-    COLOR_CHOICES.map((value, i) => {
+    choices.map((value, i) => {
       const shown = value || autoColor;
-      const colorLabel = COLOR_LABELS[i] ?? shown;
+      const colorLabel = labels[i] ?? shown;
       return h('button', {
         class:
           'swatch' +
@@ -513,12 +509,16 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
         target,
         label: draft.label,
       };
-      if (store.addLink(draft.nodeId, candidate)) {
-        draftLink = null;
+      const prevDraft = draftLink;
+      draftLink = null;
+      if (!store.addLink(draft.nodeId, candidate)) {
+        draftLink = prevDraft;
+        render();
       }
     }
 
     function onEnter(ev: KeyboardEvent): void {
+      if (isImeComposing(ev)) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
         submitDraft();
@@ -676,7 +676,7 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
       ),
       field(
         '标记色',
-        swatchRow(node.color, autoColorOf(store, node.id), (value) => {
+        swatchRow(node.color, autoColorOf(store, node.id), store.viewState.theme, (value) => {
           store.setField(node.id, 'color', value, 'panel');
         }),
         '默认跟随所在分支的颜色；可以单独指定'
@@ -819,7 +819,7 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
       ),
       field(
         '统一标记色',
-        swatchRow('', branchColor(0), (value) => {
+        swatchRow('', branchColor(0, store.viewState.theme), store.viewState.theme, (value) => {
           store.setColorForNodes(idList, value);
         })
       ),
@@ -873,6 +873,7 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
     if (!found) return projectPanel();
     const { axis, page, index } = found;
     const onlyOneAxis = page.axes.length <= 1;
+    const isFav = store.isFavoriteAxis(axisId);
 
     return [
       h('h2', { class: 'panel-title' }, '时间轴'),
@@ -894,17 +895,30 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
         `${axis.nodes.length} 个顶层节点 · 所在页面：${page.title}`
       ),
       h('div', { class: 'panel-section' }, [
-        h(
-          'button',
-          {
-            class: 'btn btn-small',
-            type: 'button',
-            onclick: () => {
-              store.addNodeToAxis(axisId);
+        h('div', { class: 'panel-actions' }, [
+          h(
+            'button',
+            {
+              class: 'btn btn-small',
+              type: 'button',
+              onclick: () => {
+                store.addNodeToAxis(axisId);
+              },
             },
-          },
-          '＋ 在末尾新增节点'
-        ),
+            '＋ 在末尾新增节点'
+          ),
+          h(
+            'button',
+            {
+              class: `btn btn-small${isFav ? ' is-fav' : ''}`,
+              type: 'button',
+              onclick: () => {
+                store.toggleFavoriteAxis(axisId);
+              },
+            },
+            isFav ? '★ 已收藏' : '☆ 收藏时间轴'
+          ),
+        ]),
       ]),
       h('div', { class: 'panel-footer' }, [
         h(

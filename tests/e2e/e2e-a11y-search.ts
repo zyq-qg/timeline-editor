@@ -330,6 +330,36 @@ try {
       assert.deepStrictEqual(res.afterBatchUp, [ids.a, ids.b, ids.c]);
     });
 
+    await suite.check('BUG-P2-01：3 项多选 Alt+ArrowDown（[A,B,C,D,E,F] 选中 ABC 下移得 [D,A,B,C,E,F]）', async () => {
+      const res = await page.evaluate<{
+        expected: string[];
+        actual: string[];
+      }>(`
+        const s = TL.store;
+        s.reset();
+        const ax = s.activePage().axes[0].id;
+        const ids = ['A', 'B', 'C', 'D', 'E', 'F'].map((t) => {
+          const id = s.addNodeToAxis(ax);
+          s.setField(id, 'title', t);
+          return id;
+        });
+        const [A, B, C, D, E, F] = ids;
+        s.select(A);
+        s.select(B, null, { additive: true });
+        s.select(C, null, { additive: true });
+        document.activeElement && document.activeElement.blur();
+        await new Promise((r) => requestAnimationFrame(r));
+
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+        await new Promise((r) => requestAnimationFrame(r));
+        return {
+          expected: [D, A, B, C, E, F],
+          actual: s.findAxis(ax).axis.nodes.slice(),
+        };
+      `);
+      assert.deepStrictEqual(res.actual, res.expected);
+    });
+
     assert.deepStrictEqual(page.errors, [], 'sort 节不应产生页面错误');
   });
 
@@ -433,6 +463,36 @@ try {
       assert.strictEqual(res.selectedAfter, res.selectedBefore, '输入框内 ArrowUp 不得移动画布选中');
       assert.strictEqual(res.arrowUpPrevented, false);
       assert.strictEqual(res.deletePrevented, false);
+    });
+
+    await suite.check('P3-10：焦点在顶栏 #btn-save 上发真实 CDP Alt+ArrowDown 不偷移底层节点', async () => {
+      const ids = await setupMultiPage();
+      const before = await page.evaluate<string[]>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.a)});
+        const saveBtn = document.getElementById('btn-save');
+        saveBtn.focus();
+        return s.findAxis(${JSON.stringify(ids.ax1)}).axis.nodes.slice();
+      `);
+      await page.call('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        windowsVirtualKeyCode: 40,
+        modifiers: 1,
+      });
+      await page.call('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        windowsVirtualKeyCode: 40,
+        modifiers: 0,
+      });
+      await sleep(60);
+      const after = await page.evaluate<string[]>(
+        `return TL.store.findAxis(${JSON.stringify(ids.ax1)}).axis.nodes.slice();`
+      );
+      assert.deepStrictEqual(after, before, '顶栏按钮聚焦时 Alt+ArrowDown 不得移动节点');
     });
 
     assert.deepStrictEqual(page.errors, [], 'scope 节不应产生页面错误');
@@ -591,6 +651,62 @@ try {
       assert.strictEqual(res.midCollapsed, false, '内层折叠祖先应自动展开');
       assert.strictEqual(res.selectedId, ids.p2Deep, '应选中深层目标节点');
       assert.strictEqual(res.inView, true, '深层目标节点应滚入画布可视区域');
+    });
+
+    await suite.check('BUG-P2-05：搜索框在 IME 组合态下按 Escape 不关闭搜索框', async () => {
+      await setupMultiPage();
+      const res = await page.evaluate<{ stillOpenAfterComposing: boolean; stillOpenAfter229: boolean }>(`
+        TL.search.open();
+        await new Promise(r => requestAnimationFrame(r));
+        const input = document.querySelector('.search-input');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+        const stillOpenAfterComposing = Boolean(document.querySelector('.search-overlay'));
+        const esc229 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        Object.defineProperty(esc229, 'keyCode', { value: 229 });
+        input.dispatchEvent(esc229);
+        const stillOpenAfter229 = Boolean(document.querySelector('.search-overlay'));
+        TL.search.close();
+        return { stillOpenAfterComposing, stillOpenAfter229 };
+      `);
+      assert.strictEqual(res.stillOpenAfterComposing, true, 'isComposing 时 Escape 不应关闭搜索框');
+      assert.strictEqual(res.stillOpenAfter229, true, 'keyCode 229 时 Escape 不应关闭搜索框');
+    });
+
+    await suite.check('次要弱点 #2：焦点在节点 A 上，搜索回车跳转到节点 B 后焦点精确落在节点 B 的 .node-card', async () => {
+      const ids = await setupMultiPage();
+      const res = await page.evaluate<{
+        closed: boolean;
+        selectedId: string | null;
+        activeIsCard: boolean;
+        activeNodeId: string | null;
+      }>(`
+        const s = TL.store;
+        s.select(${JSON.stringify(ids.a)});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const cardA = document.querySelector('li.node[data-node-id="${ids.a}"] > .node-card');
+        cardA.focus();
+
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+        await new Promise(r => requestAnimationFrame(r));
+        const input = document.querySelector('.search-input');
+        input.value = '转场';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => requestAnimationFrame(r));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+        const ae = document.activeElement;
+        return {
+          closed: !document.querySelector('.search-overlay'),
+          selectedId: s.selection.nodeId,
+          activeIsCard: Boolean(ae instanceof HTMLElement && ae.classList.contains('node-card')),
+          activeNodeId: ae instanceof HTMLElement ? (ae.dataset.nodeId ?? null) : null,
+        };
+      `);
+      assert.strictEqual(res.closed, true);
+      assert.strictEqual(res.selectedId, ids.b);
+      assert.strictEqual(res.activeIsCard, true, '跳转后焦点应落在 .node-card 上');
+      assert.strictEqual(res.activeNodeId, ids.b, '跳转后焦点应精确落在节点 B 的卡片上');
     });
 
     assert.deepStrictEqual(page.errors, [], 'search 节不应产生页面错误');

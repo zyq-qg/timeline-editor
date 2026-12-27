@@ -21,6 +21,7 @@ import {
   normalizeNewlines,
   parseLinkLine,
   resolveRelativePath,
+  sanitizeWebTarget,
   stripMdExt,
   trimBlankLines,
   unescapeHeadingTitle,
@@ -187,10 +188,16 @@ export function inspectMarkdownZipEntries(
   entries: readonly ZipOutputEntry[]
 ): MarkdownArchiveSource {
   const list: Array<{ name: string; bytes: Uint8Array }> = [];
+  const seenPaths = new Set<string>();
   for (const entry of entries) {
     const name = cleanEntryName(entry.name);
     if (!name || name.endsWith('/')) continue;
     if (shouldIgnoreEntry(name)) continue;
+    const key = name.toLowerCase();
+    if (seenPaths.has(key)) {
+      throw new Error(`压缩包内存在路径冲突的重复文件：${name}`);
+    }
+    seenPaths.add(key);
     list.push({ name, bytes: entry.bytes });
   }
   if (list.length === 0) {
@@ -384,6 +391,7 @@ function parseSectionLines(
 
   const bodyLines: string[] = [];
   const bodyTail: string[] = [];
+  const pendingBlanks: string[] = [];
   const links: ParsedRawLink[] = [];
   let media: ParsedMediaRef[] = [];
   let mode: 'body' | 'media' | 'links' = 'body';
@@ -392,8 +400,15 @@ function parseSectionLines(
 
   for (const line of lines) {
     if (fence) {
-      if (mode === 'body') bodyLines.push(line);
-      else bodyTail.push(line);
+      if (mode === 'body') {
+        bodyLines.push(line);
+      } else {
+        if (pendingBlanks.length > 0) {
+          bodyTail.push(...pendingBlanks);
+          pendingBlanks.length = 0;
+        }
+        bodyTail.push(line);
+      }
       if (isClosingFence(line, fence)) fence = null;
       continue;
     }
@@ -406,16 +421,21 @@ function parseSectionLines(
     }
 
     const trimmed = line.trim();
-    const labelMatch = LINK_LABEL_RE.exec(trimmed);
+    const labelMatch = LINK_LABEL_RE.exec(line);
     if (labelMatch) {
+      pendingBlanks.length = 0;
       mode = labelMatch[1] === '媒体' ? 'media' : 'links';
       continue;
     }
 
     if (mode === 'media') {
-      if (!trimmed) continue;
+      if (!trimmed) {
+        if (bodyTail.length > 0) pendingBlanks.push(line);
+        continue;
+      }
       const parsedMedia = parseLinkLine(trimmed);
       if (parsedMedia) {
+        pendingBlanks.length = 0;
         let kind: ParsedMediaRef['kind'];
         let caption: string;
         if (parsedMedia.image) {
@@ -435,23 +455,35 @@ function parseSectionLines(
           inSection: true,
         });
       } else {
+        if (pendingBlanks.length > 0) {
+          bodyTail.push(...pendingBlanks);
+          pendingBlanks.length = 0;
+        }
         bodyTail.push(line);
       }
       continue;
     }
 
     if (mode === 'links') {
-      if (!trimmed) continue;
+      if (!trimmed) {
+        if (bodyTail.length > 0) pendingBlanks.push(line);
+        continue;
+      }
       const bullet = /^[-*+]\s+(.*)$/.exec(trimmed);
       if (bullet && bullet[1] !== undefined) {
         const parsedLink = parseLinkLine(bullet[1]);
         if (parsedLink && !parsedLink.image) {
+          pendingBlanks.length = 0;
           links.push({
             label: unescapeLinkText(parsedLink.label),
             dest: parsedLink.dest,
           });
           continue;
         }
+      }
+      if (pendingBlanks.length > 0) {
+        bodyTail.push(...pendingBlanks);
+        pendingBlanks.length = 0;
       }
       bodyTail.push(line);
       continue;
@@ -794,7 +826,12 @@ function resolveImportedLink(
     return { ok: true, link: { type: 'file', target: dest, label } };
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(dest)) {
-    return { ok: true, link: { type: 'web', target: dest, label } };
+    const restored = dest.replace(/%28/gi, '(').replace(/%29/gi, ')');
+    const cleaned = sanitizeWebTarget(restored);
+    if (!cleaned) {
+      return { ok: false, reason: '不支持的链接协议（仅允许 http/https）' };
+    }
+    return { ok: true, link: { type: 'web', target: cleaned, label } };
   }
 
   const hashAt = dest.indexOf('#');

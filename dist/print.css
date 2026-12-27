@@ -159,7 +159,7 @@
     overflow: visible;
     background: #fff;
   }
-  .topbar, .page-tabs, .workspace, .statusbar, .toast, .overlay,
+  .topbar, .topbar-popover, .page-tabs, .workspace, .statusbar, .toast, .overlay,
   .print-toolbar {
     display: none !important;
   }

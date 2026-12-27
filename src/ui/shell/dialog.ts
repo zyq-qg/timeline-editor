@@ -6,24 +6,118 @@ import type {
   DialogOptions,
 } from '../types.ts';
 
+const isImeComposing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
+
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+const UPPER_OVERLAY_SELECTOR = '.overlay, .search-overlay, .menu, .help-overlay, .lightbox, .player-overlay';
+
+let dialogSeq = 0;
+
 interface StackEntry {
+  overlay: HTMLElement;
+  box: HTMLElement;
   dismiss: () => void;
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.offsetParent !== null || getComputedStyle(el).position === 'fixed'
+  );
+}
+
+function hasOverlayAbove(overlay: HTMLElement): boolean {
+  const children = Array.from(document.body.children);
+  const topIdx = children.indexOf(overlay);
+  if (topIdx < 0) return false;
+  for (let i = topIdx + 1; i < children.length; i++) {
+    const child = children[i];
+    if (child instanceof HTMLElement && child.id !== 'toast' && child.matches(UPPER_OVERLAY_SELECTOR)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * 通用弹窗管理器：支持嵌套栈、仅最顶层响应 Escape、遮罩点击关闭、
- * 异步/同步 onAction 拦截关闭、关闭后恢复打开前焦点。
+ * 模态 inert 背景隔离、Tab 焦点圈定、异步/同步 onAction 拦截关闭、关闭后恢复打开前焦点。
  */
 export function createDialog(): DialogApi {
   const stack: StackEntry[] = [];
 
+  function syncModalState(): void {
+    const top = stack[stack.length - 1] ?? null;
+    document.body.classList.toggle('has-modal', Boolean(top));
+    const children = Array.from(document.body.children);
+
+    if (!top) {
+      for (const child of children) {
+        if (child instanceof HTMLElement && child.dataset.dialogInert === '1') {
+          child.inert = false;
+          delete child.dataset.dialogInert;
+        }
+      }
+      return;
+    }
+
+    const topIdx = children.indexOf(top.overlay);
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!(child instanceof HTMLElement)) continue;
+      const keepActive =
+        child === top.overlay ||
+        child.matches('.menu, .search-overlay') ||
+        (topIdx >= 0 && i > topIdx && child.id !== 'toast');
+      if (keepActive) {
+        if (child.dataset.dialogInert === '1') {
+          child.inert = false;
+          delete child.dataset.dialogInert;
+        }
+      } else {
+        child.inert = true;
+        child.dataset.dialogInert = '1';
+      }
+    }
+  }
+
   function onDocumentKeyDown(ev: KeyboardEvent): void {
-    if (ev.key !== 'Escape') return;
+    if (isImeComposing(ev)) return;
+    if (ev.key !== 'Escape' && ev.key !== 'Tab') return;
     const top = stack[stack.length - 1];
     if (!top) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    top.dismiss();
+    if (document.querySelector('.menu') || document.querySelector('.search-overlay')) return;
+    if (hasOverlayAbove(top.overlay)) return;
+
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      top.dismiss();
+      return;
+    }
+
+    const focusables = getFocusableElements(top.box);
+    if (focusables.length === 0) {
+      ev.preventDefault();
+      top.box.setAttribute('tabindex', '-1');
+      top.box.focus();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+    const inside = active instanceof Node && top.box.contains(active);
+
+    if (ev.shiftKey) {
+      if (!inside || active === first) {
+        ev.preventDefault();
+        last.focus();
+      }
+    } else if (!inside || active === last) {
+      ev.preventDefault();
+      first.focus();
+    }
   }
 
   function pushEntry(entry: StackEntry): void {
@@ -56,9 +150,7 @@ export function createDialog(): DialogApi {
       let closed = false;
       let pendingAction = false;
 
-      const entry: StackEntry = {
-        dismiss: () => close(dismissValue),
-      };
+      const titleId = `dialog-title-${++dialogSeq}`;
 
       const buttons = opts.actions.map((action) => {
         const cls = [
@@ -112,9 +204,10 @@ export function createDialog(): DialogApi {
           class: boxClasses.join(' '),
           role: 'dialog',
           'aria-modal': 'true',
+          'aria-labelledby': titleId,
         },
         [
-          h('h2', { class: 'dialog-title' }, opts.title || ''),
+          h('h2', { id: titleId, class: 'dialog-title' }, opts.title || ''),
           h('div', { class: 'dialog-body' }, opts.content ?? null),
           h('div', { class: 'dialog-actions' }, buttons),
         ]
@@ -133,6 +226,12 @@ export function createDialog(): DialogApi {
         box
       );
 
+      const entry: StackEntry = {
+        overlay,
+        box,
+        dismiss: () => close(dismissValue),
+      };
+
       function close(value: T): void {
         if (closed) return;
         closed = true;
@@ -140,6 +239,7 @@ export function createDialog(): DialogApi {
         if (overlay.parentNode) {
           overlay.parentNode.removeChild(overlay);
         }
+        syncModalState();
         if (previousFocus && typeof previousFocus.focus === 'function') {
           try {
             previousFocus.focus();
@@ -152,6 +252,7 @@ export function createDialog(): DialogApi {
 
       pushEntry(entry);
       document.body.appendChild(overlay);
+      syncModalState();
 
       if (opts.onOpen) {
         opts.onOpen(box, close);

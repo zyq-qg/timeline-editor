@@ -262,13 +262,13 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-/** 判断事件目标是否落在按钮或链接控件内部 */
+/** 判断事件目标是否落在按钮、链接或分隔条控件内部 */
 export function isInteractiveControl(target: EventTarget | null): boolean {
   if (target instanceof Element) {
-    return Boolean(target.closest('button, a'));
+    return Boolean(target.closest('button, a, [role="separator"]'));
   }
   if (target instanceof Node && target.parentElement) {
-    return Boolean(target.parentElement.closest('button, a'));
+    return Boolean(target.parentElement.closest('button, a, [role="separator"]'));
   }
   return false;
 }

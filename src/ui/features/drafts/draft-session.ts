@@ -9,20 +9,13 @@ import type { AssetRuntimeProvider, DialogApi, ToastApi } from '../../types.ts';
 import {
   createDraftMergeModal,
   restoreEmbeddedAssets,
+  type DraftApplyOptions,
   type DraftFsioBridge,
   type DraftMergeController,
   type DraftPrepareResult,
-  type DraftZipEntry,
 } from './draft-merge-modal.ts';
 
-export interface DraftApplyOptions {
-  handle?: FileSystemFileHandle;
-  entries?: DraftZipEntry[];
-  restoreAssets?: boolean;
-  clean?: boolean;
-  savedKind?: 'file' | 'draft' | '';
-  savedAt?: string;
-}
+export type { DraftApplyOptions };
 
 export interface DraftSessionOptions {
   store: TimelineStore;
@@ -51,7 +44,7 @@ export interface DraftSession {
   saveManual(): Promise<DraftRecord | null>;
   currentIsTemp(): Promise<boolean>;
   dropTemp(): Promise<boolean>;
-  afterFileSave(): Promise<void>;
+  afterFileSave(savedAtRev?: number): Promise<void>;
   abandonCurrent(): Promise<boolean>;
   resetSession(): void;
   settled(): Promise<DraftRecord | null>;
@@ -92,7 +85,11 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       savedKind: applyOpts?.savedKind ?? record.savedKind ?? '',
     });
     if (applyOpts?.handle) {
-      fsio.adoptHandle(applyOpts.handle, record.fileName, record.baseJson || record.json);
+      fsio.adoptHandle(
+        applyOpts.handle,
+        record.fileName,
+        applyOpts.baseJson ?? (record.baseJson || record.json)
+      );
     } else {
       fsio.adoptFileName(record.fileName || '');
     }
@@ -107,8 +104,18 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       fsio,
       dialog,
       toast,
-      onApplyRecord: (prev) => {
-        applyRecord(prev);
+      assets,
+      isDirty: () => store.isDirty(),
+      confirmDiscard: (what) =>
+        dialog.confirm({
+          title: '放弃未保存的修改？',
+          message: `当前项目有尚未保存的修改，${what}会丢失这些修改。确定继续吗？`,
+          okLabel: '放弃修改',
+          cancelLabel: '返回',
+          danger: true,
+        }),
+      onApplyRecord: (prev, applyOpts) => {
+        applyRecord(prev, applyOpts);
       },
     });
 
@@ -144,8 +151,11 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
    * 否则是自动草稿（同一份记录，只标 dirty）。
    * 串行写队列 + deletedKeys 防护确保排队的旧自动写绝不复活刚被删除的草稿。
    */
-  function write(writeOpts?: { manual?: boolean }): Promise<DraftRecord | null> {
+  function writeInternal(writeOpts?: {
+    manual?: boolean;
+  }): Promise<{ record: DraftRecord | null; snapRev: number }> {
     const manual = writeOpts?.manual === true;
+    const snapRev = store.rev;
     const snapshot = {
       title: store.project.meta.title || '未命名项目',
       fileName: fsio.fileName || '',
@@ -162,9 +172,10 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
         const old = await db.get(key);
         // 用户明确删掉的草稿，排队中的旧自动写不能把它复活；只有主动保存可以新建。
         if (!manual && !old && deletedKeys.has(key)) {
-          return null;
+          return { record: null, snapRev };
         }
         const now = nowIso();
+        const editedDuringWrite = manual && store.rev !== snapRev;
         const record: DraftRecord = {
           key,
           title: snapshot.title,
@@ -175,7 +186,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           savedAt: manual ? now : old?.savedAt || '',
           savedKind: manual ? 'draft' : old?.savedKind || '',
           manual: manual || Boolean(old?.manual),
-          dirty: !manual,
+          dirty: !manual || editedDuringWrite,
           // 恢复草稿时若本地暂不可访问、用户选择仅恢复草稿，仍保留它原来的本地关联
           fileHandle: snapshot.fileHandle || old?.fileHandle || null,
           baseJson: snapshot.fileHandle
@@ -191,17 +202,25 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           if (assignedNew && currentKey === key) {
             currentKey = null;
           }
-          return null;
+          return { record: null, snapRev };
         }
-        return record;
+        if (manual && store.rev !== snapRev && !record.dirty) {
+          record.dirty = true;
+          await db.put(record);
+        }
+        return { record, snapRev };
       } catch (err) {
         console.warn('写草稿失败：', err instanceof Error ? err.message : String(err));
         if (assignedNew && currentKey === key) {
           currentKey = null;
         }
-        return null;
+        return { record: null, snapRev };
       }
     });
+  }
+
+  function write(writeOpts?: { manual?: boolean }): Promise<DraftRecord | null> {
+    return writeInternal(writeOpts).then((res) => res.record);
   }
 
   function flush(): Promise<DraftRecord | null> {
@@ -226,13 +245,17 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
 
   async function saveManual(): Promise<DraftRecord | null> {
     cancelPending();
-    const record = await write({ manual: true });
+    const { record, snapRev } = await writeInternal({ manual: true });
     if (!record) {
       toast.show('草稿保存失败：浏览器本地存储不可用', { kind: 'warn' });
       return null;
     }
-    store.markSaved('draft', record.savedAt);
+    store.markSaved('draft', record.savedAt, snapRev);
     suppressAuto = false;
+    if (store.rev !== snapRev) {
+      // 写 IDB 期间产生了新编辑：保持/重调度为脏草稿，确保 store.isDirty() === true
+      schedule();
+    }
     toast.show(`草稿已保存于 ${formatTime(record.savedAt)}`);
     notifyManualSaved(record);
     return record;
@@ -264,14 +287,28 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     });
   }
 
-  function afterFileSave(): Promise<void> {
-    cancelPending();
+  function afterFileSave(savedAtRev?: number): Promise<void> {
+    const initialHasNewEdits =
+      savedAtRev !== undefined ? store.rev !== savedAtRev : store.isDirty();
+    if (!initialHasNewEdits) {
+      cancelPending();
+    }
     const key = currentKey;
-    if (!key) return Promise.resolve();
+    if (!key) {
+      if (initialHasNewEdits) schedule();
+      return Promise.resolve();
+    }
     return enqueue(async () => {
       try {
         const rec = await db.get(key);
+        const hasNewEdits =
+          savedAtRev !== undefined ? store.rev !== savedAtRev : store.isDirty();
         if (!rec || !rec.manual) {
+          if (hasNewEdits) {
+            // 自动草稿在保存期间产生新编辑：绝不删除，并补调度更新草稿
+            schedule();
+            return;
+          }
           await db.remove(key);
           if (currentKey === key) currentKey = null;
           return;
@@ -282,15 +319,18 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           savedKind: 'file',
           savedAt: store.lastSavedAt || now,
           updatedAt: now,
-          dirty: false,
+          dirty: hasNewEdits,
           fileName: fsio.fileName || rec.fileName,
-          title: store.project.meta.title || rec.title,
-          json: store.serialize(),
+          title: hasNewEdits ? rec.title : store.project.meta.title || rec.title,
+          json: hasNewEdits ? rec.json : store.serialize(),
           fileHandle: fsio.handle || null,
           baseJson: fsio.handle ? fsio.baseJson || '' : '',
           baseAt: fsio.handle ? now : '',
         };
         await db.put(updated);
+        if (hasNewEdits) {
+          schedule();
+        }
       } catch {
         // 静默容错，不影响已完成的 zip 保存
       }
@@ -372,7 +412,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
 
       const name = rec.title || '未命名项目';
       if (prep.mode === 'written') {
-        merge.afterWriteback(rec);
+        merge.afterWriteback(rec, prep.backup);
       } else if (prep.mode === 'same') {
         toast.show(`草稿与本地文件一致，已打开「${name}」`);
       } else {
@@ -393,9 +433,12 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
 
   async function saveCurrentForSwitch(): Promise<DraftRecord | null> {
     cancelPending();
-    const record = await write({ manual: true });
+    const { record, snapRev } = await writeInternal({ manual: true });
     if (record) {
-      store.markSaved('draft', record.savedAt);
+      store.markSaved('draft', record.savedAt, snapRev);
+      if (store.rev !== snapRev) {
+        schedule();
+      }
     }
     return record;
   }

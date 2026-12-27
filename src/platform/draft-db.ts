@@ -35,7 +35,7 @@ export interface DraftRecordInput {
 }
 
 export interface DraftBackupRecord {
-  key: 'latest';
+  key: string;
   at: string;
   fileName: string;
   handle: FileSystemFileHandle | null;
@@ -64,8 +64,8 @@ export interface DraftDbApi {
   remove(key: string): Promise<boolean>;
   clearAll(): Promise<boolean>;
   putBackup(entry: DraftBackupInput): Promise<boolean>;
-  getBackup(): Promise<DraftBackupRecord | null>;
-  clearBackup(): Promise<boolean>;
+  getBackup(key?: string): Promise<DraftBackupRecord | null>;
+  clearBackup(key?: string): Promise<boolean>;
 }
 
 interface DraftDbSchema extends DBSchema {
@@ -150,7 +150,7 @@ function normalizeBackupRecord(raw: unknown): DraftBackupRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   return {
-    key: BACKUP_KEY,
+    key: typeof r.key === 'string' && r.key ? r.key : BACKUP_KEY,
     at: typeof r.at === 'string' && r.at ? r.at : new Date(0).toISOString(),
     fileName: typeof r.fileName === 'string' ? r.fileName : '',
     handle: (r.handle as FileSystemFileHandle | null | undefined) ?? null,
@@ -325,8 +325,12 @@ export function createDraftDb(): DraftDbApi {
 
   async function putBackup(entry: DraftBackupInput): Promise<boolean> {
     if (!isIndexedDbAvailable() || !entry) return false;
+    const slotKey =
+      typeof entry.previousKey === 'string' && entry.previousKey.trim()
+        ? entry.previousKey.trim()
+        : BACKUP_KEY;
     const clean: DraftBackupRecord = {
-      key: BACKUP_KEY,
+      key: slotKey,
       at: typeof entry.at === 'string' && entry.at ? entry.at : new Date().toISOString(),
       fileName: typeof entry.fileName === 'string' ? entry.fileName : '',
       handle: entry.handle ?? null,
@@ -344,23 +348,38 @@ export function createDraftDb(): DraftDbApi {
     }
   }
 
-  async function getBackup(): Promise<DraftBackupRecord | null> {
+  async function getBackup(key?: string): Promise<DraftBackupRecord | null> {
     if (!isIndexedDbAvailable()) return null;
     try {
       const db = await getBackupDb();
-      const raw = await db.get(BACKUP_STORE, BACKUP_KEY);
-      return normalizeBackupRecord(raw);
+      if (key) {
+        const raw = await db.get(BACKUP_STORE, key);
+        return normalizeBackupRecord(raw);
+      }
+      const all = await db.getAll(BACKUP_STORE);
+      const out: DraftBackupRecord[] = [];
+      for (const item of all) {
+        const clean = normalizeBackupRecord(item);
+        if (clean) out.push(clean);
+      }
+      if (out.length === 0) return null;
+      out.sort((a, b) => b.at.localeCompare(a.at));
+      return out[0] ?? null;
     } catch (err) {
       warnOnce(err);
       return null;
     }
   }
 
-  async function clearBackup(): Promise<boolean> {
+  async function clearBackup(key?: string): Promise<boolean> {
     if (!isIndexedDbAvailable()) return false;
     try {
       const db = await getBackupDb();
-      await db.delete(BACKUP_STORE, BACKUP_KEY);
+      if (key) {
+        await db.delete(BACKUP_STORE, key);
+      } else {
+        await db.clear(BACKUP_STORE);
+      }
       return true;
     } catch (err) {
       warnOnce(err);

@@ -487,6 +487,149 @@ try {
       assert.deepStrictEqual(tallRes.sig, [137, 80, 78, 71, 13, 10, 26, 10]);
     });
 
+    await suite.check('BUG-P2-12(a)：110 节点 × 12 行正文缩至 0.5x 仍超 16000px 时显式 reject 中文超限错误', async () => {
+      const errMsg = await page.evaluate<string>(`
+        const s = TL.store;
+        TL.assets.clear();
+        s.reset();
+        const ax = s.activePage().axes[0].id;
+        const body = Array.from({ length: 12 }, (_, k) => '第 ' + (k + 1) + ' 行超高内容用于触发 16000 像素单边上限拦截').join('\\n');
+        s.batch('铺设超高大纲', () => {
+          for (let i = 0; i < 110; i++) {
+            const id = s.addNodeToAxis(ax);
+            s.setField(id, 'title', '超高节点 ' + i);
+            s.setField(id, 'body', body);
+          }
+        });
+        try {
+          const res = await TL.png.exportOutlineToPng({
+            store: s,
+            assets: TL.assets,
+            scope: { mode: 'page', pageId: s.activePage().id },
+            scale: 2,
+          });
+          return 'UNEXPECTED_OK:' + res.height;
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      `);
+      assert.match(errMsg, /16000|上限|过高/);
+      assert.ok(!errMsg.startsWith('UNEXPECTED_OK:'), `不应放行超高导出：${errMsg}`);
+    });
+
+    await suite.check('BUG-P2-12(b)：12 张大图片传 resize 选项给 createImageBitmap 且并发解码峰值 <= 4', async () => {
+      const bigPng = Array.from(makePng(800, 600, [40, 120, 200]));
+      const info = await page.evaluate<{
+        totalCalls: number;
+        maxInFlight: number;
+        allTwoArgs: boolean;
+        allResized: boolean;
+      }>(`
+        const s = TL.store;
+        TL.assets.clear();
+        s.reset();
+        const ax = s.activePage().axes[0].id;
+        const bytes = new Uint8Array(${JSON.stringify(bigPng)});
+        for (let i = 0; i < 12; i++) {
+          const id = s.addNodeToAxis(ax);
+          s.setField(id, 'title', '图节点 ' + i);
+          const aid = 'as_big_' + i;
+          TL.assets.adopt(aid, bytes, 'image/png');
+          s.addAsset({ id: aid, name: 'big-' + i + '.png', mime: 'image/png', mode: 'embed', size: bytes.length }, id);
+        }
+
+        const origCib = window.createImageBitmap;
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let totalCalls = 0;
+        let allTwoArgs = true;
+        let allResized = true;
+        window.createImageBitmap = async function (...args) {
+          totalCalls++;
+          if (args.length !== 2 || !args[1] || !args[1].resizeWidth || !args[1].resizeHeight) {
+            allTwoArgs = false;
+          } else if (args[1].resizeWidth > 392 || args[1].resizeHeight > 272) {
+            allResized = false;
+          }
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          await new Promise((r) => setTimeout(r, 15));
+          try {
+            return await origCib.apply(this, args);
+          } finally {
+            inFlight--;
+          }
+        };
+
+        try {
+          await TL.png.exportOutlineToPng({
+            store: s,
+            assets: TL.assets,
+            scope: { mode: 'page', pageId: s.activePage().id },
+            scale: 2,
+          });
+        } finally {
+          window.createImageBitmap = origCib;
+        }
+        return { totalCalls, maxInFlight, allTwoArgs, allResized };
+      `);
+      assert.strictEqual(info.totalCalls, 12);
+      assert.ok(info.maxInFlight <= 4, `并发解码峰值应 <= 4，实际：${info.maxInFlight}`);
+      assert.strictEqual(info.allTwoArgs, true, '每次 createImageBitmap 必须传入 2 个参数含 resize 选项');
+      assert.strictEqual(info.allResized, true, 'resize 目标尺寸不应超过 2x 缩略图上限 392×272');
+    });
+
+    await suite.check('次要弱点 #1：3500 层深链打印视图渲染与 PNG 布局显式栈不爆栈', async () => {
+      const res = await page.evaluate<{ printNodes: number; pngError: string }>(`
+        // 用独立 store + 扁平 JSON 构造 3500 层深链，避免主画布挂载 3500 层实时 DOM 触发 Blink 布局卡顿
+        const nodes = {};
+        for (let i = 0; i < 3500; i++) {
+          const id = 'nd_deep_' + i;
+          nodes[id] = {
+            id,
+            title: '深度 ' + i,
+            body: '',
+            time: '',
+            color: '',
+            media: [],
+            links: [],
+            children: i + 1 < 3500 ? ['nd_deep_' + (i + 1)] : [],
+          };
+        }
+        const deepRaw = {
+          format: 'timeline-edit',
+          version: 4,
+          meta: { title: '深链测试', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+          viewState: { view: 'vertical', activePage: 'pg_deep', connector: 'curve', collapsed: {} },
+          assets: {},
+          pages: [{ id: 'pg_deep', title: '深页', axes: [{ id: 'ax_deep', title: '深轴', nodes: ['nd_deep_0'] }], unfiled: [] }],
+          nodes,
+        };
+        const deepStore = TL.core.createStore();
+        deepStore.load(deepRaw);
+
+        const detached = document.createElement('div');
+        TL.print.renderTo(detached, deepStore, { mode: 'page', pageId: 'pg_deep' });
+        const printNodes = detached.querySelectorAll('.print-node').length;
+
+        let pngError = '';
+        try {
+          await TL.png.exportOutlineToPng({
+            store: deepStore,
+            assets: TL.assets,
+            scope: { mode: 'page', pageId: 'pg_deep' },
+            scale: 1,
+          });
+        } catch (err) {
+          pngError = err instanceof Error ? err.message : String(err);
+        }
+        return { printNodes, pngError };
+      `);
+      assert.strictEqual(res.printNodes, 3500, '打印视图应完整渲染 3500 层深链且不爆栈');
+      assert.match(res.pngError, /16000|上限|过高/, `PNG 导出应被像素上限拦截而非爆栈，实际：${res.pngError}`);
+      assert.ok(!/Maximum call stack|RangeError/i.test(res.pngError), `PNG 布局不得爆栈：${res.pngError}`);
+    });
+
     assert.deepStrictEqual(page.errors, [], 'png 节不应产生页面错误');
   });
 

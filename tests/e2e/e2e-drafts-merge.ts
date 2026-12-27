@@ -1359,6 +1359,287 @@ async function main(): Promise<void> {
       });
     });
 
+    /* ================================================================ *
+     * 6. p1-safety: BUG-P1-01(手动草稿) / P1-03 / P1-04(UI) / P1-06
+     * ================================================================ */
+    await suite.section('p1-safety', async () => {
+      const png = makePng(4, 4, [120, 200, 90]);
+      const extraPng = makePng(4, 4, [240, 160, 40]);
+
+      await suite.check('BUG-P1-01：慢 db.put 保存手动草稿期间编辑标题，放行后 store.isDirty() 仍为 true', async () => {
+        await resetClean(page);
+        const res = await page.evaluate<{
+          dirty: boolean;
+          title: string;
+          recDirty: boolean;
+        }>(
+          `const ax = TL.store.activePage().axes[0].id;` +
+            `const n = TL.store.addNodeToAxis(ax);` +
+            `TL.store.setField(n, 'title', '草稿旧标题');` +
+            `let putEntered;` +
+            `const enteredPromise = new Promise((r) => { putEntered = r; });` +
+            `let releasePut;` +
+            `const putGate = new Promise((r) => { releasePut = r; });` +
+            `const origPut = TL.draftDb.put.bind(TL.draftDb);` +
+            `TL.draftDb.put = async (rec) => {` +
+            `  putEntered();` +
+            `  await putGate;` +
+            `  return origPut(rec);` +
+            `};` +
+            `try {` +
+            `  const savePromise = TL.drafts.saveManual();` +
+            `  await enteredPromise;` +
+            `  TL.store.setField(n, 'title', '写草稿期间新标题', 'action');` +
+            `  releasePut();` +
+            `  const rec = await savePromise;` +
+            `  const stored = await TL.draftDb.get(rec.key);` +
+            `  return {` +
+            `    dirty: TL.store.isDirty(),` +
+            `    title: TL.store.findNode(n)?.title ?? '',` +
+            `    recDirty: Boolean(stored?.dirty),` +
+            `  };` +
+            `} finally {` +
+            `  TL.draftDb.put = origPut;` +
+            `}`,
+        );
+        assert.strictEqual(res.dirty, true, '慢 db.put 期间新编辑完成后 isDirty() 必须为 true');
+        assert.strictEqual(res.title, '写草稿期间新标题');
+        assert.strictEqual(res.recDirty, true, '落库草稿记录应标为 dirty: true');
+      });
+
+      await suite.check('BUG-P1-03：草稿侧新嵌入素材在合并写回后立即可见，再次 save() 后新 zip 仍包含该素材', async () => {
+        await resetClean(page);
+        await setupOpfsConflictScenario(page, png, 'p1-03-new-asset');
+
+        await page.evaluate(
+          `const m = window.__mergeTest;` +
+            `const rec = await TL.draftDb.get(m.key);` +
+            `const draftProj = JSON.parse(rec.json);` +
+            `const newPng = new Uint8Array(${JSON.stringify([...extraPng])});` +
+            `draftProj.assets.as_draft_new = {` +
+            `  name: 'draft-new.png', mime: 'image/png', mode: 'embed', path: '', file: 'assets/as_draft_new.png',` +
+            `};` +
+            `draftProj.nodes[m.draftNodeId].media.push({ asset: 'as_draft_new', caption: '草稿新增图' });` +
+            `rec.json = JSON.stringify(draftProj, null, 2);` +
+            `await TL.draftDb.put(rec);` +
+            `TL.assets.adopt('as_draft_new', newPng, 'image/png');` +
+            `window.__p103Restore = TL.drafts.restore(rec);` +
+            `return true;`,
+        );
+        await hlp.waitFor('!!document.querySelector(".dialog-merge")', '合并对比弹窗');
+        await page.evaluate(
+          `document.querySelector('.dialog-merge [data-action="all-draft"]').click();` +
+            `document.querySelector('.dialog-merge .btn-primary').click(); return true;`,
+        );
+        const afterWriteback = await page.evaluate<{
+          ok: boolean;
+          hasAssetNow: boolean;
+          nowBytes: number[];
+          afterResaveZipHas: boolean;
+          afterResaveBytes: number[];
+        }>(
+          `const ok = await window.__p103Restore;` +
+            `const hasAssetNow = TL.assets.has('as_draft_new');` +
+            `const nowBytes = Array.from(TL.assets.bytesOf('as_draft_new') ?? []);` +
+            `await TL.fsio.save();` +
+            `const m = window.__mergeTest;` +
+            `const zipBytes = new Uint8Array(await (await m.handle.getFile()).arrayBuffer());` +
+            `const entries = await TL.core.readZip(zipBytes);` +
+            `const hit = entries.find((e) => e.name === 'assets/as_draft_new.png');` +
+            `return {` +
+            `  ok,` +
+            `  hasAssetNow,` +
+            `  nowBytes,` +
+            `  afterResaveZipHas: Boolean(hit),` +
+            `  afterResaveBytes: hit ? Array.from(hit.bytes) : [],` +
+            `};`,
+        );
+        assert.strictEqual(afterWriteback.ok, true);
+        assert.strictEqual(afterWriteback.hasAssetNow, true, '合并写回后新嵌入素材必须立即可用');
+        assert.deepStrictEqual(afterWriteback.nowBytes, [...extraPng]);
+        assert.strictEqual(afterWriteback.afterResaveZipHas, true, '再次 save() 后新 zip 仍须包含该嵌入素材');
+        assert.deepStrictEqual(afterWriteback.afterResaveBytes, [...extraPng]);
+      });
+
+      await suite.check('BUG-P1-04(UI)：合并产生悬空链接丢弃警告时，弹窗顶部与成功 Toast 均显示警告', async () => {
+        await resetClean(page);
+        await page.evaluate(
+          `const dir = await navigator.storage.getDirectory();` +
+            `const handle = await dir.getFileHandle('p1-04-warn-' + Date.now() + '.zip', { create: true });` +
+            `const s = TL.store;` +
+            `const ax = s.activePage().axes[0].id;` +
+            `const nA = s.addNodeToAxis(ax);` +
+            `const nB = s.addNodeToAxis(ax);` +
+            `s.setField(nA, 'title', '节点A');` +
+            `s.setField(nB, 'title', '节点B');` +
+            `const baseJson = s.serialize();` +
+            `const localProj = JSON.parse(baseJson);` +
+            `localProj.pages[0].axes[0].nodes = [nA];` +
+            `delete localProj.nodes[nB];` +
+            `const packed = await TL.fsio.packProject(localProj);` +
+            `const w = await handle.createWritable();` +
+            `await w.write(packed.bytes);` +
+            `await w.close();` +
+            `const draftProj = JSON.parse(baseJson);` +
+            `draftProj.nodes[nA].links.push({ type: 'node', target: nB, label: '将被丢弃' });` +
+            `const now = new Date().toISOString();` +
+            `const rec = {` +
+            `  key: 'dr_p104_warn', title: '警告测试', fileName: handle.name,` +
+            `  json: JSON.stringify(draftProj, null, 2), createdAt: now, updatedAt: now,` +
+            `  savedAt: now, savedKind: 'draft', manual: true, dirty: false,` +
+            `  fileHandle: handle, baseJson, baseAt: now,` +
+            `};` +
+            `await TL.draftDb.put(rec);` +
+            `TL.store.reset(); TL.fsio.reset(); TL.drafts.resetSession();` +
+            `window.__p104Restore = TL.drafts.restore(rec);` +
+            `return true;`,
+        );
+        await hlp.waitFor('!!document.querySelector(".dialog-merge")', '合并对比弹窗');
+        const warnText = await page.evaluate<string>(
+          `return document.querySelector('.dialog-merge [data-role="merge-warnings"]')?.textContent ?? '';`,
+        );
+        assert.match(warnText, /链接指向不存在的目标/, '合并弹窗顶部必须展示警告信息');
+
+        await page.evaluate('document.querySelector(".dialog-merge .btn-primary").click(); return true;');
+        const ok = await page.evaluate<boolean>('return await window.__p104Restore;');
+        assert.strictEqual(ok, true);
+        const toastText = await page.evaluate<string>(
+          `return document.getElementById('toast')?.textContent ?? '';`,
+        );
+        assert.match(toastText, /链接指向不存在的目标/, '写回成功 Toast 必须附带合并警告信息');
+      });
+
+      await suite.check('BUG-P1-06：不同项目备份分槽共存；脏编辑区恢复备份二次确认并还原 handle 与素材；putBackup 失败中止写回', async () => {
+        await resetClean(page);
+        // 1) 分槽共存
+        const slots = await page.evaluate<{
+          aName: string;
+          bName: string;
+          latestName: string;
+        }>(
+          `await TL.draftDb.putBackup({` +
+            `  previousKey: 'dr_slot_a', fileName: 'a.zip', at: '2026-01-01T00:00:01.000Z', bytes: new Uint8Array([1]),` +
+            `});` +
+            `await TL.draftDb.putBackup({` +
+            `  previousKey: 'dr_slot_b', fileName: 'b.zip', at: '2026-01-01T00:00:02.000Z', bytes: new Uint8Array([2]),` +
+            `});` +
+            `const a = await TL.draftDb.getBackup('dr_slot_a');` +
+            `const b = await TL.draftDb.getBackup('dr_slot_b');` +
+            `const latest = await TL.draftDb.getBackup();` +
+            `return { aName: a?.fileName ?? '', bName: b?.fileName ?? '', latestName: latest?.fileName ?? '' };`,
+        );
+        assert.strictEqual(slots.aName, 'a.zip');
+        assert.strictEqual(slots.bName, 'b.zip');
+        assert.strictEqual(slots.latestName, 'b.zip');
+
+        // 2) putBackup 返回 false 时中止写回，不覆盖原文件且不弹无效撤销 Toast
+        await resetClean(page);
+        await setupOpfsConflictScenario(page, png, 'p1-06-abort');
+        const abortRes = await page.evaluate<{
+          origPutBackupExists: boolean;
+          alertTitle: string;
+          restoreOk: boolean;
+          diskUnchanged: boolean;
+          hasUndoAction: boolean;
+        }>(
+          `const m = window.__mergeTest;` +
+            `const beforeBytes = new Uint8Array(await (await m.handle.getFile()).arrayBuffer());` +
+            `const origPutBackup = TL.draftDb.putBackup.bind(TL.draftDb);` +
+            `TL.draftDb.putBackup = async () => false;` +
+            `window.__p106AbortRestore = TL.drafts.restore(await TL.draftDb.get(m.key));` +
+            `window.__p106BeforeBytes = beforeBytes;` +
+            `window.__p106OrigPutBackup = origPutBackup;` +
+            `return { origPutBackupExists: true, alertTitle: '', restoreOk: false, diskUnchanged: false, hasUndoAction: false };`,
+        );
+        void abortRes;
+        await hlp.waitFor('!!document.querySelector(".dialog-merge")', '合并对比弹窗');
+        await page.evaluate(
+          `document.querySelector('.dialog-merge [data-action="all-draft"]').click();` +
+            `document.querySelector('.dialog-merge .btn-primary').click(); return true;`,
+        );
+        await hlp.waitFor('document.querySelectorAll(".overlay").length >= 1', '备份失败提示框');
+        const alertTitle = await page.evaluate<string>(
+          `return document.querySelector('.overlay .dialog-title')?.textContent ?? '';`,
+        );
+        assert.strictEqual(alertTitle, '备份失败，已中止写回');
+        await clickTopDialogBtn(page, '知道了');
+        const afterAbort = await page.evaluate<{
+          ok: boolean;
+          unchanged: boolean;
+          hasUndoToast: boolean;
+        }>(
+          `TL.draftDb.putBackup = window.__p106OrigPutBackup;` +
+            `const ok = await window.__p106AbortRestore;` +
+            `const afterBytes = new Uint8Array(await (await window.__mergeTest.handle.getFile()).arrayBuffer());` +
+            `const before = window.__p106BeforeBytes;` +
+            `const unchanged = afterBytes.length === before.length && afterBytes.every((v, i) => v === before[i]);` +
+            `return { ok, unchanged, hasUndoToast: !!document.querySelector('#toast .toast-action') };`,
+        );
+        assert.strictEqual(afterAbort.ok, false);
+        assert.strictEqual(afterAbort.unchanged, true, '备份失败时绝不能覆盖本地原文件');
+        assert.strictEqual(afterAbort.hasUndoToast, false, '备份失败中止时不应弹撤销写回 Toast');
+
+        // 3) 脏编辑区点「恢复备份」弹二次确认：取消不覆盖，确认还原 handle 与嵌入素材字节
+        await page.evaluate(
+          `const m = window.__mergeTest;` +
+            `TL.store.reset(); TL.assets.clear(); TL.fsio.reset(); TL.drafts.resetSession();` +
+            `window.__p106WritePromise = TL.drafts.restore(await TL.draftDb.get(m.key));` +
+            `return true;`,
+        );
+        await hlp.waitFor('!!document.querySelector(".dialog-merge")', '合并对比弹窗');
+        await page.evaluate(
+          `document.querySelector('.dialog-merge [data-action="all-draft"]').click();` +
+            `document.querySelector('.dialog-merge .btn-primary').click(); return true;`,
+        );
+        assert.strictEqual(await page.evaluate<boolean>('return await window.__p106WritePromise;'), true);
+
+        // 让编辑区变脏且清空内存素材与 handle，测试确认保护 + 完整恢复
+        await page.evaluate(
+          `const m = window.__mergeTest;` +
+            `TL.store.setField(m.nodeId, 'title', '未保存的新改动', 'action');` +
+            `TL.assets.clear();` +
+            `TL.fsio.adoptFileName('');` +
+            `window.__p106RestoreCancel = TL.draftMerge.restoreLatestBackup({ key: m.key });` +
+            `return true;`,
+        );
+        await hlp.waitFor('!!document.querySelector(".overlay .dialog")', '脏编辑区恢复备份确认框');
+        await clickTopDialogBtn(page, '返回');
+        const canceledState = await page.evaluate<{ ok: boolean; title: string; dirty: boolean }>(
+          `const ok = await window.__p106RestoreCancel;` +
+            `return { ok, title: TL.store.findNode(window.__mergeTest.nodeId)?.title ?? '', dirty: TL.store.isDirty() };`,
+        );
+        assert.strictEqual(canceledState.ok, false);
+        assert.strictEqual(canceledState.title, '未保存的新改动');
+        assert.strictEqual(canceledState.dirty, true);
+
+        await page.evaluate(
+          `const m = window.__mergeTest;` +
+            `window.__p106RestoreOk = TL.draftMerge.restoreLatestBackup({ key: m.key });` +
+            `return true;`,
+        );
+        await hlp.waitFor('!!document.querySelector(".overlay .dialog")', '再次弹出恢复备份确认框');
+        await clickTopDialogBtn(page, '放弃修改');
+        const restoredState = await page.evaluate<{
+          ok: boolean;
+          hasHandle: boolean;
+          hasAsset: boolean;
+          assetBytes: number[];
+        }>(
+          `const ok = await window.__p106RestoreOk;` +
+            `return {` +
+            `  ok,` +
+            `  hasHandle: TL.fsio.hasHandle,` +
+            `  hasAsset: TL.assets.has('as_img1'),` +
+            `  assetBytes: Array.from(TL.assets.bytesOf('as_img1') ?? []),` +
+            `};`,
+        );
+        assert.strictEqual(restoredState.ok, true);
+        assert.strictEqual(restoredState.hasHandle, true, '还原备份后必须恢复 fsio.handle 绑定');
+        assert.strictEqual(restoredState.hasAsset, true, '还原备份后必须恢复嵌入素材字节');
+        assert.deepStrictEqual(restoredState.assetBytes, [...png]);
+      });
+    });
+
     await resetClean(page);
     assert.deepStrictEqual(page.errors, [], `页面不应有异常：${page.errors.join(' | ')}`);
     suite.finish();

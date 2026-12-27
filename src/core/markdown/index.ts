@@ -42,6 +42,7 @@ export {
   relativePath,
   renderDowngradedTitle,
   resolveRelativePath,
+  sanitizeWebTarget,
   stripMdExt,
   toFileUrl,
   trimBlankLines,

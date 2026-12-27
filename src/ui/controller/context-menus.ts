@@ -154,6 +154,7 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
   function openAxisContextMenu(ev: MouseEvent, axisId: string): void {
     const found = store.findAxis(axisId);
     if (!found) return;
+    const isFav = store.isFavoriteAxis(axisId);
 
     const items: MenuItem[] = [
       {
@@ -172,6 +173,13 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
       {
         label: '重命名',
         onClick: () => deps.renameAxis(axisId),
+      },
+      {
+        label: isFav ? '取消收藏' : '收藏时间轴',
+        onClick: () => {
+          const nowFav = store.toggleFavoriteAxis(axisId);
+          toast.show(nowFav ? `已收藏时间轴「${found.axis.title || '未命名时间轴'}」` : '已取消收藏');
+        },
       },
       { separator: true },
       {

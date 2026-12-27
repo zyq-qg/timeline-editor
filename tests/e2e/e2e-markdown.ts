@@ -1006,6 +1006,102 @@ async function main(): Promise<void> {
         assert.strictEqual(restored.mediaCaption, '封面图');
         assert.deepStrictEqual(restored.mediaBytes, [...png]);
       });
+
+      await suite.check('P3-12(1)：本地媒体单文件 arrayBuffer() reject 不产生 unhandledrejection 且提示跳过', async () => {
+        await resetApp(page);
+        const md = '# 含坏媒体节点\n\n![坏图](broken.png)\n';
+        const unhandled: string[] = [];
+        await page.evaluate(`
+          window.__p312Unhandled = [];
+          window.__onP312Rejection = (ev) => { window.__p312Unhandled.push(String(ev.reason)); };
+          window.addEventListener('unhandledrejection', window.__onP312Rejection);
+
+          window.__origInputClickP312 = HTMLInputElement.prototype.click;
+          HTMLInputElement.prototype.click = function () {
+            if (this.type === 'file') {
+              const badFile = new File([new Uint8Array([1, 2, 3])], 'broken.png', { type: 'image/png' });
+              badFile.arrayBuffer = async () => { throw new Error('模拟读取失败'); };
+              Object.defineProperty(this, 'files', { value: [badFile], configurable: true });
+              this.dispatchEvent(new Event('change'));
+              return;
+            }
+            return window.__origInputClickP312.apply(this, arguments);
+          };
+          const mdFile = new File([${JSON.stringify(md)}], '坏媒体.md', { type: 'text/markdown' });
+          window.__importPromise = TL.markdownUi.importFiles([mdFile]);
+          return true;
+        `);
+
+        try {
+          await hlp.waitFor(
+            'document.querySelector(".overlay .dialog-title")?.textContent === "导入 Markdown · 发现媒体"',
+            '发现媒体弹窗',
+          );
+          await clickDialogBtn(page, '选择目标文件并导入');
+          await hlp.waitFor(
+            'document.querySelector(".overlay .dialog-title")?.textContent === "导入 Markdown · 时间轴"',
+            '目标页面选择弹窗',
+          );
+          await clickDialogBtn(page, '导入');
+          await hlp.waitFor(
+            'document.querySelector(".overlay .dialog-title")?.textContent === "Markdown 已导入"',
+            '导入报告弹窗',
+          );
+          const report = await readDialog(page);
+          assert.match(report?.text ?? '', /broken\.png/);
+          assert.match(report?.text ?? '', /读取失败|已跳过/);
+          await clickDialogBtn(page, '知道了');
+          await page.evaluate('await window.__importPromise; return true;');
+          await sleep(60);
+
+          const info = await page.evaluate<{ rejections: string[]; toast: string; nodes: number }>(`
+            return {
+              rejections: window.__p312Unhandled,
+              toast: document.getElementById('toast')?.textContent ?? '',
+              nodes: TL.store.nodeCount(),
+            };
+          `);
+          unhandled.push(...info.rejections);
+          assert.deepStrictEqual(unhandled, [], '不应产生 unhandledrejection');
+          assert.strictEqual(info.nodes, 1);
+          assert.match(info.toast, /broken\.png/);
+        } finally {
+          await page.evaluate(`
+            if (window.__origInputClickP312) {
+              HTMLInputElement.prototype.click = window.__origInputClickP312;
+              delete window.__origInputClickP312;
+            }
+            if (window.__onP312Rejection) {
+              window.removeEventListener('unhandledrejection', window.__onP312Rejection);
+              delete window.__onP312Rejection;
+            }
+            return true;
+          `);
+        }
+      });
+
+      await suite.check('P3-12(2)：导入含单反斜杠重名条目的 zip 弹出「导入 Markdown 失败」且不产生重复轴', async () => {
+        await resetApp(page);
+        await page.evaluate(`
+          const enc = new TextEncoder();
+          const bytes = await TL.core.writeZip([
+            { name: 'P\\\\a.md', bytes: enc.encode('# 甲\\n') },
+            { name: 'P/a.md', bytes: enc.encode('# 乙\\n') },
+          ]);
+          const f = new File([bytes], 'conflict.zip', { type: 'application/zip' });
+          window.__importPromise = TL.markdownUi.importFiles([f]);
+          return true;
+        `);
+        await hlp.waitFor(
+          'document.querySelector(".overlay .dialog-title")?.textContent === "导入 Markdown 失败"',
+          '路径冲突失败弹窗',
+        );
+        const dlg = await readDialog(page);
+        assert.match(dlg?.text ?? '', /路径冲突|重复文件/);
+        await clickDialogBtn(page, '知道了');
+        await page.evaluate('await window.__importPromise; return true;');
+        assert.strictEqual(await page.evaluate<number>('return TL.store.activePage().axes.length;'), 1);
+      });
     });
 
     await resetApp(page);

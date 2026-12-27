@@ -560,6 +560,14 @@ function renderLink(
 
   if (link.type === 'web') {
     const url = normalizeWebTarget(link.target);
+    if (!url) {
+      const reason = formatBrokenLinkReason({ kind: 'empty-target' });
+      return {
+        invalid: true,
+        text: formatBrokenLinkText(label, reason),
+        reason,
+      };
+    }
     return { invalid: false, markdown: `[${escapedLabel}](${encodeWebDest(url)})` };
   }
   if (link.type === 'file') {

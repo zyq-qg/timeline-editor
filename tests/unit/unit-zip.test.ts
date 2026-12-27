@@ -7,6 +7,7 @@ import {
   readZip,
   toBytes,
   writeZip,
+  writeZipBlob,
   writeZipToStream,
 } from '../../src/core/zip/zip.ts';
 
@@ -312,5 +313,89 @@ describe('unit-zip: ZIP64 流式读写与完整性校验 (R-09.1)', () => {
       }
     }
     await assert.rejects(readZip(badMethodZip), /不支持的压缩方式/);
+  });
+
+  it('BUG-P1-05：writeZipToStream 遇到重名条目时 abort 底层流且绝不 close；writeZipBlob 报错返回中文', async () => {
+    let aborted = 0;
+    let closed = 0;
+    const sink = new WritableStream<Uint8Array>({
+      write() {
+        // 接收块
+      },
+      close() {
+        closed++;
+      },
+      abort() {
+        aborted++;
+      },
+    });
+
+    await assert.rejects(
+      writeZipToStream(sink, [
+        { name: 'dup.txt', bytes: 'first' },
+        { name: 'dup.txt', bytes: 'second' },
+      ]),
+      /重复的条目名称/
+    );
+    assert.equal(aborted, 1, '失败时必须调用底层 writable.abort');
+    assert.equal(closed, 0, '失败时绝不能调用底层 writable.close');
+
+    await assert.rejects(
+      writeZipBlob([
+        { name: 'dup.txt', bytes: 'first' },
+        { name: 'dup.txt', bytes: 'second' },
+      ]),
+      /重复的条目名称/
+    );
+  });
+
+  it('P3-03：拦截 64MiB 高压缩比炸弹与 3000 条目超限包（不影响 5GB 稀疏 ZIP64）', async () => {
+    // 1. 64MiB 全 0 高压缩比炸弹（压缩比约 1028× > 200×）
+    const bombPayload = new Uint8Array(64 * 1024 * 1024);
+    const bombZip = buildRawDeflateZip('bomb.bin', bombPayload, 8);
+    await assert.rejects(readZip(bombZip), /压缩比异常|解压体积超限/);
+
+    const archive = await openZipArchive(bombZip);
+    try {
+      assert.equal(archive.entries.length, 1);
+      await assert.rejects(archive.entries[0]!.readBytes(), /压缩比异常|解压体积超限/);
+    } finally {
+      await archive.close();
+    }
+
+    // 2. 3000 个冗余条目超 readZip 默认 maxEntries (2000)
+    const manyEntries = Array.from({ length: 3000 }, (_, i) => ({
+      name: `f/${i}.txt`,
+      bytes: 'x',
+    }));
+    const manyZip = await writeZip(manyEntries);
+    await assert.rejects(readZip(manyZip), /条目数过多/);
+  });
+
+  it('P3-04：拦截包含 ../、..\\ 或盘符路径的压缩包写入与读取', async () => {
+    for (const unsafeName of ['../evil.txt', '..\\evil2.txt', 'C:/drive.txt']) {
+      await assert.rejects(
+        writeZipBlob([{ name: unsafeName, bytes: 'bad' }]),
+        /不安全的文件路径/
+      );
+
+      let aborted = 0;
+      const sink = new WritableStream<Uint8Array>({
+        write() {},
+        close() {},
+        abort() {
+          aborted++;
+        },
+      });
+      await assert.rejects(
+        writeZipToStream(sink, [{ name: unsafeName, bytes: 'bad' }]),
+        /不安全的文件路径/
+      );
+      assert.equal(aborted, 1);
+
+      const craftedUnsafeZip = buildRawDeflateZip(unsafeName, toBytes('bad'), 0);
+      await assert.rejects(readZip(craftedUnsafeZip), /不安全的文件路径/);
+      await assert.rejects(openZipArchive(craftedUnsafeZip), /不安全的文件路径/);
+    }
   });
 });

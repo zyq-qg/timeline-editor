@@ -137,4 +137,168 @@ describe('unit-core (part 3): 三方结构合并与行级差异对比 (R-10.4)',
     assert.ok(rows.some((r) => r.type === 'del' && r.text.includes('旧的第二行')));
     assert.ok(rows.some((r) => r.type === 'add' && r.text.includes('新的第二行')));
   });
+
+  it('BUG-P1-04：一侧删原节点裁剪素材元数据、另一侧将同一 assetId 复用到另一节点时应完好保留', () => {
+    const runCase = (deleter: 'local' | 'draft') => {
+      const s = createStore();
+      const ax = s.activePage().axes[0]!.id;
+      const nodeA = s.addNodeToAxis(ax)!;
+      const nodeB = s.addNodeToAxis(ax)!;
+      s.setField(nodeA, 'title', '原节点A');
+      s.setField(nodeB, 'title', '目标节点B');
+      s.addAsset(
+        { id: 'as1', name: 'shared.png', mime: 'image/png', mode: 'embed', size: 123 },
+        nodeA
+      );
+      const base = cloneProj(JSON.parse(s.serialize()) as Project);
+
+      // 删除侧：删除 nodeA，序列化后 pruned 导致 assets 中不再有 as1
+      const delStore = createStore();
+      delStore.load(base);
+      delStore.deleteNode(nodeA);
+      const deletedProj = cloneProj(JSON.parse(delStore.serialize()) as Project);
+      assert.equal(deletedProj.assets.as1, undefined, '前置条件：删除侧 serialize 后应剪掉 as1');
+
+      // 复用侧：将同一 as1 挂到 nodeB 的 media
+      const reuseStore = createStore();
+      reuseStore.load(base);
+      reuseStore.addAsset(
+        { id: 'as1', name: 'shared.png', mime: 'image/png', mode: 'embed', size: 123 },
+        nodeB
+      );
+      const reusedProj = cloneProj(JSON.parse(reuseStore.serialize()) as Project);
+      assert.ok(reusedProj.assets.as1, '前置条件：复用侧应保留 as1');
+
+      const res =
+        deleter === 'local'
+          ? mergeProjects(base, deletedProj, reusedProj)
+          : mergeProjects(base, reusedProj, deletedProj);
+
+      assert.equal(res.conflicts.length, 0, `${deleter} 删除时不应产生冲突`);
+      assert.ok(res.project.assets.as1, `${deleter} 删除时 merged.assets 必须保留 as1`);
+      assert.equal(res.project.assets.as1?.name, 'shared.png');
+      assert.ok(
+        res.project.nodes[nodeB]?.media.some((m) => m.asset === 'as1'),
+        `${deleter} 删除时节点 B 的 media 必须保留 as1 引用`
+      );
+    };
+
+    runCase('local');
+    runCase('draft');
+  });
+
+  it('BUG-P2-02：父页删除+子轴保留将子轴移入存活首页；删轴与跨轴移入节点不静默吞掉且给出 warning', () => {
+    // 场景 1：父页删除 + 子轴保留
+    {
+      const s = createStore();
+      const p1 = s.activePage().id;
+      const p2 = s.addPage('第二页');
+      const ax2 = s.findPage(p2)!.axes[0]!.id;
+      const n2 = s.addNodeToAxis(ax2)!;
+      s.setField(n2, 'title', '第二页节点');
+      const base = cloneProj(s.project);
+
+      const lStore = createStore();
+      lStore.load(base);
+      lStore.deletePage(p2);
+      const local = cloneProj(lStore.project);
+
+      const dStore = createStore();
+      dStore.load(base);
+      dStore.setAxisTitle(ax2, '改名后的子轴');
+      dStore.setField(n2, 'body', '草稿改了子节点');
+      const draft = cloneProj(dStore.project);
+
+      const preview = mergeProjects(base, local, draft);
+      assert.ok(preview.conflicts.some((c) => c.id === `delete:page:${p2}`));
+      assert.ok(preview.conflicts.some((c) => c.id === `delete:axis:${ax2}`));
+
+      const resolved = mergeProjects(base, local, draft, {
+        [`delete:page:${p2}`]: 'local', // 删除第二页
+        [`delete:axis:${ax2}`]: 'draft', // 保留子轴
+        [`delete:node:${n2}`]: 'draft',  // 保留节点
+      });
+      const survivingPage = resolved.project.pages.find((p) => p.id === p1)!;
+      const rescuedAxis = survivingPage.axes.find((a) => a.id === ax2);
+      assert.ok(rescuedAxis, '保留的子轴应安全挂载到存活首页');
+      assert.equal(rescuedAxis?.title, '改名后的子轴');
+      assert.ok(rescuedAxis?.nodes.includes(n2), '子轴中的存活节点应一并保留');
+      assert.ok(
+        resolved.warnings.some((w) => w.includes('改名后的子轴') && w.includes('原所在页面已删除')),
+        `应给出明确中文 warning，实际：${resolved.warnings.join(' | ')}`
+      );
+    }
+
+    // 场景 2：一侧删轴 A1、另一侧将节点 M 从 A2 移入 A1
+    {
+      const s = createStore();
+      const p1 = s.activePage().id;
+      const a1 = s.activePage().axes[0]!.id;
+      const a2 = s.addAxis(p1, '轴A2')!;
+      const m = s.addNodeToAxis(a2)!;
+      s.setField(m, 'title', '被移动的M');
+      const base = cloneProj(s.project);
+
+      const lStore = createStore();
+      lStore.load(base);
+      lStore.deleteAxis(a1);
+      const local = cloneProj(lStore.project);
+
+      const dStore = createStore();
+      dStore.load(base);
+      dStore.moveNode(m, a1, 0);
+      const draft = cloneProj(dStore.project);
+
+      const resolved = mergeProjects(base, local, draft, {
+        [`delete:axis:${a1}`]: 'local', // 确定删除 A1
+      });
+      assert.ok(resolved.project.nodes[m], '节点 M 必须存活');
+      assert.ok(resolved.project.pages[0]?.unfiled.includes(m), 'M 应放入存活首页 unfiled');
+      assert.ok(
+        resolved.warnings.some((w) => w.includes('被移动的M') && w.includes('移入的时间轴已删除')),
+        `绝不能 0 警告静默吞掉，实际：${resolved.warnings.join(' | ')}`
+      );
+    }
+  });
+
+  it('BUG-P2-03：3000 层单链本地删除根节点三方合并零爆栈且毫秒级完成', () => {
+    const DEPTH = 3000;
+    const nodes: Record<string, { id: string; title: string; body: string; time: string; color: string; media: []; links: []; children: string[] }> = {};
+    for (let i = 0; i < DEPTH; i++) {
+      const id = `n_${i}`;
+      nodes[id] = {
+        id,
+        title: `层${i}`,
+        body: '',
+        time: '',
+        color: '',
+        media: [],
+        links: [],
+        children: i + 1 < DEPTH ? [`n_${i + 1}`] : [],
+      };
+    }
+    const base: Project = {
+      format: 'timeline-edit',
+      version: 4,
+      meta: { title: '深树合并', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      viewState: { view: 'vertical', activePage: 'p1', connector: 'curve', collapsed: {} },
+      assets: {},
+      pages: [{ id: 'p1', title: '深页', axes: [{ id: 'a1', title: '深轴', nodes: ['n_0'] }], unfiled: [] }],
+      nodes,
+    };
+
+    const local: Project = cloneProj(base);
+    local.pages[0]!.axes[0]!.nodes = [];
+    local.nodes = {};
+
+    const draft: Project = cloneProj(base);
+    draft.nodes[`n_${DEPTH - 1}`]!.body = '深层叶子改动';
+
+    const t0 = performance.now();
+    const res = mergeProjects(base, local, draft);
+    const elapsed = performance.now() - t0;
+
+    assert.ok(elapsed < 2000, `3000 层合并应远快于 2000ms，实际 ${elapsed.toFixed(1)}ms`);
+    assert.ok(res.conflicts.some((c) => c.id === 'delete:node:n_0'), '应检测到根节点子树删改冲突');
+  });
 });
