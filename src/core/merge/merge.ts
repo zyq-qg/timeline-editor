@@ -14,7 +14,7 @@ import type {
   ViewState,
 } from '../model/types.ts';
 import { pruneLinksInDraft } from '../ops/links-assets.ts';
-import { connectorStyle, nodeThemeId } from '../utils/color.ts';
+import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 
@@ -1389,11 +1389,11 @@ export function mergeProjects(
   const draftView = draft.viewState;
   const localView = local.viewState;
   const view: ViewOrientation =
-    draftView?.view === 'horizontal' || draftView?.view === 'vertical'
+    draftView?.view === 'vertical' ||
+    draftView?.view === 'horizontal' ||
+    draftView?.view === 'fishbone'
       ? draftView.view
-      : localView?.view === 'horizontal'
-        ? 'horizontal'
-        : 'vertical';
+      : viewOrientation(localView?.view);
   const connector = connectorStyle(draftView?.connector ?? localView?.connector);
   const theme = nodeThemeId(draftView?.theme ?? localView?.theme);
   const firstPageId = pages[0]!.id;

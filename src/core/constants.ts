@@ -86,7 +86,7 @@ export const CONNECTOR_STYLES = [
   { id: 'curve', label: '曲线' },
   { id: 'rounded', label: '圆角折线' },
   { id: 'orthogonal', label: '直角折线' },
-  { id: 'straight', label: '斜线' },
+  { id: 'straight', label: '斜折线' },
 ] as const;
 
 export type ConnectorStyleId = (typeof CONNECTOR_STYLES)[number]['id'];
@@ -95,7 +95,13 @@ export const DEFAULT_CONNECTOR: ConnectorStyleId = 'curve';
 export const LINK_TYPES = ['web', 'node', 'axis', 'file'] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
 
-export type ViewOrientation = 'vertical' | 'horizontal';
+export const VIEW_ORIENTATIONS = [
+  { id: 'vertical', label: '纵向' },
+  { id: 'horizontal', label: '横向' },
+  { id: 'fishbone', label: '鱼骨图' },
+] as const;
+export type ViewOrientation = (typeof VIEW_ORIENTATIONS)[number]['id'];
+export const DEFAULT_VIEW_ORIENTATION: ViewOrientation = 'vertical';
 export type AssetMode = 'embed' | 'path';
 export type MediaKind = 'image' | 'video' | 'audio' | 'other';
 

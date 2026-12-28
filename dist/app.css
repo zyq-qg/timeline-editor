@@ -2452,3 +2452,51 @@ body.help-open { overflow: hidden; }
   .font-item { flex-direction: column; align-items: stretch; }
   .font-item-actions { text-align: right; }
 }
+
+/* ------------------------------------------------------------------ */
+/* 自动保存开关、草稿徽标与常规默认视图设置分页                           */
+/* ------------------------------------------------------------------ */
+
+.popover-check {
+  margin-left: auto;
+  color: #1d4e89;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.drafts-auto-badge {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e8f1fb;
+  color: #1d4e89;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.general-tab { display: flex; flex-direction: column; gap: 12px; }
+.general-section {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.general-section-title { margin: 0; font-size: 14px; color: var(--text); }
+.general-check { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; cursor: pointer; }
+.general-grid { display: flex; flex-direction: column; gap: 12px; }
+.general-field { display: flex; flex-direction: column; gap: 5px; }
+.general-field-label { font-size: 13px; font-weight: 600; color: var(--text); }
+.general-select { max-width: 240px; padding: 5px 8px; font-size: 13px; }
+.general-theme-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.general-theme-dots { display: inline-flex; align-items: center; gap: 4px; }
+.general-hint { margin: 0; font-size: 12px; color: var(--text-3); line-height: 1.55; }
+.general-status { font-size: 12.5px; min-height: 1.4em; color: var(--text-2); }
+.general-status.is-ok { color: #245c2a; }
+.general-status.is-warn { color: var(--warn); }
+.general-status.is-error { color: var(--danger); }

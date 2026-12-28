@@ -136,7 +136,85 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   const { store, assets, dialog, toast } = controller;
 
   let unsubWorkspace: (() => void) | null = null;
+  let unsubStoreAutoSave: (() => void) | null = null;
   let helpCloseObserver: MutationObserver | null = null;
+  let autoSaveFileTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoSavingFile = false;
+  let pendingDraftToastReminder = false;
+
+  const AUTO_SAVE_FILE_DEBOUNCE_MS = 1500;
+
+  function cancelAutoSaveFileTimer(): void {
+    if (autoSaveFileTimer !== null) {
+      clearTimeout(autoSaveFileTimer);
+      autoSaveFileTimer = null;
+    }
+  }
+
+  function isAutoSaveOn(): boolean {
+    return workspace ? workspace.getSettings().preferences.autoSave !== false : true;
+  }
+
+  function canAutoSaveToHandle(): boolean {
+    return isAutoSaveOn() && fsio.hasHandle;
+  }
+
+  function scheduleAutoSaveFile(): void {
+    cancelAutoSaveFileTimer();
+    if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+    autoSaveFileTimer = setTimeout(() => {
+      autoSaveFileTimer = null;
+      void runAutoSaveFile();
+    }, AUTO_SAVE_FILE_DEBOUNCE_MS);
+  }
+
+  async function queryHandleWriteGranted(handle: FileSystemFileHandle | null): Promise<boolean> {
+    if (!handle) return false;
+    const permHandle = handle as FileSystemFileHandle & {
+      queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
+    };
+    if (typeof permHandle.queryPermission !== 'function') return true;
+    try {
+      return (await permHandle.queryPermission({ mode: 'readwrite' })) === 'granted';
+    } catch {
+      return false;
+    }
+  }
+
+  async function runAutoSaveFile(): Promise<void> {
+    if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+    const granted = await queryHandleWriteGranted(fsio.handle as FileSystemFileHandle | null);
+    if (!granted) {
+      drafts.schedule();
+      return;
+    }
+    autoSavingFile = true;
+    try {
+      const res = await fsio.save();
+      store.markSaved('file', undefined, res.savedRev);
+      await drafts.afterFileSave(res.savedRev);
+    } catch {
+      drafts.schedule();
+    } finally {
+      autoSavingFile = false;
+      if (canAutoSaveToHandle() && store.isDirty()) {
+        scheduleAutoSaveFile();
+      }
+    }
+  }
+
+  function maybeShowUnsavedDraftReminder(force = false): void {
+    if (!isAutoSaveOn() || fsio.fileName || fsio.hasHandle) return;
+    if (!force && !pendingDraftToastReminder) return;
+    const toastEl = document.getElementById('toast');
+    const toastBusy = Boolean(toastEl?.classList.contains('is-visible'));
+    if (toastBusy || dialog.openCount > 0) {
+      pendingDraftToastReminder = true;
+      return;
+    }
+    pendingDraftToastReminder = false;
+    toast.show('当前项目尚未保存为本地文件，已自动保存至「草稿列表」');
+  }
 
   function reportError(title: string, err: unknown): Promise<void> {
     console.error(err);
@@ -204,8 +282,26 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     dialog,
     toast,
     merge: draftMerge,
+    isAutoSaveEnabled: () => isAutoSaveOn(),
+    onAutoDraftWritten: (_record, firstInSession) => {
+      controller.topbarStatus.render();
+      if (!fsio.fileName && !fsio.hasHandle && isAutoSaveOn() && (firstInSession || pendingDraftToastReminder)) {
+        maybeShowUnsavedDraftReminder(firstInSession);
+      }
+    },
   });
   const draftList = createDraftListModal(drafts);
+
+  unsubStoreAutoSave = store.subscribe((info) => {
+    if (info.transient || info.origin === 'io' || info.origin === 'select') return;
+    if (!store.isDirty()) {
+      cancelAutoSaveFileTimer();
+      return;
+    }
+    if (canAutoSaveToHandle()) {
+      scheduleAutoSaveFile();
+    }
+  });
 
   // 3. 项目打开 / 保存 / 另存为流程
   let isOpening = false;
@@ -340,7 +436,29 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   let helpModal!: HelpModalApi;
   let print!: PrintFeatureApi;
 
+  let prevAutoSaveOn = true;
+
   function syncSettingsUi(settings: AppSettings): void {
+    const pref = settings.preferences;
+    store.setViewDefaults({
+      view: pref.defaultView,
+      connector: pref.defaultConnector,
+      theme: pref.defaultTheme,
+    });
+    const nextAutoSaveOn = pref.autoSave !== false;
+    if (nextAutoSaveOn !== prevAutoSaveOn) {
+      prevAutoSaveOn = nextAutoSaveOn;
+      if (!nextAutoSaveOn) {
+        cancelAutoSaveFileTimer();
+        drafts.cancelPending();
+      } else if (store.isDirty()) {
+        if (fsio.hasHandle) {
+          scheduleAutoSaveFile();
+        } else {
+          drafts.schedule();
+        }
+      }
+    }
     fonts.applyTypographyCssVars(settings);
     void fonts.refresh(settings);
     controller.topbarStatus.syncShortcutTitles();
@@ -444,7 +562,13 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       player.open(assetId, nodeId);
     },
     getFileName: () => fsio.fileName,
-    getDraftSavedHint: () => '',
+    getDraftSavedHint: () =>
+      isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft
+        ? '草稿含自动保存项目'
+        : '',
+    getAutoSaveEnabled: () => isAutoSaveOn(),
+    getHasAutoDraft: () =>
+      isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft,
     getShortcuts: () => workspace.getSettings().shortcuts,
     isOverlayOpen: () => player.isOpen || helpModal.isOpen,
     isPrintOpen: () => print.isOpen,
@@ -488,9 +612,39 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     queueMicrotask(runCheck);
   }
 
+  const btnAutoSaveToggle = document.getElementById('btn-autosave-toggle');
+  const onAutoSaveToggleClick = (): void => {
+    const nextOn = !isAutoSaveOn();
+    if (!nextOn) {
+      cancelAutoSaveFileTimer();
+      drafts.cancelPending();
+    }
+    void workspace.setAutoSaveQuick(nextOn).then((ok) => {
+      if (!ok) return;
+      controller.topbarStatus.render();
+      if (nextOn && !fsio.hasHandle && !fsio.fileName) {
+        toast.show('已开启自动保存：未保存为本地文件前，修改将自动存入「草稿列表」');
+      } else if (!nextOn) {
+        toast.show('已关闭自动保存，请记得手动按 Ctrl+S 保存');
+      }
+    });
+  };
+  btnAutoSaveToggle?.addEventListener('click', onAutoSaveToggleClick);
+
   const readyPromise = (async () => {
     try {
       await workspace.init();
+      const pref = workspace.getSettings().preferences;
+      store.setViewDefaults({
+        view: pref.defaultView,
+        connector: pref.defaultConnector,
+        theme: pref.defaultTheme,
+      });
+      if (store.isInitialBlank() && !store.isDirty() && !fsio.fileName) {
+        store.setView(pref.defaultView);
+        store.setConnector(pref.defaultConnector);
+        store.setTheme(pref.defaultTheme);
+      }
       fonts.init();
       await fonts.ready();
       workspace.syncBanner();
@@ -506,6 +660,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   })();
 
   function destroy(): void {
+    cancelAutoSaveFileTimer();
+    btnAutoSaveToggle?.removeEventListener('click', onAutoSaveToggleClick);
+    unsubStoreAutoSave?.();
+    unsubStoreAutoSave = null;
     helpCloseObserver?.disconnect();
     helpCloseObserver = null;
     unsubWorkspace?.();

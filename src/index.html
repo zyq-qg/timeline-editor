@@ -93,12 +93,13 @@
   </header>
 
   <div class="topbar-popover popover-menu" id="file-menu-popover" role="menu" aria-label="文件菜单" hidden>
-    <button class="popover-item" type="button" role="menuitem" id="btn-new" title="新建项目（Ctrl+N）"><span class="popover-label">新建项目</span><span class="popover-shortcut" data-sc="project.new">Ctrl+N</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-new" title="新建项目（Ctrl+Shift+P）"><span class="popover-label">新建项目</span><span class="popover-shortcut" data-sc="project.new">Ctrl+Shift+P</span></button>
     <button class="popover-item" type="button" role="menuitem" id="btn-open" title="打开本地项目（Ctrl+O）"><span class="popover-label">打开本地项目…</span><span class="popover-shortcut" data-sc="project.open">Ctrl+O</span></button>
     <button class="popover-item" type="button" role="menuitem" id="btn-file-save" title="保存（Ctrl+S）"><span class="popover-label">保存</span><span class="popover-shortcut" data-sc="project.save">Ctrl+S</span></button>
     <button class="popover-item" type="button" role="menuitem" id="btn-save-as" title="另存为（Ctrl+Shift+S）"><span class="popover-label">另存为…</span><span class="popover-shortcut" data-sc="project.saveAs">Ctrl+Shift+S</span></button>
+    <button class="popover-item" type="button" role="menuitemcheckbox" aria-checked="true" id="btn-autosave-toggle" title="开启后自动保存已打开的本地文件，未保存文件时自动存入草稿"><span class="popover-label">自动保存</span><span class="popover-check" id="autosave-check-mark" aria-hidden="true">✓</span></button>
     <div class="popover-sep" role="separator"></div>
-    <button class="popover-item" type="button" role="menuitem" id="btn-drafts" title="草稿列表"><span class="popover-label">草稿列表…</span><span class="popover-shortcut" data-sc="drafts.open">Ctrl+Shift+D</span></button>
+    <button class="popover-item" type="button" role="menuitem" id="btn-drafts" title="草稿列表"><span class="popover-label">草稿列表…</span><span class="drafts-auto-badge" id="drafts-auto-badge" hidden>含自动保存</span><span class="popover-shortcut" data-sc="drafts.open">Ctrl+Shift+D</span></button>
     <button class="popover-item" type="button" role="menuitem" id="btn-markdown" title="导入或导出 Markdown"><span class="popover-label">Markdown 导入 / 导出…</span></button>
     <div class="popover-sep" role="separator"></div>
     <button class="popover-item" type="button" role="menuitem" id="btn-print" title="生成打印视图（Ctrl+P）"><span class="popover-label">打印视图 / 导出…</span><span class="popover-shortcut" data-sc="print.open">Ctrl+P</span></button>

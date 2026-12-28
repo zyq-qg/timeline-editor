@@ -28,11 +28,16 @@ export interface DraftSessionOptions {
   merge?: DraftMergeController;
   /** 覆盖防抖时间（仅测试用，默认 DRAFT_DEBOUNCE_MS = 1000） */
   debounceMs?: number;
+  /** 是否启用自动保存 / 自动草稿（默认 true） */
+  isAutoSaveEnabled?: () => boolean;
+  /** 自动草稿成功写入后回调（firstInSession 为本会话内首次自动写入） */
+  onAutoDraftWritten?: (record: DraftRecord, firstInSession: boolean) => void;
 }
 
 export interface DraftSession {
   readonly currentKey: string | null;
   readonly suppressAuto: boolean;
+  readonly hasAutoDraft: boolean;
   readonly merge: DraftMergeController;
   readonly db: DraftDbApi;
   readonly store: TimelineStore;
@@ -68,7 +73,10 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
   let pending = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppressAuto = false;
+  let autoDraftNotifiedInSession = false;
+  let hasUnboundAutoDraft = false;
   let writing: Promise<unknown> = Promise.resolve();
+  const isAutoSaveEnabled = (): boolean => opts.isAutoSaveEnabled?.() ?? true;
   const deletedKeys = new Set<string>();
   const savedListeners = new Set<(record: DraftRecord) => void>();
 
@@ -208,6 +216,12 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           record.dirty = true;
           await db.put(record);
         }
+        if (!manual) {
+          hasUnboundAutoDraft = !record.manual;
+          const first = !autoDraftNotifiedInSession;
+          if (first) autoDraftNotifiedInSession = true;
+          opts.onAutoDraftWritten?.(record, first);
+        }
         return { record, snapRev };
       } catch (err) {
         console.warn('写草稿失败：', err instanceof Error ? err.message : String(err));
@@ -224,6 +238,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
   }
 
   function flush(): Promise<DraftRecord | null> {
+    if (!isAutoSaveEnabled()) return Promise.resolve(null);
     if (!pending) return Promise.resolve(null);
     cancelPending();
     if (suppressAuto || !store.isDirty()) return Promise.resolve(null);
@@ -231,6 +246,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
   }
 
   function schedule(): void {
+    if (!isAutoSaveEnabled()) return;
     // 删除当前草稿后的第一次真正改动：解除抑制，重新开始生成临时草稿
     if (suppressAuto) suppressAuto = false;
     pending = true;
@@ -252,6 +268,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     }
     store.markSaved('draft', record.savedAt, snapRev);
     suppressAuto = false;
+    hasUnboundAutoDraft = false;
     if (store.rev !== snapRev) {
       // 写 IDB 期间产生了新编辑：保持/重调度为脏草稿，确保 store.isDirty() === true
       schedule();
@@ -280,6 +297,8 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
         if (left) {
           await db.remove(key);
         }
+        hasUnboundAutoDraft = false;
+        autoDraftNotifiedInSession = false;
         return true;
       } catch {
         return false;
@@ -311,6 +330,8 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           }
           await db.remove(key);
           if (currentKey === key) currentKey = null;
+          hasUnboundAutoDraft = false;
+          autoDraftNotifiedInSession = false;
           return;
         }
         const now = nowIso();
@@ -341,6 +362,8 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     const p = dropTemp();
     currentKey = null;
     suppressAuto = false;
+    hasUnboundAutoDraft = false;
+    autoDraftNotifiedInSession = false;
     return p;
   }
 
@@ -348,6 +371,8 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     cancelPending();
     currentKey = null;
     suppressAuto = false;
+    hasUnboundAutoDraft = false;
+    autoDraftNotifiedInSession = false;
   }
 
   /**
@@ -495,6 +520,8 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       cancelPending();
       currentKey = null;
       suppressAuto = true;
+      hasUnboundAutoDraft = false;
+      autoDraftNotifiedInSession = false;
     }
     deletedKeys.add(record.key);
 
@@ -590,6 +617,9 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       void settled();
       return;
     }
+    if (!isAutoSaveEnabled()) {
+      return;
+    }
     schedule();
   });
 
@@ -640,6 +670,9 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     },
     get suppressAuto(): boolean {
       return suppressAuto;
+    },
+    get hasAutoDraft(): boolean {
+      return hasUnboundAutoDraft;
     },
     merge,
     db,

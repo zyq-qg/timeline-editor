@@ -1209,6 +1209,124 @@ try {
     }
   });
 
+  await suite.section('general', async () => {
+    const { page, helper } = await openCleanPage();
+
+    await suite.check('默认新建快捷键为 Ctrl+Shift+P，常规与默认视图偏好可持久并应用到新建项目', async () => {
+      const scNew = await page.evaluate<{ key: string | null; label: string }>(`
+        return {
+          key: TL.workspace.getSettings().shortcuts['project.new'],
+          label: document.querySelector('#btn-new .popover-shortcut')?.textContent ?? '',
+        };
+      `);
+      assert.strictEqual(scNew.key, 'Ctrl+Shift+P');
+      assert.strictEqual(scNew.label, 'Ctrl+Shift+P');
+
+      await page.evaluate(`
+        const dir = window.__createMockRootDir('general-root', {
+          withIndex: true,
+          settingsText: JSON.stringify({ schemaVersion: 1, onboarding: { helpSeen: true } }, null, 2),
+        });
+        window.__generalDir = dir;
+        window.showDirectoryPicker = async () => dir;
+        await TL.workspace.bindRoot();
+        return true;
+      `);
+
+      await page.evaluate('TL.settingsModal.open({ tab: "general" }); return true;');
+      await helper.waitFor('!!document.querySelector(".general-tab")', '打开常规与默认视图页');
+
+      await page.evaluate(`
+        const setSelect = (sel, val) => {
+          const el = document.querySelector(sel);
+          el.value = val;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setSelect('[data-setting="default-view"]', 'horizontal');
+        setSelect('[data-setting="default-connector"]', 'orthogonal');
+        setSelect('[data-setting="default-theme"]', 'ocean');
+        return true;
+      `);
+      await helper.waitFor(
+        'TL.workspace.getSettings().preferences.defaultView === "horizontal" && TL.workspace.getSettings().preferences.defaultConnector === "orthogonal" && TL.workspace.getSettings().preferences.defaultTheme === "ocean"',
+        '默认视图偏好写入内存与 settings.json',
+      );
+
+      const diskPrefs = await page.evaluate<{
+        defaultView: string;
+        defaultConnector: string;
+        defaultTheme: string;
+      }>(`
+        const parsed = JSON.parse(window.__generalDir.__readText('settings.json') || '{}');
+        return parsed.preferences;
+      `);
+      assert.strictEqual(diskPrefs.defaultView, 'horizontal');
+      assert.strictEqual(diskPrefs.defaultConnector, 'orthogonal');
+      assert.strictEqual(diskPrefs.defaultTheme, 'ocean');
+
+      await page.evaluate('TL.store.reset(); return true;');
+      const resetView = await page.evaluate<{
+        view: string;
+        connector: string;
+        theme: string;
+      }>(`
+        return {
+          view: TL.store.viewState.view,
+          connector: TL.store.viewState.connector,
+          theme: TL.store.viewState.theme,
+        };
+      `);
+      assert.deepStrictEqual(resetView, {
+        view: 'horizontal',
+        connector: 'orthogonal',
+        theme: 'ocean',
+      });
+
+      await helper.click('.dialog-settings .dialog-actions .btn-primary');
+      await helper.waitFor('!document.querySelector(".dialog-settings")', '关闭设置弹窗');
+
+      // 切换自动保存开关：关闭后不自动写草稿；重新开启后自动写草稿并提示
+      await page.evaluate(`
+        TL.drafts.cancelPending();
+        await TL.drafts.abandonCurrent();
+        await TL.draftDb.clearAll();
+        document.getElementById('btn-autosave-toggle').click();
+        return true;
+      `);
+      await helper.waitFor('TL.workspace.getSettings().preferences.autoSave === false', '关闭自动保存');
+      await page.evaluate(`
+        const ax = TL.store.activePage().axes[0].id;
+        const n = TL.store.addNodeToAxis(ax);
+        TL.store.setField(n, 'title', '关闭自动保存测试');
+        return true;
+      `);
+      await sleep(1200);
+      const listWhileOff = await page.evaluate<Array<{ key: string; title: string; manual: boolean }>>(
+        'return (await TL.draftDb.list()).map((r) => ({ key: r.key, title: r.title, manual: r.manual }));',
+      );
+      assert.strictEqual(
+        listWhileOff.length,
+        0,
+        '关闭自动保存后不应自动写入草稿，实际：' + JSON.stringify(listWhileOff),
+      );
+
+      await page.evaluate(`
+        document.getElementById('btn-autosave-toggle').click();
+        return true;
+      `);
+      await helper.waitFor('TL.workspace.getSettings().preferences.autoSave === true', '开启自动保存');
+      await helper.waitFor(
+        '(document.getElementById("status")?.textContent ?? "").includes("草稿含自动保存项目")',
+        '状态栏显示自动保存草稿提示',
+        5000,
+      );
+    });
+
+    for (const p of pages) {
+      assert.deepStrictEqual(p.errors, [], 'general 节不应产生页面错误');
+    }
+  });
+
   suite.finish();
 } finally {
   await browser.close();

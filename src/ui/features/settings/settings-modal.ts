@@ -1,19 +1,26 @@
 import {
+  CONNECTOR_STYLES,
   DEFAULT_TYPOGRAPHY,
+  NODE_THEMES,
   SHORTCUT_ACTIONS,
   SHORTCUT_BY_ID,
   TYPOGRAPHY_ROLES,
   TYPOGRAPHY_ROLE_LABELS,
+  VIEW_ORIENTATIONS,
   comboFromEvent,
   defaultShortcutBindings,
   formatCombo,
+  getNodeTheme,
   isModifierKey,
   isRiskyShortcut,
   setOwn,
   validateShortcutBinding,
+  type ConnectorStyleId,
+  type NodeThemeId,
   type ShortcutActionId,
   type ShortcutBindings,
   type TypographyRole,
+  type ViewOrientation,
 } from '../../../core/index.ts';
 import { clear, h } from '../../dom.ts';
 import type { DialogApi, ToastApi } from '../../types.ts';
@@ -24,7 +31,7 @@ import {
 } from './fonts-runtime.ts';
 import type { WorkspaceManager } from './workspace.ts';
 
-export type SettingsTab = 'shortcuts' | 'fonts';
+export type SettingsTab = 'shortcuts' | 'general' | 'fonts';
 
 export interface SettingsModalOptions {
   workspace: WorkspaceManager;
@@ -83,6 +90,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   let fontStatusEl: HTMLElement | null = null;
   let uploadBtn: HTMLButtonElement | null = null;
   let uploadInput: HTMLInputElement | null = null;
+  let generalStatusEl: HTMLElement | null = null;
+  let generalTabEl: HTMLElement | null = null;
 
   let activeTab: SettingsTab = 'shortcuts';
   let capturingId: ShortcutActionId | null = null;
@@ -1022,6 +1031,208 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     return fontTabEl;
   }
 
+  /* ---------------- 常规与默认视图分页 ---------------- */
+
+  function setGeneralStatus(text: string, kind: '' | 'ok' | 'warn' | 'error' = ''): void {
+    if (!generalStatusEl) return;
+    generalStatusEl.textContent = text;
+    generalStatusEl.className = `general-status${kind ? ` is-${kind}` : ''}`;
+  }
+
+  function connectorHintForView(view: ViewOrientation): string {
+    if (view === 'horizontal') {
+      return '横向视图使用圆角折线或直角折线（若默认选了其他样式，新建横向项目时将自动使用圆角折线）。';
+    }
+    if (view === 'fishbone') {
+      return '鱼骨图使用固定的鱼骨斜折线样式。';
+    }
+    return '纵向视图支持全部 4 种连接线样式。';
+  }
+
+  function renderThemeSwatches(container: HTMLElement, themeId: NodeThemeId): void {
+    clear(container);
+    const theme = getNodeTheme(themeId);
+    for (const color of theme.colors.slice(0, 6)) {
+      container.appendChild(h('span', { class: 'theme-dot', style: { background: color } }));
+    }
+  }
+
+  async function savePreferenceChange(
+    mutator: (prefs: {
+      autoSave: boolean;
+      defaultView: ViewOrientation;
+      defaultConnector: ConnectorStyleId;
+      defaultTheme: NodeThemeId;
+    }) => void,
+    successText: string
+  ): Promise<boolean> {
+    const ok = await ensureWorkspace();
+    if (!ok) {
+      renderWorkspaceBar();
+      setGeneralStatus('未授权访问应用根目录，修改未保存', 'error');
+      return false;
+    }
+    const saved = await workspace.saveSettings((draft) => {
+      mutator(draft.preferences);
+    });
+    renderWorkspaceBar();
+    if (!saved) {
+      setGeneralStatus(workspace.error || '未授权访问应用根目录，修改未保存', 'error');
+      return false;
+    }
+    setGeneralStatus(successText, 'ok');
+    return true;
+  }
+
+  function buildGeneralTab(): HTMLElement {
+    const prefs = workspace.getSettings().preferences;
+    generalStatusEl = h('div', { class: 'general-status', role: 'status', 'aria-live': 'polite' });
+
+    const autoSaveCheck = h('input', {
+      type: 'checkbox',
+      'data-setting': 'auto-save',
+      checked: prefs.autoSave !== false,
+      onChange: (ev: Event) => {
+        const input = ev.currentTarget as HTMLInputElement;
+        const checked = input.checked;
+        void savePreferenceChange(
+          (p) => {
+            p.autoSave = checked;
+          },
+          checked ? '已开启自动保存并写入 settings.json' : '已关闭自动保存并写入 settings.json'
+        ).then((ok) => {
+          if (!ok) input.checked = workspace.getSettings().preferences.autoSave !== false;
+        });
+      },
+    }) as HTMLInputElement;
+
+    const viewSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'default-view',
+      },
+      VIEW_ORIENTATIONS.map((v) => h('option', { value: v.id }, v.label))
+    ) as HTMLSelectElement;
+    viewSelect.value = prefs.defaultView;
+
+    const connectorHintEl = h(
+      'div',
+      { class: 'general-hint' },
+      connectorHintForView(prefs.defaultView)
+    );
+
+    viewSelect.addEventListener('change', () => {
+      const nextView = viewSelect.value as ViewOrientation;
+      connectorHintEl.textContent = connectorHintForView(nextView);
+      void savePreferenceChange(
+        (p) => {
+          p.defaultView = nextView;
+        },
+        '已保存默认排列方向'
+      ).then((ok) => {
+        if (!ok) {
+          const cur = workspace.getSettings().preferences.defaultView;
+          viewSelect.value = cur;
+          connectorHintEl.textContent = connectorHintForView(cur);
+        }
+      });
+    });
+
+    const connectorSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'default-connector',
+      },
+      CONNECTOR_STYLES.map((c) => h('option', { value: c.id }, c.label))
+    ) as HTMLSelectElement;
+    connectorSelect.value = prefs.defaultConnector;
+    connectorSelect.addEventListener('change', () => {
+      const nextConn = connectorSelect.value as ConnectorStyleId;
+      void savePreferenceChange(
+        (p) => {
+          p.defaultConnector = nextConn;
+        },
+        '已保存默认连接线样式'
+      ).then((ok) => {
+        if (!ok) {
+          connectorSelect.value = workspace.getSettings().preferences.defaultConnector;
+        }
+      });
+    });
+
+    const themeSwatches = h('span', { class: 'theme-dots general-theme-dots', 'aria-hidden': 'true' });
+    renderThemeSwatches(themeSwatches, prefs.defaultTheme);
+
+    const themeSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'default-theme',
+      },
+      NODE_THEMES.map((t) => h('option', { value: t.id }, t.label))
+    ) as HTMLSelectElement;
+    themeSelect.value = prefs.defaultTheme;
+    themeSelect.addEventListener('change', () => {
+      const nextTheme = themeSelect.value as NodeThemeId;
+      renderThemeSwatches(themeSwatches, nextTheme);
+      void savePreferenceChange(
+        (p) => {
+          p.defaultTheme = nextTheme;
+        },
+        '已保存默认颜色主题'
+      ).then((ok) => {
+        if (!ok) {
+          const cur = workspace.getSettings().preferences.defaultTheme;
+          themeSelect.value = cur;
+          renderThemeSwatches(themeSwatches, cur);
+        }
+      });
+    });
+
+    generalTabEl = h('div', { class: 'settings-tab-body general-tab', 'data-tab': 'general' }, [
+      h(
+        'p',
+        { class: 'dialog-hint settings-lead' },
+        '这些偏好保存在应用根目录的 settings.json，对所有新建项目与当前会话生效。'
+      ),
+      h('section', { class: 'general-section' }, [
+        h('h3', { class: 'general-section-title' }, '自动保存'),
+        h('label', { class: 'check general-check' }, [
+          autoSaveCheck,
+          h('span', null, '启用自动保存'),
+        ]),
+        h(
+          'p',
+          { class: 'general-hint' },
+          '已打开本地项目文件且已授权写入时，改动会在停顿约 1.5 秒后自动写回原文件；尚未保存为本地文件时，修改会自动存入「草稿列表」，避免意外丢失。'
+        ),
+      ]),
+      h('section', { class: 'general-section' }, [
+        h('h3', { class: 'general-section-title' }, '新建项目默认视图'),
+        h('div', { class: 'general-grid' }, [
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '默认排列方向'),
+            viewSelect,
+          ]),
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '默认连接线'),
+            connectorSelect,
+            connectorHintEl,
+          ]),
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '默认颜色主题'),
+            h('div', { class: 'general-theme-row' }, [themeSelect, themeSwatches]),
+          ]),
+        ]),
+      ]),
+      generalStatusEl,
+    ]);
+
+    return generalTabEl;
+  }
+
   /* ---------------- 面板切换与生命周期 ---------------- */
 
   function renderPanel(): void {
@@ -1036,9 +1247,13 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     fontStatusEl = null;
     uploadBtn = null;
     uploadInput = null;
+    generalStatusEl = null;
+    generalTabEl = null;
 
     if (activeTab === 'fonts') {
       panelEl.appendChild(buildFontsTab());
+    } else if (activeTab === 'general') {
+      panelEl.appendChild(buildGeneralTab());
     } else {
       panelEl.appendChild(buildShortcutsTab());
     }
@@ -1054,7 +1269,12 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     if (boxRef) {
       const titleEl = boxRef.querySelector('.dialog-title');
       if (titleEl) {
-        titleEl.textContent = activeTab === 'fonts' ? '设置 · 字体' : '设置 · 快捷键';
+        titleEl.textContent =
+          activeTab === 'fonts'
+            ? '设置 · 字体'
+            : activeTab === 'general'
+              ? '设置 · 常规与默认视图'
+              : '设置 · 快捷键';
       }
     }
 
@@ -1062,7 +1282,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   }
 
   function switchTab(tab: SettingsTab): void {
-    activeTab = tab === 'fonts' ? 'fonts' : 'shortcuts';
+    activeTab = tab === 'fonts' ? 'fonts' : tab === 'general' ? 'general' : 'shortcuts';
     renderPanel();
   }
 
@@ -1080,6 +1300,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     fontStatusEl = null;
     uploadBtn = null;
     uploadInput = null;
+    generalStatusEl = null;
+    generalTabEl = null;
     unsubWorkspace?.();
     unsubWorkspace = null;
     unsubFonts?.();
@@ -1093,7 +1315,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     }
 
     capturingId = null;
-    activeTab = openOpts.tab === 'fonts' ? 'fonts' : 'shortcuts';
+    activeTab =
+      openOpts.tab === 'fonts' ? 'fonts' : openOpts.tab === 'general' ? 'general' : 'shortcuts';
     workspaceBar = h('div', { class: 'settings-workspace' });
     tabsEl = h('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': '设置分类' }, [
       h(
@@ -1106,6 +1329,17 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
           onClick: () => switchTab('shortcuts'),
         },
         '快捷键'
+      ),
+      h(
+        'button',
+        {
+          class: 'settings-tab-btn',
+          type: 'button',
+          role: 'tab',
+          'data-tab': 'general',
+          onClick: () => switchTab('general'),
+        },
+        '常规与默认视图'
       ),
       h(
         'button',
@@ -1128,7 +1362,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       renderWorkspaceBar();
       if (activeTab === 'shortcuts') {
         renderShortcutRows();
-      } else {
+      } else if (activeTab === 'fonts') {
         const active = document.activeElement;
         if (!active || !fontTabEl?.contains(active) || !/INPUT|SELECT|TEXTAREA/.test(active.tagName)) {
           renderFontsAll();
@@ -1147,7 +1381,12 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
 
     return dialog
       .open<null>({
-        title: activeTab === 'fonts' ? '设置 · 字体' : '设置 · 快捷键',
+        title:
+          activeTab === 'fonts'
+            ? '设置 · 字体'
+            : activeTab === 'general'
+              ? '设置 · 常规与默认视图'
+              : '设置 · 快捷键',
         className: 'dialog-settings',
         wide: true,
         content,

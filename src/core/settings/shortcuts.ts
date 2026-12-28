@@ -65,7 +65,7 @@ export type ShortcutValidationResult =
 /** 27 项可改绑动作清单（17 项全局命令 + 10 项画布编辑命令） */
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
-  { id: 'project.new', group: 'global', label: '新建项目', desc: '新建一个空白项目', defaultKey: 'Ctrl+N', risky: true },
+  { id: 'project.new', group: 'global', label: '新建项目', desc: '新建一个空白项目', defaultKey: 'Ctrl+Shift+P' },
   { id: 'project.open', group: 'global', label: '打开项目', desc: '选择本地 zip 项目打开', defaultKey: 'Ctrl+O' },
   { id: 'project.save', group: 'global', label: '保存', desc: '写回当前本地项目文件；没有句柄时另存为', defaultKey: 'Ctrl+S' },
   { id: 'project.saveAs', group: 'global', label: '另存为', desc: '选择新位置保存 zip 项目包', defaultKey: 'Ctrl+Shift+S' },

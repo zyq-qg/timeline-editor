@@ -5682,7 +5682,9 @@ var TimelineApp = (() => {
     DEFAULT_CONNECTOR: () => DEFAULT_CONNECTOR,
     DEFAULT_FONT_STACK: () => DEFAULT_FONT_STACK,
     DEFAULT_NODE_THEME: () => DEFAULT_NODE_THEME,
+    DEFAULT_PREFERENCES: () => DEFAULT_PREFERENCES,
     DEFAULT_TYPOGRAPHY: () => DEFAULT_TYPOGRAPHY,
+    DEFAULT_VIEW_ORIENTATION: () => DEFAULT_VIEW_ORIENTATION,
     DRAFT_DEBOUNCE_MS: () => DRAFT_DEBOUNCE_MS,
     FONT_CSS_FORMAT_MAP: () => FONT_CSS_FORMAT_MAP,
     FONT_EXTENSIONS: () => FONT_EXTENSIONS,
@@ -5712,7 +5714,9 @@ var TimelineApp = (() => {
     UNDO_LIMIT: () => UNDO_LIMIT,
     UNDO_TOAST_MS: () => UNDO_TOAST_MS,
     VERSION: () => VERSION,
+    VIEW_ORIENTATIONS: () => VIEW_ORIENTATIONS,
     WRITEBACK_TOAST_MS: () => WRITEBACK_TOAST_MS,
+    allowedConnectorsForView: () => allowedConnectorsForView,
     applyAddAsset: () => applyAddAsset,
     applyDeleteAxisDraft: () => applyDeleteAxisDraft,
     applyDeleteNodesDraft: () => applyDeleteNodesDraft,
@@ -5764,6 +5768,7 @@ var TimelineApp = (() => {
     defaultTypography: () => defaultTypography,
     describeLink: () => describeLink,
     docOrder: () => docOrder,
+    effectiveConnectorForView: () => effectiveConnectorForView,
     emptyProject: () => emptyProject,
     encodeDestPath: () => encodeDestPath,
     encodeNodeClipMarker: () => encodeNodeClipMarker,
@@ -5874,6 +5879,7 @@ var TimelineApp = (() => {
     unfiledContainerId: () => unfiledContainerId,
     uniqueSlug: () => uniqueSlug,
     validateShortcutBinding: () => validateShortcutBinding,
+    viewOrientation: () => viewOrientation,
     writeZip: () => writeZip,
     writeZipBlob: () => writeZipBlob,
     writeZipToStream: () => writeZipToStream
@@ -5958,10 +5964,16 @@ var TimelineApp = (() => {
     { id: "curve", label: "曲线" },
     { id: "rounded", label: "圆角折线" },
     { id: "orthogonal", label: "直角折线" },
-    { id: "straight", label: "斜线" }
+    { id: "straight", label: "斜折线" }
   ];
   var DEFAULT_CONNECTOR = "curve";
   var LINK_TYPES = ["web", "node", "axis", "file"];
+  var VIEW_ORIENTATIONS = [
+    { id: "vertical", label: "纵向" },
+    { id: "horizontal", label: "横向" },
+    { id: "fishbone", label: "鱼骨图" }
+  ];
+  var DEFAULT_VIEW_ORIENTATION = "vertical";
   var PICKER_ID_PROJECT = "timeline-edit-project";
   var PICKER_ID_WORKSPACE = "timeline-edit-workspace";
 
@@ -6154,6 +6166,29 @@ var TimelineApp = (() => {
     const found = CONNECTOR_STYLES.find((s) => s.id === value);
     return found ? found.id : DEFAULT_CONNECTOR;
   }
+  function viewOrientation(value) {
+    const found = VIEW_ORIENTATIONS.find((v) => v.id === value);
+    return found ? found.id : DEFAULT_VIEW_ORIENTATION;
+  }
+  var VERTICAL_CONNECTORS = [
+    "curve",
+    "rounded",
+    "orthogonal",
+    "straight"
+  ];
+  var HORIZONTAL_CONNECTORS = ["rounded", "orthogonal"];
+  var FISHBONE_CONNECTORS = [];
+  function allowedConnectorsForView(view) {
+    if (view === "horizontal") return HORIZONTAL_CONNECTORS;
+    if (view === "fishbone") return FISHBONE_CONNECTORS;
+    return VERTICAL_CONNECTORS;
+  }
+  function effectiveConnectorForView(view, style) {
+    if (view === "horizontal") {
+      return style === "orthogonal" ? "orthogonal" : "rounded";
+    }
+    return connectorStyle(style);
+  }
 
   // src/core/utils/bus.ts
   function createBus() {
@@ -6189,7 +6224,7 @@ var TimelineApp = (() => {
   // src/core/model/tree.ts
   var MAX_TRAVERSAL_STEPS = 5e6;
   var TRAVERSAL_LIMIT_ERROR = "节点层级或数量超出安全上限，操作已中止";
-  function emptyProject(nowIso3) {
+  function emptyProject(nowIso3, viewDefaults) {
     const now = nowIso3 || (/* @__PURE__ */ new Date()).toISOString();
     const pageId = uid("pg");
     const axisId = uid("ax");
@@ -6202,11 +6237,11 @@ var TimelineApp = (() => {
         updatedAt: now
       },
       viewState: {
-        view: "vertical",
+        view: viewDefaults?.view ?? DEFAULT_VIEW_ORIENTATION,
         activePage: pageId,
-        connector: DEFAULT_CONNECTOR,
+        connector: viewDefaults?.connector ?? DEFAULT_CONNECTOR,
         collapsed: {},
-        theme: DEFAULT_NODE_THEME,
+        theme: viewDefaults?.theme ?? DEFAULT_NODE_THEME,
         favoriteAxes: []
       },
       assets: {},
@@ -7446,7 +7481,7 @@ var TimelineApp = (() => {
       warnings.push(`有 ${droppedLinks} 个链接指向不存在的目标，已丢弃`);
     }
     const rawView = isPlainObject2(raw.viewState) ? raw.viewState : isPlainObject2(raw.settings) ? raw.settings : {};
-    const view = rawView.view === "horizontal" ? "horizontal" : "vertical";
+    const view = viewOrientation(rawView.view);
     const connector = connectorStyle(rawView.connector);
     const theme = nodeThemeId(rawView.theme);
     const rawActivePage = asString(rawView.activePage, "");
@@ -8011,6 +8046,7 @@ var TimelineApp = (() => {
     let clipboard = null;
     const undoStack = [];
     const redoStack = [];
+    let viewDefaults = {};
     let nextRev = 1;
     let currentRev = 0;
     let savedRev = 0;
@@ -8583,14 +8619,24 @@ var TimelineApp = (() => {
       return true;
     }
     function setView(view) {
-      if (view !== "vertical" && view !== "horizontal" || viewState.view === view) return false;
+      if (view !== "vertical" && view !== "horizontal" && view !== "fishbone" || viewState.view === view) {
+        return false;
+      }
       viewState.view = view;
+      const label = view === "horizontal" ? "切换为横向" : view === "fishbone" ? "切换为鱼骨图" : "切换为纵向";
       emit({
-        label: view === "horizontal" ? "切换为横向" : "切换为纵向",
+        label,
         origin: "view",
         transient: true
       });
       return true;
+    }
+    function setViewDefaults(defaults) {
+      viewDefaults = {
+        ...defaults.view !== void 0 ? { view: viewOrientation(defaults.view) } : {},
+        ...defaults.connector !== void 0 ? { connector: connectorStyle(defaults.connector) } : {},
+        ...defaults.theme !== void 0 ? { theme: nodeThemeId(defaults.theme) } : {}
+      };
     }
     function setConnector(style) {
       const normalized = connectorStyle(style);
@@ -8799,8 +8845,8 @@ var TimelineApp = (() => {
       emit({ label: "已载入项目", origin: "io" });
       return warnings;
     }
-    function reset() {
-      const fresh = emptyProject();
+    function reset(overrideDefaults) {
+      const fresh = emptyProject(void 0, overrideDefaults ?? viewDefaults);
       content = extractContent(fresh);
       viewState = cloneViewState(fresh.viewState);
       selection = { nodeId: null, nodeIds: [], axisId: null };
@@ -8916,6 +8962,7 @@ var TimelineApp = (() => {
       toggleCollapse,
       setActivePage,
       setView,
+      setViewDefaults,
       setConnector,
       getTheme,
       setTheme,
@@ -14221,7 +14268,7 @@ var TimelineApp = (() => {
     }
     const draftView = draft.viewState;
     const localView = local.viewState;
-    const view = draftView?.view === "horizontal" || draftView?.view === "vertical" ? draftView.view : localView?.view === "horizontal" ? "horizontal" : "vertical";
+    const view = draftView?.view === "vertical" || draftView?.view === "horizontal" || draftView?.view === "fishbone" ? draftView.view : viewOrientation(localView?.view);
     const connector = connectorStyle(draftView?.connector ?? localView?.connector);
     const theme = nodeThemeId(draftView?.theme ?? localView?.theme);
     const firstPageId = pages[0].id;
@@ -18042,7 +18089,7 @@ ${annotation}` : annotation;
   // src/core/settings/shortcuts.ts
   var SHORTCUT_ACTIONS = [
     /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
-    { id: "project.new", group: "global", label: "新建项目", desc: "新建一个空白项目", defaultKey: "Ctrl+N", risky: true },
+    { id: "project.new", group: "global", label: "新建项目", desc: "新建一个空白项目", defaultKey: "Ctrl+Shift+P" },
     { id: "project.open", group: "global", label: "打开项目", desc: "选择本地 zip 项目打开", defaultKey: "Ctrl+O" },
     { id: "project.save", group: "global", label: "保存", desc: "写回当前本地项目文件；没有句柄时另存为", defaultKey: "Ctrl+S" },
     { id: "project.saveAs", group: "global", label: "另存为", desc: "选择新位置保存 zip 项目包", defaultKey: "Ctrl+Shift+S" },
@@ -18368,6 +18415,12 @@ ${annotation}` : annotation;
   var MAX_FONT_BYTES = 30 * 1024 * 1024;
   var MAX_FONTS = 60;
   var DEFAULT_FONT_STACK = '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif';
+  var DEFAULT_PREFERENCES = {
+    autoSave: true,
+    defaultView: DEFAULT_VIEW_ORIENTATION,
+    defaultConnector: DEFAULT_CONNECTOR,
+    defaultTheme: DEFAULT_NODE_THEME
+  };
   var InvalidSettingsError = class extends Error {
     code = "INVALID_SETTINGS";
     constructor(message) {
@@ -18442,7 +18495,8 @@ ${annotation}` : annotation;
       shortcuts: defaultShortcutBindings(),
       typography: { roles: defaultTypography() },
       fonts: [],
-      onboarding: { helpSeen: false }
+      onboarding: { helpSeen: false },
+      preferences: { ...DEFAULT_PREFERENCES }
     };
   }
   function computePrintTypographyPt(roles) {
@@ -18510,6 +18564,7 @@ ${annotation}` : annotation;
       );
     }
     const rawOnboarding = isPlainObject4(obj.onboarding) ? obj.onboarding : {};
+    const rawPref = isPlainObject4(obj.preferences) ? obj.preferences : {};
     return {
       schemaVersion: SETTINGS_SCHEMA_VERSION,
       shortcuts,
@@ -18517,6 +18572,12 @@ ${annotation}` : annotation;
       fonts: normalizeFonts(obj.fonts),
       onboarding: {
         helpSeen: rawOnboarding.helpSeen === true
+      },
+      preferences: {
+        autoSave: typeof rawPref.autoSave === "boolean" ? rawPref.autoSave : DEFAULT_PREFERENCES.autoSave,
+        defaultView: viewOrientation(rawPref.defaultView),
+        defaultConnector: connectorStyle(rawPref.defaultConnector),
+        defaultTheme: nodeThemeId(rawPref.defaultTheme)
       }
     };
   }
@@ -20671,16 +20732,17 @@ ${annotation}` : annotation;
       rename.commitActive();
       const page = store.activePage();
       const orientation = store.viewState.view;
+      const renderOrientation = orientation === "horizontal" ? "horizontal" : "vertical";
       canvasEl.dataset.orientation = orientation;
       nodeElMap.clear();
       const wrap2 = h("div", {
-        class: `axes axes-${orientation}`,
+        class: `axes axes-${renderOrientation}`,
         dataset: { orientation }
       });
       for (const axis of page.axes) {
-        wrap2.appendChild(renderAxis(axis, orientation));
+        wrap2.appendChild(renderAxis(axis, renderOrientation));
       }
-      const unfiled = renderUnfiled(page, orientation);
+      const unfiled = renderUnfiled(page, renderOrientation);
       if (unfiled) wrap2.appendChild(unfiled);
       wrap2.appendChild(
         h(
@@ -22505,7 +22567,16 @@ ${annotation}` : annotation;
     }
   }
   function createTopbarAndStatus(opts) {
-    const { store, assets, getFileName, getDraftSavedHint, getShortcuts, getZoomPercent } = opts;
+    const {
+      store,
+      assets,
+      getFileName,
+      getDraftSavedHint,
+      getAutoSaveEnabled,
+      getHasAutoDraft,
+      getShortcuts,
+      getZoomPercent
+    } = opts;
     const projectNameEl = document.getElementById("project-name");
     const btnNew = document.getElementById("btn-new");
     const btnOpen = document.getElementById("btn-open");
@@ -22513,6 +22584,9 @@ ${annotation}` : annotation;
     const btnFileSave = document.getElementById("btn-file-save");
     const btnSaveAs = document.getElementById("btn-save-as");
     const btnDrafts = document.getElementById("btn-drafts");
+    const btnAutoSaveToggle = document.getElementById("btn-autosave-toggle");
+    const autoSaveCheckMark = document.getElementById("autosave-check-mark");
+    const draftsAutoBadge = document.getElementById("drafts-auto-badge");
     const btnUndo = document.getElementById("btn-undo");
     const btnRedo = document.getElementById("btn-redo");
     const btnSearch = document.getElementById("btn-search");
@@ -22707,6 +22781,17 @@ ${annotation}` : annotation;
       if (favoritesCountEl) {
         favoritesCountEl.textContent = String(favCount);
         favoritesCountEl.hidden = favCount === 0;
+      }
+      const autoSaveOn = getAutoSaveEnabled ? getAutoSaveEnabled() : true;
+      if (btnAutoSaveToggle) {
+        btnAutoSaveToggle.setAttribute("aria-checked", String(autoSaveOn));
+        btnAutoSaveToggle.classList.toggle("is-checked", autoSaveOn);
+      }
+      if (autoSaveCheckMark) {
+        autoSaveCheckMark.style.visibility = autoSaveOn ? "visible" : "hidden";
+      }
+      if (draftsAutoBadge) {
+        draftsAutoBadge.hidden = !(getHasAutoDraft ? getHasAutoDraft() : false);
       }
       const fileName = getFileName();
       if (projectNameEl) {
@@ -23606,6 +23691,8 @@ ${annotation}` : annotation;
     const getShortcuts = () => features.getShortcuts ? features.getShortcuts() : defaultShortcutsProvider();
     const getFileName = () => features.getFileName ? features.getFileName() : "";
     const getDraftSavedHint = () => features.getDraftSavedHint ? features.getDraftSavedHint() : "";
+    const getAutoSaveEnabled = () => features.getAutoSaveEnabled ? features.getAutoSaveEnabled() : true;
+    const getHasAutoDraft = () => features.getHasAutoDraft ? features.getHasAutoDraft() : false;
     const isPrintOpen = () => {
       if (features.isPrintOpen) return features.isPrintOpen();
       return Boolean(printPreviewEl && !printPreviewEl.hidden);
@@ -23936,6 +24023,8 @@ ${annotation}` : annotation;
       assets,
       getFileName,
       getDraftSavedHint,
+      getAutoSaveEnabled,
+      getHasAutoDraft,
       getShortcuts,
       getZoomPercent: () => Math.round(canvasView ? canvasView.zoom.get() * 100 : 100)
     });
@@ -26239,7 +26328,10 @@ ${annotation}` : annotation;
     let pending = false;
     let timer = null;
     let suppressAuto = false;
+    let autoDraftNotifiedInSession = false;
+    let hasUnboundAutoDraft = false;
     let writing = Promise.resolve();
+    const isAutoSaveEnabled = () => opts.isAutoSaveEnabled?.() ?? true;
     const deletedKeys = /* @__PURE__ */ new Set();
     const savedListeners = /* @__PURE__ */ new Set();
     function applyRecord(record, applyOpts) {
@@ -26359,6 +26451,12 @@ ${annotation}` : annotation;
             record.dirty = true;
             await db.put(record);
           }
+          if (!manual) {
+            hasUnboundAutoDraft = !record.manual;
+            const first = !autoDraftNotifiedInSession;
+            if (first) autoDraftNotifiedInSession = true;
+            opts.onAutoDraftWritten?.(record, first);
+          }
           return { record, snapRev };
         } catch (err) {
           console.warn("写草稿失败：", err instanceof Error ? err.message : String(err));
@@ -26373,12 +26471,14 @@ ${annotation}` : annotation;
       return writeInternal(writeOpts).then((res) => res.record);
     }
     function flush() {
+      if (!isAutoSaveEnabled()) return Promise.resolve(null);
       if (!pending) return Promise.resolve(null);
       cancelPending();
       if (suppressAuto || !store.isDirty()) return Promise.resolve(null);
       return write({ manual: false });
     }
     function schedule() {
+      if (!isAutoSaveEnabled()) return;
       if (suppressAuto) suppressAuto = false;
       pending = true;
       if (timer !== null) {
@@ -26398,6 +26498,7 @@ ${annotation}` : annotation;
       }
       store.markSaved("draft", record.savedAt, snapRev);
       suppressAuto = false;
+      hasUnboundAutoDraft = false;
       if (store.rev !== snapRev) {
         schedule();
       }
@@ -26423,6 +26524,8 @@ ${annotation}` : annotation;
           if (left) {
             await db.remove(key);
           }
+          hasUnboundAutoDraft = false;
+          autoDraftNotifiedInSession = false;
           return true;
         } catch {
           return false;
@@ -26450,6 +26553,8 @@ ${annotation}` : annotation;
             }
             await db.remove(key);
             if (currentKey === key) currentKey = null;
+            hasUnboundAutoDraft = false;
+            autoDraftNotifiedInSession = false;
             return;
           }
           const now = nowIso2();
@@ -26478,12 +26583,16 @@ ${annotation}` : annotation;
       const p = dropTemp();
       currentKey = null;
       suppressAuto = false;
+      hasUnboundAutoDraft = false;
+      autoDraftNotifiedInSession = false;
       return p;
     }
     function resetSession() {
       cancelPending();
       currentKey = null;
       suppressAuto = false;
+      hasUnboundAutoDraft = false;
+      autoDraftNotifiedInSession = false;
     }
     function settled() {
       cancelPending();
@@ -26615,6 +26724,8 @@ ${annotation}` : annotation;
         cancelPending();
         currentKey = null;
         suppressAuto = true;
+        hasUnboundAutoDraft = false;
+        autoDraftNotifiedInSession = false;
       }
       deletedKeys.add(record.key);
       const ok = await enqueue(async () => {
@@ -26698,6 +26809,9 @@ ${annotation}` : annotation;
         void settled();
         return;
       }
+      if (!isAutoSaveEnabled()) {
+        return;
+      }
       schedule();
     });
     const onVisibilityChange = () => {
@@ -26742,6 +26856,9 @@ ${annotation}` : annotation;
       },
       get suppressAuto() {
         return suppressAuto;
+      },
+      get hasAutoDraft() {
+        return hasUnboundAutoDraft;
       },
       merge,
       db,
@@ -30613,6 +30730,25 @@ ${annotation}` : annotation;
       );
       return task;
     }
+    async function setAutoSaveQuick(enabled) {
+      if (status === "ready" && !invalidSettingsFile) {
+        return saveSettings((draft) => {
+          draft.preferences.autoSave = enabled;
+        });
+      }
+      mutationSeq++;
+      const next = normalizeAppSettings({
+        ...settings,
+        preferences: {
+          ...settings.preferences,
+          autoSave: enabled
+        }
+      });
+      settings = next;
+      await saveWorkspaceSettingsSnapshot(serializeAppSettings(next));
+      applySettings(next, "write");
+      return true;
+    }
     function handleBannerAction() {
       const task = status === "pending" || status === "denied" || status === "error" && handle ? authorize() : bindRoot();
       task.catch((err) => {
@@ -30685,6 +30821,7 @@ ${annotation}` : annotation;
       authorize,
       readFromRoot,
       saveSettings,
+      setAutoSaveQuick,
       ensureWritable,
       ensureFontsDir: (dir) => ensureFontsDir(dir ?? handle),
       validateRoot,
@@ -31330,6 +31467,8 @@ ${annotation}` : annotation;
     let fontStatusEl = null;
     let uploadBtn = null;
     let uploadInput = null;
+    let generalStatusEl = null;
+    let generalTabEl = null;
     let activeTab = "shortcuts";
     let capturingId = null;
     let captureHandler = null;
@@ -32173,6 +32312,184 @@ ${annotation}` : annotation;
       renderFontsAll();
       return fontTabEl;
     }
+    function setGeneralStatus(text, kind = "") {
+      if (!generalStatusEl) return;
+      generalStatusEl.textContent = text;
+      generalStatusEl.className = `general-status${kind ? ` is-${kind}` : ""}`;
+    }
+    function connectorHintForView(view) {
+      if (view === "horizontal") {
+        return "横向视图使用圆角折线或直角折线（若默认选了其他样式，新建横向项目时将自动使用圆角折线）。";
+      }
+      if (view === "fishbone") {
+        return "鱼骨图使用固定的鱼骨斜折线样式。";
+      }
+      return "纵向视图支持全部 4 种连接线样式。";
+    }
+    function renderThemeSwatches(container, themeId) {
+      clear(container);
+      const theme = getNodeTheme(themeId);
+      for (const color of theme.colors.slice(0, 6)) {
+        container.appendChild(h("span", { class: "theme-dot", style: { background: color } }));
+      }
+    }
+    async function savePreferenceChange(mutator, successText) {
+      const ok = await ensureWorkspace();
+      if (!ok) {
+        renderWorkspaceBar();
+        setGeneralStatus("未授权访问应用根目录，修改未保存", "error");
+        return false;
+      }
+      const saved = await workspace.saveSettings((draft) => {
+        mutator(draft.preferences);
+      });
+      renderWorkspaceBar();
+      if (!saved) {
+        setGeneralStatus(workspace.error || "未授权访问应用根目录，修改未保存", "error");
+        return false;
+      }
+      setGeneralStatus(successText, "ok");
+      return true;
+    }
+    function buildGeneralTab() {
+      const prefs = workspace.getSettings().preferences;
+      generalStatusEl = h("div", { class: "general-status", role: "status", "aria-live": "polite" });
+      const autoSaveCheck = h("input", {
+        type: "checkbox",
+        "data-setting": "auto-save",
+        checked: prefs.autoSave !== false,
+        onChange: (ev) => {
+          const input = ev.currentTarget;
+          const checked = input.checked;
+          void savePreferenceChange(
+            (p) => {
+              p.autoSave = checked;
+            },
+            checked ? "已开启自动保存并写入 settings.json" : "已关闭自动保存并写入 settings.json"
+          ).then((ok) => {
+            if (!ok) input.checked = workspace.getSettings().preferences.autoSave !== false;
+          });
+        }
+      });
+      const viewSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "default-view"
+        },
+        VIEW_ORIENTATIONS.map((v) => h("option", { value: v.id }, v.label))
+      );
+      viewSelect.value = prefs.defaultView;
+      const connectorHintEl = h(
+        "div",
+        { class: "general-hint" },
+        connectorHintForView(prefs.defaultView)
+      );
+      viewSelect.addEventListener("change", () => {
+        const nextView = viewSelect.value;
+        connectorHintEl.textContent = connectorHintForView(nextView);
+        void savePreferenceChange(
+          (p) => {
+            p.defaultView = nextView;
+          },
+          "已保存默认排列方向"
+        ).then((ok) => {
+          if (!ok) {
+            const cur = workspace.getSettings().preferences.defaultView;
+            viewSelect.value = cur;
+            connectorHintEl.textContent = connectorHintForView(cur);
+          }
+        });
+      });
+      const connectorSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "default-connector"
+        },
+        CONNECTOR_STYLES.map((c) => h("option", { value: c.id }, c.label))
+      );
+      connectorSelect.value = prefs.defaultConnector;
+      connectorSelect.addEventListener("change", () => {
+        const nextConn = connectorSelect.value;
+        void savePreferenceChange(
+          (p) => {
+            p.defaultConnector = nextConn;
+          },
+          "已保存默认连接线样式"
+        ).then((ok) => {
+          if (!ok) {
+            connectorSelect.value = workspace.getSettings().preferences.defaultConnector;
+          }
+        });
+      });
+      const themeSwatches = h("span", { class: "theme-dots general-theme-dots", "aria-hidden": "true" });
+      renderThemeSwatches(themeSwatches, prefs.defaultTheme);
+      const themeSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "default-theme"
+        },
+        NODE_THEMES.map((t3) => h("option", { value: t3.id }, t3.label))
+      );
+      themeSelect.value = prefs.defaultTheme;
+      themeSelect.addEventListener("change", () => {
+        const nextTheme = themeSelect.value;
+        renderThemeSwatches(themeSwatches, nextTheme);
+        void savePreferenceChange(
+          (p) => {
+            p.defaultTheme = nextTheme;
+          },
+          "已保存默认颜色主题"
+        ).then((ok) => {
+          if (!ok) {
+            const cur = workspace.getSettings().preferences.defaultTheme;
+            themeSelect.value = cur;
+            renderThemeSwatches(themeSwatches, cur);
+          }
+        });
+      });
+      generalTabEl = h("div", { class: "settings-tab-body general-tab", "data-tab": "general" }, [
+        h(
+          "p",
+          { class: "dialog-hint settings-lead" },
+          "这些偏好保存在应用根目录的 settings.json，对所有新建项目与当前会话生效。"
+        ),
+        h("section", { class: "general-section" }, [
+          h("h3", { class: "general-section-title" }, "自动保存"),
+          h("label", { class: "check general-check" }, [
+            autoSaveCheck,
+            h("span", null, "启用自动保存")
+          ]),
+          h(
+            "p",
+            { class: "general-hint" },
+            "已打开本地项目文件且已授权写入时，改动会在停顿约 1.5 秒后自动写回原文件；尚未保存为本地文件时，修改会自动存入「草稿列表」，避免意外丢失。"
+          )
+        ]),
+        h("section", { class: "general-section" }, [
+          h("h3", { class: "general-section-title" }, "新建项目默认视图"),
+          h("div", { class: "general-grid" }, [
+            h("label", { class: "general-field" }, [
+              h("span", { class: "general-field-label" }, "默认排列方向"),
+              viewSelect
+            ]),
+            h("label", { class: "general-field" }, [
+              h("span", { class: "general-field-label" }, "默认连接线"),
+              connectorSelect,
+              connectorHintEl
+            ]),
+            h("label", { class: "general-field" }, [
+              h("span", { class: "general-field-label" }, "默认颜色主题"),
+              h("div", { class: "general-theme-row" }, [themeSelect, themeSwatches])
+            ])
+          ])
+        ]),
+        generalStatusEl
+      ]);
+      return generalTabEl;
+    }
     function renderPanel() {
       if (!panelEl) return;
       stopCapture();
@@ -32185,8 +32502,12 @@ ${annotation}` : annotation;
       fontStatusEl = null;
       uploadBtn = null;
       uploadInput = null;
+      generalStatusEl = null;
+      generalTabEl = null;
       if (activeTab === "fonts") {
         panelEl.appendChild(buildFontsTab());
+      } else if (activeTab === "general") {
+        panelEl.appendChild(buildGeneralTab());
       } else {
         panelEl.appendChild(buildShortcutsTab());
       }
@@ -32200,13 +32521,13 @@ ${annotation}` : annotation;
       if (boxRef) {
         const titleEl = boxRef.querySelector(".dialog-title");
         if (titleEl) {
-          titleEl.textContent = activeTab === "fonts" ? "设置 · 字体" : "设置 · 快捷键";
+          titleEl.textContent = activeTab === "fonts" ? "设置 · 字体" : activeTab === "general" ? "设置 · 常规与默认视图" : "设置 · 快捷键";
         }
       }
       renderWorkspaceBar();
     }
     function switchTab(tab) {
-      activeTab = tab === "fonts" ? "fonts" : "shortcuts";
+      activeTab = tab === "fonts" ? "fonts" : tab === "general" ? "general" : "shortcuts";
       renderPanel();
     }
     function cleanup() {
@@ -32223,6 +32544,8 @@ ${annotation}` : annotation;
       fontStatusEl = null;
       uploadBtn = null;
       uploadInput = null;
+      generalStatusEl = null;
+      generalTabEl = null;
       unsubWorkspace?.();
       unsubWorkspace = null;
       unsubFonts?.();
@@ -32234,7 +32557,7 @@ ${annotation}` : annotation;
         return Promise.resolve();
       }
       capturingId = null;
-      activeTab = openOpts.tab === "fonts" ? "fonts" : "shortcuts";
+      activeTab = openOpts.tab === "fonts" ? "fonts" : openOpts.tab === "general" ? "general" : "shortcuts";
       workspaceBar = h("div", { class: "settings-workspace" });
       tabsEl = h("div", { class: "settings-tabs", role: "tablist", "aria-label": "设置分类" }, [
         h(
@@ -32247,6 +32570,17 @@ ${annotation}` : annotation;
             onClick: () => switchTab("shortcuts")
           },
           "快捷键"
+        ),
+        h(
+          "button",
+          {
+            class: "settings-tab-btn",
+            type: "button",
+            role: "tab",
+            "data-tab": "general",
+            onClick: () => switchTab("general")
+          },
+          "常规与默认视图"
         ),
         h(
           "button",
@@ -32267,7 +32601,7 @@ ${annotation}` : annotation;
         renderWorkspaceBar();
         if (activeTab === "shortcuts") {
           renderShortcutRows();
-        } else {
+        } else if (activeTab === "fonts") {
           const active = document.activeElement;
           if (!active || !fontTabEl?.contains(active) || !/INPUT|SELECT|TEXTAREA/.test(active.tagName)) {
             renderFontsAll();
@@ -32283,7 +32617,7 @@ ${annotation}` : annotation;
         renderFontsAll();
       });
       return dialog.open({
-        title: activeTab === "fonts" ? "设置 · 字体" : "设置 · 快捷键",
+        title: activeTab === "fonts" ? "设置 · 字体" : activeTab === "general" ? "设置 · 常规与默认视图" : "设置 · 快捷键",
         className: "dialog-settings",
         wide: true,
         content,
@@ -32909,7 +33243,75 @@ ${annotation}` : annotation;
   function installFeatures(controller) {
     const { store, assets, dialog, toast } = controller;
     let unsubWorkspace = null;
+    let unsubStoreAutoSave = null;
     let helpCloseObserver = null;
+    let autoSaveFileTimer = null;
+    let autoSavingFile = false;
+    let pendingDraftToastReminder = false;
+    const AUTO_SAVE_FILE_DEBOUNCE_MS = 1500;
+    function cancelAutoSaveFileTimer() {
+      if (autoSaveFileTimer !== null) {
+        clearTimeout(autoSaveFileTimer);
+        autoSaveFileTimer = null;
+      }
+    }
+    function isAutoSaveOn() {
+      return workspace ? workspace.getSettings().preferences.autoSave !== false : true;
+    }
+    function canAutoSaveToHandle() {
+      return isAutoSaveOn() && fsio.hasHandle;
+    }
+    function scheduleAutoSaveFile() {
+      cancelAutoSaveFileTimer();
+      if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+      autoSaveFileTimer = setTimeout(() => {
+        autoSaveFileTimer = null;
+        void runAutoSaveFile();
+      }, AUTO_SAVE_FILE_DEBOUNCE_MS);
+    }
+    async function queryHandleWriteGranted(handle) {
+      if (!handle) return false;
+      const permHandle = handle;
+      if (typeof permHandle.queryPermission !== "function") return true;
+      try {
+        return await permHandle.queryPermission({ mode: "readwrite" }) === "granted";
+      } catch {
+        return false;
+      }
+    }
+    async function runAutoSaveFile() {
+      if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+      const granted = await queryHandleWriteGranted(fsio.handle);
+      if (!granted) {
+        drafts.schedule();
+        return;
+      }
+      autoSavingFile = true;
+      try {
+        const res = await fsio.save();
+        store.markSaved("file", void 0, res.savedRev);
+        await drafts.afterFileSave(res.savedRev);
+      } catch {
+        drafts.schedule();
+      } finally {
+        autoSavingFile = false;
+        if (canAutoSaveToHandle() && store.isDirty()) {
+          scheduleAutoSaveFile();
+        }
+      }
+    }
+    function maybeShowUnsavedDraftReminder(force = false) {
+      if (!isAutoSaveOn() || fsio.fileName || fsio.hasHandle) return;
+      if (!force && !pendingDraftToastReminder) return;
+      const toastEl = document.getElementById("toast");
+      const toastBusy = Boolean(toastEl?.classList.contains("is-visible"));
+      if (toastBusy || dialog.openCount > 0) {
+        pendingDraftToastReminder = true;
+        return;
+      }
+      pendingDraftToastReminder = false;
+      toast.show("当前项目尚未保存为本地文件，已自动保存至「草稿列表」");
+    }
     function reportError(title, err) {
       console.error(err);
       return dialog.alert({ title, message: errorMessage3(err) });
@@ -32965,9 +33367,26 @@ ${annotation}` : annotation;
       assets,
       dialog,
       toast,
-      merge: draftMerge
+      merge: draftMerge,
+      isAutoSaveEnabled: () => isAutoSaveOn(),
+      onAutoDraftWritten: (_record, firstInSession) => {
+        controller.topbarStatus.render();
+        if (!fsio.fileName && !fsio.hasHandle && isAutoSaveOn() && (firstInSession || pendingDraftToastReminder)) {
+          maybeShowUnsavedDraftReminder(firstInSession);
+        }
+      }
     });
     const draftList = createDraftListModal(drafts);
+    unsubStoreAutoSave = store.subscribe((info) => {
+      if (info.transient || info.origin === "io" || info.origin === "select") return;
+      if (!store.isDirty()) {
+        cancelAutoSaveFileTimer();
+        return;
+      }
+      if (canAutoSaveToHandle()) {
+        scheduleAutoSaveFile();
+      }
+    });
     let isOpening = false;
     async function openProjectFlow() {
       if (isOpening) return null;
@@ -33087,7 +33506,28 @@ ${annotation}` : annotation;
     let settingsModal;
     let helpModal;
     let print;
+    let prevAutoSaveOn = true;
     function syncSettingsUi(settings) {
+      const pref = settings.preferences;
+      store.setViewDefaults({
+        view: pref.defaultView,
+        connector: pref.defaultConnector,
+        theme: pref.defaultTheme
+      });
+      const nextAutoSaveOn = pref.autoSave !== false;
+      if (nextAutoSaveOn !== prevAutoSaveOn) {
+        prevAutoSaveOn = nextAutoSaveOn;
+        if (!nextAutoSaveOn) {
+          cancelAutoSaveFileTimer();
+          drafts.cancelPending();
+        } else if (store.isDirty()) {
+          if (fsio.hasHandle) {
+            scheduleAutoSaveFile();
+          } else {
+            drafts.schedule();
+          }
+        }
+      }
       fonts.applyTypographyCssVars(settings);
       void fonts.refresh(settings);
       controller.topbarStatus.syncShortcutTitles();
@@ -33181,7 +33621,9 @@ ${annotation}` : annotation;
         player.open(assetId, nodeId);
       },
       getFileName: () => fsio.fileName,
-      getDraftSavedHint: () => "",
+      getDraftSavedHint: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft ? "草稿含自动保存项目" : "",
+      getAutoSaveEnabled: () => isAutoSaveOn(),
+      getHasAutoDraft: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft,
       getShortcuts: () => workspace.getSettings().shortcuts,
       isOverlayOpen: () => player.isOpen || helpModal.isOpen,
       isPrintOpen: () => print.isOpen,
@@ -33219,9 +33661,38 @@ ${annotation}` : annotation;
       }
       queueMicrotask(runCheck);
     }
+    const btnAutoSaveToggle = document.getElementById("btn-autosave-toggle");
+    const onAutoSaveToggleClick = () => {
+      const nextOn = !isAutoSaveOn();
+      if (!nextOn) {
+        cancelAutoSaveFileTimer();
+        drafts.cancelPending();
+      }
+      void workspace.setAutoSaveQuick(nextOn).then((ok) => {
+        if (!ok) return;
+        controller.topbarStatus.render();
+        if (nextOn && !fsio.hasHandle && !fsio.fileName) {
+          toast.show("已开启自动保存：未保存为本地文件前，修改将自动存入「草稿列表」");
+        } else if (!nextOn) {
+          toast.show("已关闭自动保存，请记得手动按 Ctrl+S 保存");
+        }
+      });
+    };
+    btnAutoSaveToggle?.addEventListener("click", onAutoSaveToggleClick);
     const readyPromise = (async () => {
       try {
         await workspace.init();
+        const pref = workspace.getSettings().preferences;
+        store.setViewDefaults({
+          view: pref.defaultView,
+          connector: pref.defaultConnector,
+          theme: pref.defaultTheme
+        });
+        if (store.isInitialBlank() && !store.isDirty() && !fsio.fileName) {
+          store.setView(pref.defaultView);
+          store.setConnector(pref.defaultConnector);
+          store.setTheme(pref.defaultTheme);
+        }
         fonts.init();
         await fonts.ready();
         workspace.syncBanner();
@@ -33236,6 +33707,10 @@ ${annotation}` : annotation;
       }
     })();
     function destroy() {
+      cancelAutoSaveFileTimer();
+      btnAutoSaveToggle?.removeEventListener("click", onAutoSaveToggleClick);
+      unsubStoreAutoSave?.();
+      unsubStoreAutoSave = null;
       helpCloseObserver?.disconnect();
       helpCloseObserver = null;
       unsubWorkspace?.();

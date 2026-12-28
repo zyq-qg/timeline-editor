@@ -1,12 +1,27 @@
-import { DEFAULT_CONNECTOR, DEFAULT_NODE_THEME, FORMAT, VERSION } from '../constants.ts';
+import {
+  DEFAULT_CONNECTOR,
+  DEFAULT_NODE_THEME,
+  DEFAULT_VIEW_ORIENTATION,
+  FORMAT,
+  VERSION,
+  type ConnectorStyleId,
+  type NodeThemeId,
+  type ViewOrientation,
+} from '../constants.ts';
 import { cnNum, hasOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import type { Axis, Page, Project, ProjectContent, TimelineNode } from './types.ts';
 
+export interface ViewDefaults {
+  view?: ViewOrientation;
+  connector?: ConnectorStyleId;
+  theme?: NodeThemeId;
+}
+
 const MAX_TRAVERSAL_STEPS = 5_000_000;
 const TRAVERSAL_LIMIT_ERROR = '节点层级或数量超出安全上限，操作已中止';
 
-export function emptyProject(nowIso?: string): Project {
+export function emptyProject(nowIso?: string, viewDefaults?: ViewDefaults): Project {
   const now = nowIso || new Date().toISOString();
   const pageId = uid('pg');
   const axisId = uid('ax');
@@ -19,11 +34,11 @@ export function emptyProject(nowIso?: string): Project {
       updatedAt: now,
     },
     viewState: {
-      view: 'vertical',
+      view: viewDefaults?.view ?? DEFAULT_VIEW_ORIENTATION,
       activePage: pageId,
-      connector: DEFAULT_CONNECTOR,
+      connector: viewDefaults?.connector ?? DEFAULT_CONNECTOR,
       collapsed: {},
-      theme: DEFAULT_NODE_THEME,
+      theme: viewDefaults?.theme ?? DEFAULT_NODE_THEME,
       favoriteAxes: [],
     },
     assets: {},

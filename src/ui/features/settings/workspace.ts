@@ -61,6 +61,7 @@ export interface WorkspaceManager {
   authorize(): Promise<AppSettings>;
   readFromRoot(opts?: { create?: boolean }): Promise<AppSettings>;
   saveSettings(mutatorOrNext: AppSettings | SettingsMutator): Promise<boolean>;
+  setAutoSaveQuick(enabled: boolean): Promise<boolean>;
   ensureWritable(opts?: { allowRequest?: boolean; silent?: boolean }): Promise<boolean>;
   ensureFontsDir(dir?: FileSystemDirectoryHandle | null): Promise<FileSystemDirectoryHandle | null>;
   validateRoot(dir: FileSystemDirectoryHandle | null | undefined): Promise<FileSystemDirectoryHandle>;
@@ -618,6 +619,26 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     return task;
   }
 
+  async function setAutoSaveQuick(enabled: boolean): Promise<boolean> {
+    if (status === 'ready' && !invalidSettingsFile) {
+      return saveSettings((draft) => {
+        draft.preferences.autoSave = enabled;
+      });
+    }
+    mutationSeq++;
+    const next = normalizeAppSettings({
+      ...settings,
+      preferences: {
+        ...settings.preferences,
+        autoSave: enabled,
+      },
+    });
+    settings = next;
+    await saveWorkspaceSettingsSnapshot(serializeAppSettings(next));
+    applySettings(next, 'write');
+    return true;
+  }
+
   function handleBannerAction(): void {
     const task =
       status === 'pending' || status === 'denied' || (status === 'error' && handle)
@@ -700,6 +721,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     authorize,
     readFromRoot,
     saveSettings,
+    setAutoSaveQuick,
     ensureWritable,
     ensureFontsDir: (dir) => ensureFontsDir(dir ?? handle),
     validateRoot,

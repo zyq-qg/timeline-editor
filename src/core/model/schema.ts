@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { FORMAT, LINK_TYPES, VERSION, type LinkType } from '../constants.ts';
 import { sanitizeWebTarget } from '../markdown/escape.ts';
-import { connectorStyle, nodeThemeId } from '../utils/color.ts';
+import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
 import { cnNum, ext, guessMime, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import { emptyProject, findAxis } from './tree.ts';
@@ -424,7 +424,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     : isPlainObject(raw.settings)
       ? raw.settings
       : {};
-  const view = rawView.view === 'horizontal' ? 'horizontal' : 'vertical';
+  const view = viewOrientation(rawView.view);
   const connector = connectorStyle(rawView.connector);
   const theme = nodeThemeId(rawView.theme);
   const rawActivePage = asString(rawView.activePage, '');

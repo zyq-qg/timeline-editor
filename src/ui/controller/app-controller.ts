@@ -57,6 +57,8 @@ export interface AppFeatures {
   openMediaPreview(assetId: string, nodeId?: string): void;
   getFileName(): string;
   getDraftSavedHint(): string;
+  getAutoSaveEnabled?(): boolean;
+  getHasAutoDraft?(): boolean;
   getShortcuts(): ShortcutBindings;
   isOverlayOpen(): boolean;
   isPrintOpen(): boolean;
@@ -165,6 +167,10 @@ export function createAppController(): AppController {
     features.getFileName ? features.getFileName() : '';
   const getDraftSavedHint = (): string =>
     features.getDraftSavedHint ? features.getDraftSavedHint() : '';
+  const getAutoSaveEnabled = (): boolean =>
+    features.getAutoSaveEnabled ? features.getAutoSaveEnabled() : true;
+  const getHasAutoDraft = (): boolean =>
+    features.getHasAutoDraft ? features.getHasAutoDraft() : false;
   const isPrintOpen = (): boolean => {
     if (features.isPrintOpen) return features.isPrintOpen();
     return Boolean(printPreviewEl && !printPreviewEl.hidden);
@@ -544,6 +550,8 @@ export function createAppController(): AppController {
     assets,
     getFileName,
     getDraftSavedHint,
+    getAutoSaveEnabled,
+    getHasAutoDraft,
     getShortcuts,
     getZoomPercent: () => Math.round(canvasView ? canvasView.zoom.get() * 100 : 100),
   });

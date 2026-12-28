@@ -206,20 +206,22 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
     const page = store.activePage();
     const orientation = store.viewState.view;
+    const renderOrientation: 'vertical' | 'horizontal' =
+      orientation === 'horizontal' ? 'horizontal' : 'vertical';
     canvasEl.dataset.orientation = orientation;
 
     nodeElMap.clear();
 
     const wrap = h('div', {
-      class: `axes axes-${orientation}`,
+      class: `axes axes-${renderOrientation}`,
       dataset: { orientation },
     });
 
     for (const axis of page.axes) {
-      wrap.appendChild(renderAxis(axis, orientation));
+      wrap.appendChild(renderAxis(axis, renderOrientation));
     }
 
-    const unfiled = renderUnfiled(page, orientation);
+    const unfiled = renderUnfiled(page, renderOrientation);
     if (unfiled) wrap.appendChild(unfiled);
 
     wrap.appendChild(

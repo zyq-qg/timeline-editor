@@ -1,4 +1,13 @@
 import * as v from 'valibot';
+import {
+  DEFAULT_CONNECTOR,
+  DEFAULT_NODE_THEME,
+  DEFAULT_VIEW_ORIENTATION,
+  type ConnectorStyleId,
+  type NodeThemeId,
+  type ViewOrientation,
+} from '../constants.ts';
+import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import {
   SHORTCUT_ACTIONS,
@@ -72,6 +81,20 @@ export interface OnboardingSettings {
   helpSeen: boolean;
 }
 
+export interface PreferencesSettings {
+  autoSave: boolean;
+  defaultView: ViewOrientation;
+  defaultConnector: ConnectorStyleId;
+  defaultTheme: NodeThemeId;
+}
+
+export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
+  autoSave: true,
+  defaultView: DEFAULT_VIEW_ORIENTATION,
+  defaultConnector: DEFAULT_CONNECTOR,
+  defaultTheme: DEFAULT_NODE_THEME,
+};
+
 export interface AppSettings {
   schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
   shortcuts: ShortcutBindings;
@@ -80,6 +103,7 @@ export interface AppSettings {
   };
   fonts: FontEntry[];
   onboarding: OnboardingSettings;
+  preferences: PreferencesSettings;
 }
 
 export interface PrintTypographyPt {
@@ -185,6 +209,7 @@ export function defaultAppSettings(): AppSettings {
     typography: { roles: defaultTypography() },
     fonts: [],
     onboarding: { helpSeen: false },
+    preferences: { ...DEFAULT_PREFERENCES },
   };
 }
 
@@ -281,6 +306,9 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   // 3. onboarding
   const rawOnboarding = isPlainObject(obj.onboarding) ? obj.onboarding : {};
 
+  // 4. preferences
+  const rawPref = isPlainObject(obj.preferences) ? obj.preferences : {};
+
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     shortcuts,
@@ -288,6 +316,13 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
     fonts: normalizeFonts(obj.fonts),
     onboarding: {
       helpSeen: rawOnboarding.helpSeen === true,
+    },
+    preferences: {
+      autoSave:
+        typeof rawPref.autoSave === 'boolean' ? rawPref.autoSave : DEFAULT_PREFERENCES.autoSave,
+      defaultView: viewOrientation(rawPref.defaultView),
+      defaultConnector: connectorStyle(rawPref.defaultConnector),
+      defaultTheme: nodeThemeId(rawPref.defaultTheme),
     },
   };
 }

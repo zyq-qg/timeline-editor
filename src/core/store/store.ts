@@ -15,7 +15,7 @@ import {
   type ViewOrientation,
 } from '../constants.ts';
 import { bus } from '../utils/bus.ts';
-import { connectorStyle, nodeThemeId } from '../utils/color.ts';
+import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import { normalizeProject } from '../model/schema.ts';
@@ -39,6 +39,7 @@ import {
   unfiledContainerId,
   type FoundAxis,
   type NodeLocation,
+  type ViewDefaults,
 } from '../model/tree.ts';
 import type {
   ClipboardData,
@@ -157,6 +158,7 @@ export function createStore() {
   const undoStack: UndoEntry[] = [];
   const redoStack: UndoEntry[] = [];
 
+  let viewDefaults: ViewDefaults = {};
   let nextRev = 1;
   let currentRev = 0;
   let savedRev = 0;
@@ -842,14 +844,35 @@ export function createStore() {
   }
 
   function setView(view: ViewOrientation): boolean {
-    if ((view !== 'vertical' && view !== 'horizontal') || viewState.view === view) return false;
+    if (
+      (view !== 'vertical' && view !== 'horizontal' && view !== 'fishbone') ||
+      viewState.view === view
+    ) {
+      return false;
+    }
     viewState.view = view;
+    const label =
+      view === 'horizontal'
+        ? '切换为横向'
+        : view === 'fishbone'
+          ? '切换为鱼骨图'
+          : '切换为纵向';
     emit({
-      label: view === 'horizontal' ? '切换为横向' : '切换为纵向',
+      label,
       origin: 'view',
       transient: true,
     });
     return true;
+  }
+
+  function setViewDefaults(defaults: ViewDefaults): void {
+    viewDefaults = {
+      ...(defaults.view !== undefined ? { view: viewOrientation(defaults.view) } : {}),
+      ...(defaults.connector !== undefined
+        ? { connector: connectorStyle(defaults.connector) }
+        : {}),
+      ...(defaults.theme !== undefined ? { theme: nodeThemeId(defaults.theme) } : {}),
+    };
   }
 
   function setConnector(style: ConnectorStyleId | string): boolean {
@@ -1097,8 +1120,8 @@ export function createStore() {
     return warnings;
   }
 
-  function reset(): void {
-    const fresh = emptyProject();
+  function reset(overrideDefaults?: ViewDefaults): void {
+    const fresh = emptyProject(undefined, overrideDefaults ?? viewDefaults);
     content = extractContent(fresh);
     viewState = cloneViewState(fresh.viewState);
     selection = { nodeId: null, nodeIds: [], axisId: null };
@@ -1231,6 +1254,7 @@ export function createStore() {
     toggleCollapse,
     setActivePage,
     setView,
+    setViewDefaults,
     setConnector,
     getTheme,
     setTheme,

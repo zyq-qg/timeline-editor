@@ -19,6 +19,8 @@ export interface TopbarStatusOptions {
   assets: AssetRuntimeProvider;
   getFileName: () => string;
   getDraftSavedHint?: () => string;
+  getAutoSaveEnabled?: () => boolean;
+  getHasAutoDraft?: () => boolean;
   getShortcuts: () => ShortcutBindings;
   getZoomPercent: () => number;
 }
@@ -51,7 +53,16 @@ function saveTipsHidden(hidden: boolean): void {
  * 所有顶栏按钮动态快捷键提示，以及 `#status` 汇总文案与 `.is-dirty` 标记。
  */
 export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusApi {
-  const { store, assets, getFileName, getDraftSavedHint, getShortcuts, getZoomPercent } = opts;
+  const {
+    store,
+    assets,
+    getFileName,
+    getDraftSavedHint,
+    getAutoSaveEnabled,
+    getHasAutoDraft,
+    getShortcuts,
+    getZoomPercent,
+  } = opts;
 
   const projectNameEl = document.getElementById('project-name');
   const btnNew = document.getElementById('btn-new') as HTMLButtonElement | null;
@@ -60,6 +71,9 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
   const btnFileSave = document.getElementById('btn-file-save') as HTMLButtonElement | null;
   const btnSaveAs = document.getElementById('btn-save-as') as HTMLButtonElement | null;
   const btnDrafts = document.getElementById('btn-drafts') as HTMLButtonElement | null;
+  const btnAutoSaveToggle = document.getElementById('btn-autosave-toggle') as HTMLButtonElement | null;
+  const autoSaveCheckMark = document.getElementById('autosave-check-mark');
+  const draftsAutoBadge = document.getElementById('drafts-auto-badge');
   const btnUndo = document.getElementById('btn-undo') as HTMLButtonElement | null;
   const btnRedo = document.getElementById('btn-redo') as HTMLButtonElement | null;
   const btnSearch = document.getElementById('btn-search') as HTMLButtonElement | null;
@@ -291,6 +305,18 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
     if (favoritesCountEl) {
       favoritesCountEl.textContent = String(favCount);
       favoritesCountEl.hidden = favCount === 0;
+    }
+
+    const autoSaveOn = getAutoSaveEnabled ? getAutoSaveEnabled() : true;
+    if (btnAutoSaveToggle) {
+      btnAutoSaveToggle.setAttribute('aria-checked', String(autoSaveOn));
+      btnAutoSaveToggle.classList.toggle('is-checked', autoSaveOn);
+    }
+    if (autoSaveCheckMark) {
+      autoSaveCheckMark.style.visibility = autoSaveOn ? 'visible' : 'hidden';
+    }
+    if (draftsAutoBadge) {
+      draftsAutoBadge.hidden = !(getHasAutoDraft ? getHasAutoDraft() : false);
     }
 
     const fileName = getFileName();

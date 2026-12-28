@@ -18,6 +18,11 @@ import {
   validateShortcutBinding,
 } from '../../src/core/settings/shortcuts.ts';
 import {
+  allowedConnectorsForView,
+  effectiveConnectorForView,
+  viewOrientation,
+} from '../../src/core/utils/color.ts';
+import {
   InvalidSettingsError,
   MAX_FONTS,
   MAX_FONT_BYTES,
@@ -172,6 +177,10 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
     const risky = validateShortcutBinding('project.new', 'Ctrl+N', bindings);
     assert.equal(risky.ok, true);
     if (risky.ok) assert.equal(risky.risky, true);
+    assert.equal(bindings['project.new'], 'Ctrl+Shift+P');
+    const newAction = SHORTCUT_ACTIONS.find((a) => a.id === 'project.new');
+    assert.equal(newAction?.defaultKey, 'Ctrl+Shift+P');
+    assert.equal(newAction?.risky, undefined);
   });
 
   it('settings：四角色排版夹紧、打印 pt 比例换算、字体上限过滤与 INVALID_SETTINGS 保护', () => {
@@ -245,7 +254,7 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       shortcuts: {
         'project.open': 'Ctrl+W',
         'project.save': 'A',
-        'project.saveAs': 'Ctrl+N',
+        'project.saveAs': 'Ctrl+Shift+P',
         'help.open': 'Ctrl+F',
       },
     });
@@ -287,5 +296,68 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
     assert.equal(typoNorm.typography.roles.ui.weight, 400);
     assert.equal(typoNorm.typography.roles.ui.lineHeight, 1.6);
     assert.equal(typoNorm.fonts.some((f) => f.id === 'ft_colon'), false);
+  });
+
+  it('viewOrientation / allowedConnectorsForView / effectiveConnectorForView / preferences / store.setViewDefaults', () => {
+    assert.equal(viewOrientation('vertical'), 'vertical');
+    assert.equal(viewOrientation('horizontal'), 'horizontal');
+    assert.equal(viewOrientation('fishbone'), 'fishbone');
+    assert.equal(viewOrientation('unknown'), 'vertical');
+
+    assert.deepEqual(allowedConnectorsForView('vertical'), [
+      'curve',
+      'rounded',
+      'orthogonal',
+      'straight',
+    ]);
+    assert.deepEqual(allowedConnectorsForView('horizontal'), ['rounded', 'orthogonal']);
+    assert.deepEqual(allowedConnectorsForView('fishbone'), []);
+
+    assert.equal(effectiveConnectorForView('vertical', 'curve'), 'curve');
+    assert.equal(effectiveConnectorForView('horizontal', 'curve'), 'rounded');
+    assert.equal(effectiveConnectorForView('horizontal', 'orthogonal'), 'orthogonal');
+    assert.equal(effectiveConnectorForView('fishbone', 'straight'), 'straight');
+
+    const prefDef = defaultAppSettings().preferences;
+    assert.deepEqual(prefDef, {
+      autoSave: true,
+      defaultView: 'vertical',
+      defaultConnector: 'curve',
+      defaultTheme: 'default',
+    });
+
+    const prefNorm = normalizeAppSettings({
+      preferences: {
+        autoSave: false,
+        defaultView: 'fishbone',
+        defaultConnector: 'orthogonal',
+        defaultTheme: 'ocean',
+      },
+    });
+    assert.deepEqual(prefNorm.preferences, {
+      autoSave: false,
+      defaultView: 'fishbone',
+      defaultConnector: 'orthogonal',
+      defaultTheme: 'ocean',
+    });
+
+    const prefFallback = normalizeAppSettings({
+      preferences: {
+        autoSave: 'yes',
+        defaultView: 'invalid',
+        defaultConnector: 'invalid',
+        defaultTheme: 'invalid',
+      },
+    });
+    assert.deepEqual(prefFallback.preferences, prefDef);
+
+    const s = createStore();
+    s.setViewDefaults({ view: 'horizontal', connector: 'orthogonal', theme: 'forest' });
+    s.reset();
+    assert.equal(s.viewState.view, 'horizontal');
+    assert.equal(s.viewState.connector, 'orthogonal');
+    assert.equal(s.viewState.theme, 'forest');
+    assert.equal(s.setView('fishbone'), true);
+    assert.equal(s.viewState.view, 'fishbone');
   });
 });

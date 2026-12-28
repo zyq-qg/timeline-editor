@@ -2,9 +2,12 @@ import {
   CONNECTOR_STYLES,
   DEFAULT_CONNECTOR,
   DEFAULT_NODE_THEME,
+  DEFAULT_VIEW_ORIENTATION,
   NODE_THEMES,
+  VIEW_ORIENTATIONS,
   type ConnectorStyleId,
   type NodeThemeId,
+  type ViewOrientation,
 } from '../constants.ts';
 
 export function nodeThemeId(value: unknown): NodeThemeId {
@@ -56,4 +59,31 @@ export function shade(hex: string, amount: number): string {
 export function connectorStyle(value: unknown): ConnectorStyleId {
   const found = CONNECTOR_STYLES.find((s) => s.id === value);
   return found ? found.id : DEFAULT_CONNECTOR;
+}
+
+export function viewOrientation(value: unknown): ViewOrientation {
+  const found = VIEW_ORIENTATIONS.find((v) => v.id === value);
+  return found ? found.id : DEFAULT_VIEW_ORIENTATION;
+}
+
+const VERTICAL_CONNECTORS: readonly ConnectorStyleId[] = [
+  'curve',
+  'rounded',
+  'orthogonal',
+  'straight',
+];
+const HORIZONTAL_CONNECTORS: readonly ConnectorStyleId[] = ['rounded', 'orthogonal'];
+const FISHBONE_CONNECTORS: readonly ConnectorStyleId[] = [];
+
+export function allowedConnectorsForView(view: ViewOrientation): readonly ConnectorStyleId[] {
+  if (view === 'horizontal') return HORIZONTAL_CONNECTORS;
+  if (view === 'fishbone') return FISHBONE_CONNECTORS;
+  return VERTICAL_CONNECTORS;
+}
+
+export function effectiveConnectorForView(view: ViewOrientation, style: unknown): ConnectorStyleId {
+  if (view === 'horizontal') {
+    return style === 'orthogonal' ? 'orthogonal' : 'rounded';
+  }
+  return connectorStyle(style);
 }
