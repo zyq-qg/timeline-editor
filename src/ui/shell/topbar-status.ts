@@ -82,6 +82,7 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
   const searchKbdHint = document.getElementById('search-kbd-hint');
   const btnVertical = document.getElementById('btn-vertical') as HTMLButtonElement | null;
   const btnHorizontal = document.getElementById('btn-horizontal') as HTMLButtonElement | null;
+  const btnFishbone = document.getElementById('btn-fishbone') as HTMLButtonElement | null;
   const selConnector = document.getElementById('sel-connector') as HTMLSelectElement | null;
   const fileMenuPopover = document.getElementById('file-menu-popover');
   const viewMenuPopover = document.getElementById('view-menu-popover');
@@ -272,6 +273,10 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       btnHorizontal.classList.toggle('is-active', view === 'horizontal');
       btnHorizontal.setAttribute('aria-pressed', String(view === 'horizontal'));
     }
+    if (btnFishbone) {
+      btnFishbone.classList.toggle('is-active', view === 'fishbone');
+      btnFishbone.setAttribute('aria-pressed', String(view === 'fishbone'));
+    }
 
     const allowed = allowedConnectorsForView(view);
     const activeConnector = effectiveConnectorForView(view, store.viewState.connector);
@@ -290,7 +295,10 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       const fixedNote = viewMenuPopover.querySelector<HTMLElement>('#connector-fixed-note');
       if (allowed.length === 0) {
         if (grid) grid.hidden = true;
-        if (fixedNote) fixedNote.hidden = false;
+        if (fixedNote) {
+          fixedNote.textContent = '鱼骨斜折线（鱼骨图固定样式）';
+          fixedNote.hidden = false;
+        }
       } else {
         if (grid) grid.hidden = false;
         if (fixedNote) fixedNote.hidden = true;

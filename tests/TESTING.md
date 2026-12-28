@@ -14,7 +14,7 @@
 | `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts) | `R-01`, `R-02`, `R-03`, `R-07.4`, `R-10.4`, `R-13.1~13.2` | 不支持（纯 `node --test`） |
 | `unit-zip` | Node 单元 | [unit/unit-zip.test.ts](unit/unit-zip.test.ts) | `R-09.1` | 不支持（纯 `node --test`） |
 | `unit-markdown` | Node 单元 | [unit/unit-markdown.test.ts](unit/unit-markdown.test.ts) | `R-11.1~11.4` | 不支持（纯 `node --test`） |
-| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | `R-04.1~04.5`, `R-05.2`, `R-05.4` | `layout`, `connectors`, `alt`, `zoom`, `unfiled` |
+| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | `R-04.1~04.5`, `R-05.2`, `R-05.4` | `layout`, `connectors`, `alt`, `zoom`, `unfiled`（含 `fishbone` 鱼骨图覆盖） |
 | `e2e-editing` | 浏览器 E2E | [e2e/e2e-editing.ts](e2e/e2e-editing.ts) | `R-02.6~02.9`, `R-03.1~03.6`, `R-05.1`, `R-07.1~07.3` | `crud`, `rename`, `multiselect`, `paste`, `delete`, `tabs-menus` |
 | `e2e-dnd` | 浏览器 E2E | [e2e/e2e-dnd.ts](e2e/e2e-dnd.ts) | `R-05.3` | `sort`, `autoscroll` |
 | `e2e-panel-focus` | 浏览器 E2E | [e2e/e2e-panel-focus.ts](e2e/e2e-panel-focus.ts) | `R-06.1~06.4` | `panel`, `repaint`, `focus`, `hint`, `perf` |
@@ -24,7 +24,7 @@
 | `e2e-drafts-merge` | 浏览器 E2E | [e2e/e2e-drafts-merge.ts](e2e/e2e-drafts-merge.ts) | `R-10.1~10.5` | `lifecycle`, `list`, `startup`, `merge`, `backup` |
 | `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | `R-11.1~11.4` | `export`, `precheck`, `import`, `roundtrip` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | `R-12.1~12.2` | `print`, `png` |
-| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | `R-13.1~13.4` | `workspace`, `shortcuts`, `fonts`, `help` |
+| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | `R-13.1~13.4` | `workspace`, `general`, `shortcuts`, `fonts`, `help` |
 | `stress` | 压力测试 | [e2e/stress.ts](e2e/stress.ts) | `1500 步随机操作 / 3000 层深树 / 2000 节点 <16ms 局部重绘` | `fuzz`, `limits`, `perf` |
 
 ---

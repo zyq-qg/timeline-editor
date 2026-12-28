@@ -1,4 +1,10 @@
-import { branchColor, type Axis, type Page, type TimelineStore } from '../../core/index.ts';
+import {
+  branchColor,
+  type Axis,
+  type Page,
+  type TimelineStore,
+  type ViewOrientation,
+} from '../../core/index.ts';
 import { h } from '../dom.ts';
 import type { AssetRuntimeProvider, UiActionHooks } from '../types.ts';
 import { createConnectors, type ConnectorsController } from './connectors.ts';
@@ -65,7 +71,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     store,
     () => zoom.get(),
     () => {
-      if (store.viewState.view === 'horizontal') {
+      if (store.viewState.view === 'horizontal' || store.viewState.view === 'fishbone') {
         relayoutActiveAxes();
         zoom.syncSizer();
       }
@@ -83,7 +89,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
   const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule());
 
-  function renderAxis(axis: Axis, orientation: 'vertical' | 'horizontal'): HTMLElement {
+  function renderAxis(axis: Axis, orientation: ViewOrientation): HTMLElement {
     const selected = store.selection.axisId === axis.id;
     const isFav = store.isFavoriteAxis(axis.id);
     const body = h(
@@ -190,7 +196,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     );
   }
 
-  function renderUnfiled(page: Page, orientation: 'vertical' | 'horizontal'): HTMLElement | null {
+  function renderUnfiled(page: Page, orientation: ViewOrientation): HTMLElement | null {
     const ids = page.unfiled;
     if (!ids || ids.length === 0) return null;
 
@@ -363,11 +369,282 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     }
   }
 
+  const COT60 = 1 / Math.sqrt(3);
+  const FISHBONE_SPINE_CLEARANCE = 38;
+  const FISHBONE_RIB_BRANCH_LEN = 44;
+  const FISHBONE_ROOT_TIP_LEAD = 32;
+  const FISHBONE_ROOT_TIP_GAP = 8;
+  const FISHBONE_MIN_RIB_DY = 68;
+  const FISHBONE_CHILD_ROW_GAP = 16;
+  const FISHBONE_HEAD_TO_FIRST_ATTACH = 42;
+  const FISHBONE_MIN_ATTACH_STEP = 64;
+  const FISHBONE_RIB_CLEARANCE = 44;
+  const FISHBONE_TOP_PAD = 24;
+  const FISHBONE_BOTTOM_PAD = 24;
+  const FISHBONE_RIGHT_PAD = 36;
+
+  function layoutFishboneAxis(axisEl: HTMLElement): void {
+    const headEl = axisEl.querySelector<HTMLElement>(':scope > .axis-head');
+    const bodyEl = axisEl.querySelector<HTMLElement>(':scope > .axis-body');
+    if (!headEl || !bodyEl) return;
+
+    const headW = headEl.offsetWidth;
+    const headH = headEl.offsetHeight;
+    const rootLis = Array.from(bodyEl.querySelectorAll<HTMLLIElement>(':scope > li.node-root'));
+
+    if (rootLis.length === 0) {
+      const emptyEl = bodyEl.querySelector<HTMLElement>(':scope > .axis-empty');
+      const emptyW = emptyEl ? emptyEl.offsetWidth : 0;
+      const emptyH = emptyEl ? emptyEl.offsetHeight : 0;
+      const totalH = Math.ceil(Math.max(headH, emptyH) + 32);
+      const totalW = Math.ceil(
+        headW + (emptyEl ? 44 + emptyW : 0) + FISHBONE_RIGHT_PAD
+      );
+      axisEl.style.width = `${totalW}px`;
+      axisEl.style.height = `${totalH}px`;
+      bodyEl.style.width = `${totalW}px`;
+      bodyEl.style.height = `${totalH}px`;
+      headEl.style.left = '0px';
+      headEl.style.top = '16px';
+      axisEl.dataset.spineY = String(Math.round(16 + headH / 2));
+      axisEl.dataset.backboneEndX = String(Math.round(headW + 44 + emptyW));
+      if (emptyEl) {
+        emptyEl.style.position = 'absolute';
+        emptyEl.style.left = `${Math.round(headW + 44)}px`;
+        emptyEl.style.top = '16px';
+      }
+      return;
+    }
+
+    interface FishboneChildRow {
+      childLi: HTMLLIElement;
+      rowW: number;
+      rowH: number;
+      rowTop: number;
+      localChildLeft: number;
+    }
+
+    interface FishboneBranch {
+      rootLi: HTMLLIElement;
+      card: HTMLElement;
+      childrenEl: HTMLElement | null;
+      childRows: FishboneChildRow[];
+      side: 'up' | 'down';
+      attachX: number;
+      localTipX: number;
+      localTipY: number;
+      localRootLeft: number;
+      localRootTop: number;
+      maxRight: number;
+      upExtent: number;
+      downExtent: number;
+    }
+
+    const branches: FishboneBranch[] = [];
+    let prevAttachX = headW;
+    const sideEnvelope: { up: number; down: number } = { up: headW, down: headW };
+    let maxUpExtent = headH / 2;
+    let maxDownExtent = headH / 2;
+    let maxRight = headW + 80;
+
+    for (let i = 0; i < rootLis.length; i++) {
+      const rootLi = rootLis[i]!;
+      const side: 'up' | 'down' = i % 2 === 0 ? 'up' : 'down';
+      rootLi.dataset.branchSide = side;
+
+      const card = directCardOf(rootLi);
+      if (!card) continue;
+      const rootW = card.offsetWidth;
+      const rootH = card.offsetHeight;
+      const hasOutsideTime = Boolean(card.querySelector(':scope > .node-time-outside'));
+      const childrenEl = rootLi.querySelector<HTMLElement>(':scope > .node-children');
+      const childLis = childrenEl
+        ? Array.from(childrenEl.children).filter(
+            (el): el is HTMLLIElement =>
+              el instanceof HTMLLIElement && el.classList.contains('node')
+          )
+        : [];
+
+      const measuredRows = childLis.map((childLi) => {
+        const rowW = childLi.offsetWidth;
+        const rowH = childLi.offsetHeight;
+        const cCard = directCardOf(childLi);
+        const cardCyOffset = cCard ? cCard.offsetTop + cCard.offsetHeight / 2 : rowH / 2;
+        return { childLi, rowW, rowH, cardCyOffset };
+      });
+
+      const stackH =
+        measuredRows.reduce((sum, r) => sum + r.rowH, 0) +
+        Math.max(0, measuredRows.length - 1) * FISHBONE_CHILD_ROW_GAP;
+
+      const childRows: FishboneChildRow[] = [];
+      let localTipX = 0;
+      let localTipY = 0;
+      let localRootLeft = 0;
+      let localRootTop = 0;
+      let localRootBottom = 0;
+      let localRootRight = 0;
+      let upExtent = 0;
+      let downExtent = 0;
+
+      if (side === 'up') {
+        let curTop = -(FISHBONE_SPINE_CLEARANCE + stackH);
+        for (const r of measuredRows) {
+          const rowTop = curTop;
+          const localCy = rowTop + r.cardCyOffset;
+          const dy = Math.max(0, -localCy);
+          const localChildLeft = dy * COT60 + FISHBONE_RIB_BRANCH_LEN;
+          childRows.push({
+            childLi: r.childLi,
+            rowW: r.rowW,
+            rowH: r.rowH,
+            rowTop,
+            localChildLeft,
+          });
+          curTop += r.rowH + FISHBONE_CHILD_ROW_GAP;
+        }
+        const ribTipDy =
+          childRows.length > 0
+            ? FISHBONE_SPINE_CLEARANCE + stackH + FISHBONE_ROOT_TIP_LEAD
+            : FISHBONE_MIN_RIB_DY;
+        localTipX = ribTipDy * COT60;
+        localTipY = -ribTipDy;
+        localRootTop = localTipY - FISHBONE_ROOT_TIP_GAP - rootH;
+        localRootBottom = localTipY - FISHBONE_ROOT_TIP_GAP;
+        const rootCenterX = (ribTipDy + FISHBONE_ROOT_TIP_GAP + rootH / 2) * COT60;
+        localRootLeft = rootCenterX - rootW / 2;
+        localRootRight = localRootLeft + rootW;
+        upExtent = Math.abs(localRootTop) + (hasOutsideTime ? 26 : 0);
+      } else {
+        let curTop = FISHBONE_SPINE_CLEARANCE;
+        for (const r of measuredRows) {
+          const rowTop = curTop;
+          const localCy = rowTop + r.cardCyOffset;
+          const dy = Math.max(0, localCy);
+          const localChildLeft = dy * COT60 + FISHBONE_RIB_BRANCH_LEN;
+          childRows.push({
+            childLi: r.childLi,
+            rowW: r.rowW,
+            rowH: r.rowH,
+            rowTop,
+            localChildLeft,
+          });
+          curTop += r.rowH + FISHBONE_CHILD_ROW_GAP;
+        }
+        const ribTipDy =
+          childRows.length > 0
+            ? FISHBONE_SPINE_CLEARANCE + stackH + FISHBONE_ROOT_TIP_LEAD
+            : FISHBONE_MIN_RIB_DY;
+        localTipX = ribTipDy * COT60;
+        localTipY = ribTipDy;
+        localRootTop = localTipY + FISHBONE_ROOT_TIP_GAP;
+        localRootBottom = localTipY + FISHBONE_ROOT_TIP_GAP + rootH;
+        const rootCenterX = (ribTipDy + FISHBONE_ROOT_TIP_GAP + rootH / 2) * COT60;
+        localRootLeft = rootCenterX - rootW / 2;
+        localRootRight = localRootLeft + rootW;
+        downExtent = localRootBottom + (hasOutsideTime ? 26 : 0);
+      }
+
+      // Parallel 60° envelope guarantees zero overlap/crossing between branches
+      let localMaxProj = 0;
+      let localMinProj = 0;
+      const includeBox = (left: number, right: number, top: number, bottom: number): void => {
+        const minDistToSpine = side === 'up' ? Math.max(0, -bottom) : Math.max(0, top);
+        const maxDistToSpine = side === 'up' ? Math.max(0, -top) : Math.max(0, bottom);
+        const projMax = right - minDistToSpine * COT60;
+        const projMin = left - maxDistToSpine * COT60;
+        if (projMax > localMaxProj) localMaxProj = projMax;
+        if (projMin < localMinProj) localMinProj = projMin;
+      };
+      includeBox(localRootLeft, localRootRight, localRootTop, localRootBottom);
+      for (const r of childRows) {
+        includeBox(r.localChildLeft, r.localChildLeft + r.rowW, r.rowTop, r.rowTop + r.rowH);
+      }
+
+      const fromPrev =
+        i === 0
+          ? headW + FISHBONE_HEAD_TO_FIRST_ATTACH
+          : prevAttachX + FISHBONE_MIN_ATTACH_STEP;
+      const fromSameSide =
+        sideEnvelope[side] > headW
+          ? sideEnvelope[side] - Math.min(0, localMinProj) + FISHBONE_RIB_CLEARANCE
+          : 0;
+      const attachX = Math.max(fromPrev, fromSameSide);
+
+      prevAttachX = attachX;
+      sideEnvelope[side] = Math.max(sideEnvelope[side], attachX + localMaxProj);
+
+      let branchMaxRight = attachX + localRootRight;
+      for (const r of childRows) {
+        const rr = attachX + r.localChildLeft + r.rowW;
+        if (rr > branchMaxRight) branchMaxRight = rr;
+      }
+      if (branchMaxRight > maxRight) maxRight = branchMaxRight;
+      if (upExtent > maxUpExtent) maxUpExtent = upExtent;
+      if (downExtent > maxDownExtent) maxDownExtent = downExtent;
+
+      branches.push({
+        rootLi,
+        card,
+        childrenEl,
+        childRows,
+        side,
+        attachX,
+        localTipX,
+        localTipY,
+        localRootLeft,
+        localRootTop,
+        maxRight: branchMaxRight,
+        upExtent,
+        downExtent,
+      });
+    }
+
+    const spineY = Math.ceil(FISHBONE_TOP_PAD + maxUpExtent);
+    const totalH = Math.ceil(spineY + maxDownExtent + FISHBONE_BOTTOM_PAD);
+    const backboneEndX = Math.round(Math.max(prevAttachX + 80, maxRight));
+    const totalW = Math.ceil(Math.max(maxRight, backboneEndX) + FISHBONE_RIGHT_PAD);
+
+    axisEl.style.width = `${totalW}px`;
+    axisEl.style.height = `${totalH}px`;
+    bodyEl.style.width = `${totalW}px`;
+    bodyEl.style.height = `${totalH}px`;
+    headEl.style.left = '0px';
+    headEl.style.top = `${Math.round(spineY - headH / 2)}px`;
+    axisEl.dataset.spineY = String(spineY);
+    axisEl.dataset.backboneEndX = String(backboneEndX);
+
+    for (const b of branches) {
+      b.rootLi.dataset.ribAttachX = String(Math.round(b.attachX * 10) / 10);
+      b.rootLi.dataset.ribTipX = String(Math.round((b.attachX + b.localTipX) * 10) / 10);
+      b.rootLi.dataset.ribTipY = String(Math.round((spineY + b.localTipY) * 10) / 10);
+
+      b.card.style.left = `${Math.round(b.attachX + b.localRootLeft)}px`;
+      b.card.style.top = `${Math.round(spineY + b.localRootTop)}px`;
+
+      if (b.childrenEl) {
+        b.childrenEl.style.left = '0px';
+        b.childrenEl.style.top = '0px';
+        for (const r of b.childRows) {
+          r.childLi.style.left = `${Math.round(b.attachX + r.localChildLeft)}px`;
+          r.childLi.style.top = `${Math.round(spineY + r.rowTop)}px`;
+        }
+      }
+    }
+  }
+
   function relayoutActiveAxes(): void {
-    if (store.viewState.view !== 'horizontal') return;
-    const axes = canvasEl.querySelectorAll<HTMLElement>('.axis-horizontal:not(.axis-unfiled)');
-    for (let i = 0; i < axes.length; i++) {
-      layoutHorizontalAxis(axes[i]!);
+    const view = store.viewState.view;
+    if (view === 'horizontal') {
+      const axes = canvasEl.querySelectorAll<HTMLElement>('.axis-horizontal:not(.axis-unfiled)');
+      for (let i = 0; i < axes.length; i++) {
+        layoutHorizontalAxis(axes[i]!);
+      }
+    } else if (view === 'fishbone') {
+      const axes = canvasEl.querySelectorAll<HTMLElement>('.axis-fishbone:not(.axis-unfiled)');
+      for (let i = 0; i < axes.length; i++) {
+        layoutFishboneAxis(axes[i]!);
+      }
     }
   }
 
@@ -376,30 +653,31 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     rename.commitActive();
 
     const page = store.activePage();
-    const orientation = store.viewState.view;
-    const renderOrientation: 'vertical' | 'horizontal' =
-      orientation === 'horizontal' ? 'horizontal' : 'vertical';
+    const orientation: ViewOrientation = store.viewState.view;
     canvasEl.dataset.orientation = orientation;
 
     nodeElMap.clear();
 
     const wrap = h('div', {
-      class: `axes axes-${renderOrientation}`,
+      class: `axes axes-${orientation}`,
       dataset: { orientation },
     });
 
     for (const axis of page.axes) {
-      wrap.appendChild(renderAxis(axis, renderOrientation));
+      wrap.appendChild(renderAxis(axis, orientation));
     }
 
-    const unfiled = renderUnfiled(page, renderOrientation);
+    const unfiled = renderUnfiled(page, orientation);
     if (unfiled) wrap.appendChild(unfiled);
 
     wrap.appendChild(
       h(
         'button',
         {
-          class: orientation === 'horizontal' ? 'add-axis add-axis-inline' : 'add-axis',
+          class:
+            orientation === 'horizontal' || orientation === 'fishbone'
+              ? 'add-axis add-axis-inline'
+              : 'add-axis',
           type: 'button',
           title: '在当前页面增加一条同级时间轴',
           onclick: (event: MouseEvent) => {
@@ -413,7 +691,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
     const { stage } = zoom.ensureLayers();
     stage.replaceChildren(wrap);
-    if (renderOrientation === 'horizontal') {
+    if (orientation === 'horizontal' || orientation === 'fishbone') {
       relayoutActiveAxes();
     }
     zoom.syncSizer();
@@ -422,7 +700,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
   function patchNode(nodeId: string): boolean {
     const ok = patchNodeCard(cardCtx, nodeId);
-    if (ok && store.viewState.view === 'horizontal') {
+    if (ok && (store.viewState.view === 'horizontal' || store.viewState.view === 'fishbone')) {
       relayoutActiveAxes();
       zoom.syncSizer();
       connectors.schedule();

@@ -755,6 +755,9 @@ export function createAppController(): AppController {
     bindClick('btn-horizontal', () => {
       store.setView('horizontal');
     }),
+    bindClick('btn-fishbone', () => {
+      store.setView('fishbone');
+    }),
     bindClick('btn-zoom-out', () => {
       canvasView.zoom.zoomOut();
     }),

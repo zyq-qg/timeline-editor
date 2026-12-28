@@ -7,6 +7,7 @@ import {
 import { clear, svgEl } from '../dom.ts';
 
 const CORNER_RADIUS = 12;
+const COT60 = 1 / Math.sqrt(3);
 
 export interface ConnectorsController {
   refresh(): void;
@@ -442,6 +443,141 @@ export function createConnectors(
     }
   }
 
+  function drawFishboneAxis(
+    frag: DocumentFragment,
+    axisEl: HTMLElement,
+    ox: number,
+    oy: number,
+    scale: number
+  ): void {
+    const f = (n: number): number => Math.round(n * 10) / 10;
+    const headEl = axisEl.querySelector<HTMLElement>(':scope > .axis-head');
+    const bodyEl = axisEl.querySelector<HTMLElement>(':scope > .axis-body');
+    if (!headEl || !bodyEl) return;
+
+    const axisRect = axisEl.getBoundingClientRect();
+    const axisOffsetX = (axisRect.left - ox) / scale;
+    const axisOffsetY = (axisRect.top - oy) / scale;
+    const hr = headEl.getBoundingClientRect();
+    const headRight = (hr.right - ox) / scale;
+
+    const parsedSpineY = parseFloat(axisEl.dataset.spineY || '');
+    const spineYHost = Number.isFinite(parsedSpineY)
+      ? axisOffsetY + parsedSpineY
+      : (hr.top + hr.height / 2 - oy) / scale;
+
+    const parsedEndX = parseFloat(axisEl.dataset.backboneEndX || '');
+    const endXHost = Number.isFinite(parsedEndX)
+      ? axisOffsetX + parsedEndX
+      : (axisRect.right - ox) / scale;
+
+    // A) 连续灰色水平主骨干
+    if (endXHost > headRight) {
+      frag.appendChild(
+        svgEl('path', {
+          class: 'link link-fishbone-spine',
+          d: `M${f(headRight)} ${f(spineYHost)}L${f(endXHost)} ${f(spineYHost)}`,
+          stroke: '#8b9095',
+          'stroke-width': 2,
+          fill: 'none',
+        })
+      );
+    }
+
+    const rootLis = Array.from(bodyEl.querySelectorAll<HTMLLIElement>(':scope > li.node-root'));
+
+    // B) 60° 彩色主鱼骨 + C) 一级水平分支连线
+    for (let i = 0; i < rootLis.length; i++) {
+      const rootLi = rootLis[i]!;
+      const color = rootLi.style.getPropertyValue('--branch').trim() || '#cccccc';
+      const attachLocalX = parseFloat(rootLi.dataset.ribAttachX || '');
+      const tipLocalX = parseFloat(rootLi.dataset.ribTipX || '');
+      const tipLocalY = parseFloat(rootLi.dataset.ribTipY || '');
+      if (
+        !Number.isFinite(attachLocalX) ||
+        !Number.isFinite(tipLocalX) ||
+        !Number.isFinite(tipLocalY)
+      ) {
+        continue;
+      }
+
+      const attachX = axisOffsetX + attachLocalX;
+      const tipX = axisOffsetX + tipLocalX;
+      const tipY = axisOffsetY + tipLocalY;
+
+      frag.appendChild(
+        svgEl('path', {
+          class: 'link link-fishbone-rib',
+          d: `M${f(attachX)} ${f(spineYHost)}L${f(tipX)} ${f(tipY)}`,
+          stroke: color,
+          'stroke-width': 2,
+          fill: 'none',
+        })
+      );
+
+      const childrenEl = rootLi.querySelector<HTMLElement>(':scope > .node-children');
+      if (!childrenEl) continue;
+      for (let j = 0; j < childrenEl.children.length; j++) {
+        const li = childrenEl.children[j]!;
+        if (!li.classList.contains('node')) continue;
+        const cCard = directCardOf(li);
+        if (!cCard) continue;
+        const cr = cCard.getBoundingClientRect();
+        const cardLeft = (cr.left - ox) / scale;
+        const cy = (cr.top + cr.height / 2 - oy) / scale;
+        const ribX = attachX + Math.abs(cy - spineYHost) * COT60;
+        if (cardLeft > ribX) {
+          frag.appendChild(
+            svgEl('path', {
+              class: 'link link-fishbone-l1',
+              d: `M${f(ribX)} ${f(cy)}L${f(cardLeft)} ${f(cy)}`,
+              stroke: color,
+              'stroke-width': 2,
+              fill: 'none',
+            })
+          );
+        }
+      }
+    }
+
+    // D) 二级及以上固定鱼骨斜折线（忽略 store.viewState.connector 偏好）
+    const lists = axisEl.querySelectorAll('.node-children');
+    for (let i = 0; i < lists.length; i++) {
+      const list = lists[i]!;
+      const parentLi = list.parentElement;
+      if (!parentLi || parentLi.classList.contains('node-root')) continue;
+      const parentCard = directCardOf(parentLi);
+      if (!parentCard) continue;
+      const color = parentLi.style.getPropertyValue('--branch').trim() || '#cccccc';
+      const pr = parentCard.getBoundingClientRect();
+      const x1 = (pr.right - ox) / scale;
+      const y1 = (pr.top + pr.height / 2 - oy) / scale;
+      const children: Array<{ x2: number; y2: number }> = [];
+      for (let j = 0; j < list.children.length; j++) {
+        const li = list.children[j]!;
+        if (!li.classList.contains('node')) continue;
+        const card = directCardOf(li);
+        if (!card) continue;
+        const cr = card.getBoundingClientRect();
+        children.push({
+          x2: (cr.left - ox) / scale,
+          y2: (cr.top + cr.height / 2 - oy) / scale,
+        });
+      }
+      if (children.length > 0) {
+        frag.appendChild(
+          svgEl('path', {
+            class: 'link',
+            d: buildVerticalGroupPath('straight', x1, y1, children),
+            stroke: color,
+            'stroke-width': 2,
+            fill: 'none',
+          })
+        );
+      }
+    }
+  }
+
   function draw(): void {
     frame = 0;
     if (destroyed) return;
@@ -452,10 +588,15 @@ export function createConnectors(
     clear(currentSvg);
 
     const orientation = store.viewState.view;
+    const isFishbone =
+      orientation === 'fishbone' ||
+      canvasEl.dataset.orientation === 'fishbone' ||
+      host.classList.contains('axes-fishbone');
     const isHorizontal =
-      orientation === 'horizontal' ||
-      canvasEl.dataset.orientation === 'horizontal' ||
-      host.classList.contains('axes-horizontal');
+      !isFishbone &&
+      (orientation === 'horizontal' ||
+        canvasEl.dataset.orientation === 'horizontal' ||
+        host.classList.contains('axes-horizontal'));
     const style = isHorizontal
       ? effectiveConnectorForView('horizontal', store.viewState.connector)
       : connectorStyle(store.viewState.connector);
@@ -467,10 +608,12 @@ export function createConnectors(
     const axes = host.querySelectorAll<HTMLElement>('.axis');
     for (let i = 0; i < axes.length; i++) {
       const axisEl = axes[i]!;
-      if (isHorizontal && !axisEl.classList.contains('axis-unfiled')) {
+      if (isFishbone && !axisEl.classList.contains('axis-unfiled')) {
+        drawFishboneAxis(frag, axisEl, base.left, base.top, scale);
+      } else if (isHorizontal && !axisEl.classList.contains('axis-unfiled')) {
         drawHorizontalAxis(frag, axisEl, style, base.left, base.top, scale);
       } else {
-        drawAxis(currentSvg, frag, axisEl, true, style, base.left, base.top, scale);
+        drawAxis(currentSvg, frag, axisEl, true, isFishbone ? 'straight' : style, base.left, base.top, scale);
       }
     }
     currentSvg.appendChild(frag);

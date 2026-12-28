@@ -159,15 +159,16 @@ export function attachCanvasDnd(
     axisMarker = candidate;
   }
 
-  function isHorizontal(): boolean {
-    return canvasEl.dataset.orientation === 'horizontal';
+  function isHorizontalRootAxis(): boolean {
+    const o = canvasEl.dataset.orientation;
+    return o === 'horizontal' || o === 'fishbone';
   }
 
   function zoneOf(event: DragEvent, card: HTMLElement): 'before' | 'after' | 'inside' {
     const rect = card.getBoundingClientRect();
     const isRootCard = Boolean(card.parentElement?.classList.contains('node-root'));
     const ratio =
-      isHorizontal() && isRootCard
+      isHorizontalRootAxis() && isRootCard
         ? (event.clientX - rect.left) / Math.max(rect.width, 1)
         : (event.clientY - rect.top) / Math.max(rect.height, 1);
     if (ratio < EDGE_RATIO) return 'before';

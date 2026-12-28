@@ -993,6 +993,260 @@ async function runConnectorsSection(
     await page.evaluate("document.getElementById('btn-vertical').click(); return true;");
     await nextFrames(page);
   });
+
+  await suite.check('鱼骨图视图：60° 斜向分支上下交替、主骨干与固定斜折线、零重叠、折叠重排与 Ctrl+F 聚焦', async () => {
+    // 1) 切到鱼骨图不应标脏项目，隐藏连接线选项网格并显示固定提示
+    await page.evaluate(`
+      TL.store.reset();
+      TL.store.markSaved('file');
+      return true;
+    `);
+    await nextFrames(page);
+    await page.evaluate(`document.getElementById('btn-fishbone').click(); return true;`);
+    await nextFrames(page);
+
+    const viewState = await page.evaluate<{
+      view: string;
+      dirty: boolean;
+      gridHidden: boolean;
+      noteHidden: boolean;
+      noteText: string;
+      btnActive: boolean;
+      btnPressed: string | null;
+      orientationAttr: string | undefined;
+    }>(`
+      const grid = document.querySelector('#view-menu-popover .connector-grid');
+      const note = document.getElementById('connector-fixed-note');
+      const btn = document.getElementById('btn-fishbone');
+      return {
+        view: TL.store.viewState.view,
+        dirty: TL.store.isDirty(),
+        gridHidden: Boolean(grid && grid.hidden),
+        noteHidden: Boolean(note && note.hidden),
+        noteText: note ? note.textContent.trim() : '',
+        btnActive: Boolean(btn && btn.classList.contains('is-active')),
+        btnPressed: btn ? btn.getAttribute('aria-pressed') : null,
+        orientationAttr: document.getElementById('canvas').dataset.orientation,
+      };
+    `);
+    assert.strictEqual(viewState.view, 'fishbone');
+    assert.strictEqual(viewState.dirty, false, '切换到鱼骨图不应标脏项目');
+    assert.strictEqual(viewState.gridHidden, true, '鱼骨图应隐藏 .connector-grid');
+    assert.strictEqual(viewState.noteHidden, false, '鱼骨图应显示 #connector-fixed-note');
+    assert.strictEqual(viewState.noteText, '鱼骨斜折线（鱼骨图固定样式）');
+    assert.strictEqual(viewState.btnActive, true);
+    assert.strictEqual(viewState.btnPressed, 'true');
+    assert.strictEqual(viewState.orientationAttr, 'fishbone');
+
+    // 2) 构建 5 根节点鱼骨测试树
+    const tree = await page.evaluate<{
+      axisId: string;
+      roots: string[];
+      collapseTarget: string;
+    }>(`
+      const s = TL.store;
+      const axisId = s.activePage().axes[0].id;
+      const add = (parent, title) => {
+        const id = parent ? s.addChild(parent) : s.addNodeToAxis(axisId);
+        s.setField(id, 'title', title);
+        return id;
+      };
+      // Root 0 (up): 1 child
+      const r0 = add(null, '事件一');
+      add(r0, '子项 1-1');
+
+      // Root 1 (down): 2 children, 2nd has 1 grandchild
+      const r1 = add(null, '事件二');
+      add(r1, '子项 2-1');
+      const r1c2 = add(r1, '子项 2-2');
+      add(r1c2, '孙项 2-2-1');
+
+      // Root 2 (up): 3 children with 2, 3, 0 grandchildren
+      const r2 = add(null, '事件三');
+      const r2c1 = add(r2, '子项 3-1');
+      add(r2c1, '孙项 3-1-1');
+      add(r2c1, '孙项 3-1-2');
+      const r2c2 = add(r2, '子项 3-2');
+      add(r2c2, '孙项 3-2-1');
+      add(r2c2, '孙项 3-2-2');
+      add(r2c2, '孙项 3-2-3');
+      add(r2, '子项 3-3');
+
+      // Root 3 (down): 4 children
+      const r3 = add(null, '事件四');
+      for (let i = 1; i <= 4; i++) add(r3, '子项 4-' + i);
+
+      // Root 4 (up): 5 children with 3 grandchildren on 2nd
+      const r4 = add(null, '事件五');
+      add(r4, '子项 5-1');
+      const r4c2 = add(r4, '子项 5-2');
+      add(r4c2, '孙项 5-2-1');
+      add(r4c2, '孙项 5-2-2');
+      add(r4c2, '孙项 5-2-3');
+      add(r4, '子项 5-3');
+      add(r4, '子项 5-4');
+      add(r4, '子项 5-5');
+
+      s.setConnector('curve');
+      s.select(null);
+      return { axisId, roots: [r0, r1, r2, r3, r4], collapseTarget: r2c2 };
+    `);
+    await nextFrames(page, 3);
+
+    // 3) 校验主骨干、5 条 60° 斜向主骨、交替方向、外端根卡、水平 L1 连线、固定折线与零重叠
+    const geo = await page.evaluate<{
+      spineCount: number;
+      ribCount: number;
+      l1Count: number;
+      ribAnglesOk: boolean;
+      l1HorizontalOk: boolean;
+      sides: string[];
+      rootOutsideOk: boolean;
+      hasCurveCmd: boolean;
+      overlaps: string[];
+      r2TipYBefore: number;
+    }>(`
+      const parseLine = (d) => {
+        const m = /^M([\\d.-]+)\\s+([\\d.-]+)L([\\d.-]+)\\s+([\\d.-]+)$/.exec(d || '');
+        if (!m) return null;
+        return { x1: +m[1], y1: +m[2], x2: +m[3], y2: +m[4] };
+      };
+      const spines = Array.from(document.querySelectorAll('svg.links path.link-fishbone-spine'));
+      const ribs = Array.from(document.querySelectorAll('svg.links path.link-fishbone-rib'));
+      const l1s = Array.from(document.querySelectorAll('svg.links path.link-fishbone-l1'));
+      const allPaths = Array.from(document.querySelectorAll('svg.links path'));
+      const cot60 = 1 / Math.sqrt(3);
+
+      const ribAnglesOk = ribs.every((p) => {
+        const seg = parseLine(p.getAttribute('d'));
+        if (!seg) return false;
+        const dx = Math.abs(seg.x2 - seg.x1);
+        const dy = Math.abs(seg.y2 - seg.y1);
+        return dy > 0 && Math.abs(dx / dy - cot60) < 0.04;
+      });
+
+      const l1HorizontalOk = l1s.every((p) => {
+        const seg = parseLine(p.getAttribute('d'));
+        if (!seg) return false;
+        return Math.abs(seg.y2 - seg.y1) <= 0.5 && seg.x2 > seg.x1;
+      });
+
+      const hasCurveCmd = allPaths.some((p) => /[CQ]/i.test(p.getAttribute('d') || ''));
+
+      const rootLis = Array.from(document.querySelectorAll('.axis-fishbone > .axis-body > li.node-root'));
+      const sides = rootLis.map((li) => li.dataset.branchSide || '');
+      let rootOutsideOk = true;
+      for (let i = 0; i < rootLis.length; i++) {
+        const li = rootLis[i];
+        const card = li.querySelector(':scope > .node-card').getBoundingClientRect();
+        const childrenEl = li.querySelector(':scope > .node-children');
+        const childCards = childrenEl
+          ? Array.from(childrenEl.querySelectorAll(':scope > li.node > .node-card')).map((c) => c.getBoundingClientRect())
+          : [];
+        if (childCards.length === 0) continue;
+        if (li.dataset.branchSide === 'up') {
+          const minChildTop = Math.min(...childCards.map((r) => r.top));
+          if (card.bottom > minChildTop) rootOutsideOk = false;
+        } else {
+          const maxChildBottom = Math.max(...childCards.map((r) => r.bottom));
+          if (card.top < maxChildBottom) rootOutsideOk = false;
+        }
+      }
+
+      const cards = Array.from(document.querySelectorAll('.axis-fishbone .node-card')).map((c) => ({
+        id: c.dataset.nodeId,
+        r: c.getBoundingClientRect(),
+      }));
+      const overlaps = [];
+      for (let i = 0; i < cards.length; i++) {
+        for (let j = i + 1; j < cards.length; j++) {
+          const a = cards[i].r;
+          const b = cards[j].r;
+          const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ix > 1 && iy > 1) {
+            overlaps.push(cards[i].id + '<->' + cards[j].id);
+          }
+        }
+      }
+
+      return {
+        spineCount: spines.length,
+        ribCount: ribs.length,
+        l1Count: l1s.length,
+        ribAnglesOk,
+        l1HorizontalOk,
+        sides,
+        rootOutsideOk,
+        hasCurveCmd,
+        overlaps,
+        r2TipYBefore: parseFloat(rootLis[2].dataset.ribTipY || '0'),
+      };
+    `);
+
+    assert.strictEqual(geo.spineCount, 1, '应有 1 条灰色水平主骨干');
+    assert.strictEqual(geo.ribCount, 5, '应有 5 条彩色 60° 斜向主骨');
+    assert.strictEqual(geo.l1Count, 15, '应有 1+2+3+4+5=15 条一级水平连线');
+    assert.strictEqual(geo.ribAnglesOk, true, '所有主骨斜率应严格符合 60°');
+    assert.strictEqual(geo.l1HorizontalOk, true, '所有一级连线应水平向右');
+    assert.deepStrictEqual(geo.sides, ['up', 'down', 'up', 'down', 'up'], '顶层节点应按 up/down 交替展开');
+    assert.strictEqual(geo.rootOutsideOk, true, '根卡片应位于主骨外端（up 在子节点上方，down 在子节点下方）');
+    assert.strictEqual(geo.hasCurveCmd, false, '鱼骨图固定斜折线，即使设为 curve 也不应出现 C/Q 曲线命令');
+    assert.deepStrictEqual(geo.overlaps, [], `所有节点卡片之间不应存在重叠：${geo.overlaps.join(', ')}`);
+
+    // 4) 折叠一级分支后主骨长度与外端根卡位置动态重排
+    await page.evaluate(`TL.store.toggleCollapse(${JSON.stringify(tree.collapseTarget)}); return true;`);
+    await nextFrames(page, 3);
+    const afterCollapse = await page.evaluate<{ r2TipYAfter: number }>(`
+      const rootLis = Array.from(document.querySelectorAll('.axis-fishbone > .axis-body > li.node-root'));
+      return { r2TipYAfter: parseFloat(rootLis[2].dataset.ribTipY || '0') };
+    `);
+    assert.notStrictEqual(
+      Math.round(afterCollapse.r2TipYAfter),
+      Math.round(geo.r2TipYBefore),
+      '折叠一级分支后对应主骨终点 Y 应动态重排',
+    );
+
+    // 展开恢复
+    await page.evaluate(`TL.store.toggleCollapse(${JSON.stringify(tree.collapseTarget)}); return true;`);
+    await nextFrames(page, 3);
+
+    // 5) Ctrl+F 聚焦节点/时间轴
+    await page.evaluate(`TL.store.select(${JSON.stringify(tree.roots[4])}); return true;`);
+    await nextFrames(page);
+    await page.call('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'f',
+      code: 'KeyF',
+      modifiers: 2,
+      windowsVirtualKeyCode: 70,
+    });
+    await page.call('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'f',
+      code: 'KeyF',
+      modifiers: 2,
+      windowsVirtualKeyCode: 70,
+    });
+    await nextFrames(page);
+
+    const focusedNode = await page.evaluate<boolean>(`
+      const card = document.querySelector('li.node[data-node-id="${tree.roots[4]}"] > .node-card');
+      const canvas = document.getElementById('canvas');
+      if (!card || !canvas) return false;
+      const cr = card.getBoundingClientRect();
+      const vr = canvas.getBoundingClientRect();
+      return cr.right > vr.left && cr.left < vr.right && cr.bottom > vr.top && cr.top < vr.bottom;
+    `);
+    assert.strictEqual(focusedNode, true, '鱼骨图下按 Ctrl+F 应将选中节点聚焦到视口内');
+
+    await page.evaluate(`
+      TL.store.select(null, ${JSON.stringify(tree.axisId)});
+      TL.store.setView('vertical');
+      return true;
+    `);
+    await nextFrames(page);
+  });
 }
 
 async function runAltSection(
