@@ -171,7 +171,7 @@ async function runLayoutSection(
   page: CdpPage,
   ui: BrowserHelper,
 ): Promise<void> {
-  await suite.check('纵向视图：主轴 5px、止于末圆环圆心、19px 白底断轴、主轴到卡 44px', async () => {
+  await suite.check('纵向视图：主轴 5px、连续延伸至末节点底部、19px 白底断轴、主轴到卡 44px 无连线', async () => {
     const ids = await setupSamplePage(page);
     await page.evaluate(
       `TL.store.setField(${JSON.stringify(ids.a)}, 'body', '这一段正文比较长，会把卡片撑高。');` +
@@ -226,8 +226,8 @@ async function runLayoutSection(
       '标题与主轴间应留约 10px 间距',
     );
     assert.ok(
-      Math.abs(last.top + last.h - lastRing.cy) <= 0.6,
-      '主轴应止于最后一个圆环的圆心',
+      last.top + last.h >= lastRing.cy + lastRing.h / 2,
+      `主轴应连续延伸至末个顶层节点底部，实际 bottom=${last.top + last.h}, lastRingBottom=${lastRing.cy + lastRing.h / 2}`,
     );
 
     const sx = first.left + first.w / 2;
@@ -247,10 +247,138 @@ async function runLayoutSection(
         isSpinePixel(shot.at(sx, ring.cy - ring.h / 2 - 6)),
         '圆环上方应能看到主轴颜色',
       );
+      const gapMidX = (ring.cx + ring.w / 2 + ring.cardLeft) / 2;
+      assert.ok(
+        isWhitePixel(shot.at(gapMidX, ring.cy)),
+        `第 ${i + 1} 个圆环与根卡片之间 44px 留空不应有连线，实际 ${shot.at(gapMidX, ring.cy).join(',')}`,
+      );
     });
     assert.ok(
-      isWhitePixel(shot.at(sx, lastRing.cy + lastRing.h / 2 + 4)),
-      '主轴不应伸出最后一个圆环下方',
+      isSpinePixel(shot.at(sx, lastRing.cy + lastRing.h / 2 + 4)),
+      `主轴应继续延伸至末个圆环下方，实际 ${shot.at(sx, lastRing.cy + lastRing.h / 2 + 4).join(',')}`,
+    );
+  });
+
+  await suite.check('纵向视图：父节点随新增子节点及折叠/展开级联居中', async () => {
+    const ids = await page.evaluate<{
+      root: string;
+      c1: string;
+      c2: string;
+      c3: string;
+    }>(`
+      const s = TL.store;
+      s.reset();
+      s.setView('vertical');
+      const ax = s.activePage().axes[0].id;
+      const root = s.addNodeToAxis(ax);
+      s.setField(root, 'title', '根节点');
+      const c1 = s.addChild(root);
+      s.setField(c1, 'title', '分支一');
+      s.setField(s.addChild(c1), 'title', '孙1-1');
+      s.setField(s.addChild(c1), 'title', '孙1-2');
+      const c2 = s.addChild(root);
+      s.setField(c2, 'title', '分支二');
+      s.setField(s.addChild(c2), 'title', '孙2-1');
+      s.setField(s.addChild(c2), 'title', '孙2-2');
+      s.setField(s.addChild(c2), 'title', '孙2-3');
+      const c3 = s.addChild(root);
+      s.setField(c3, 'title', '叶子三');
+      s.select(null);
+      return { root, c1, c2, c3 };
+    `);
+    await nextFrames(page);
+
+    const measureCentered = () =>
+      page.evaluate<{
+        rootCy: number;
+        rootRingCy: number;
+        rootSubtreeMid: number;
+        c1Cy: number;
+        c1SubtreeMid: number;
+        c2Cy: number;
+        c2SubtreeMid: number;
+        c2Height: number;
+        c3Height: number;
+      }>(`
+        const info = (id) => {
+          const li = document.querySelector('li.node[data-node-id="' + id + '"]');
+          const card = li.querySelector(':scope > .node-card').getBoundingClientRect();
+          const list = li.querySelector(':scope > .node-children');
+          const lr = list ? list.getBoundingClientRect() : card;
+          return {
+            cy: card.top + card.height / 2,
+            height: card.height,
+            subtreeMid: lr.top + lr.height / 2,
+          };
+        };
+        const r = info(${JSON.stringify(ids.root)});
+        const c1 = info(${JSON.stringify(ids.c1)});
+        const c2 = info(${JSON.stringify(ids.c2)});
+        const c3 = info(${JSON.stringify(ids.c3)});
+        const anchor = document.querySelector('li.node[data-node-id="' + ${JSON.stringify(ids.root)} + '"] > .node-card > .node-anchor');
+        const ar = anchor.getBoundingClientRect();
+        const acs = getComputedStyle(anchor, '::before');
+        const rootRingCy = ar.top + parseFloat(acs.top) + parseFloat(acs.height) / 2;
+        return {
+          rootCy: r.cy,
+          rootRingCy,
+          rootSubtreeMid: r.subtreeMid,
+          c1Cy: c1.cy,
+          c1SubtreeMid: c1.subtreeMid,
+          c2Cy: c2.cy,
+          c2SubtreeMid: c2.subtreeMid,
+          c2Height: c2.height,
+          c3Height: c3.height,
+        };
+      `);
+
+    const expanded = await measureCentered();
+    assert.ok(
+      Math.abs(expanded.c1Cy - expanded.c1SubtreeMid) <= 2,
+      `branch1 应垂直居中于其子树（cardCy=${expanded.c1Cy}, subtreeMid=${expanded.c1SubtreeMid}）`,
+    );
+    assert.ok(
+      Math.abs(expanded.c2Cy - expanded.c2SubtreeMid) <= 2,
+      `branch2 应垂直居中于其子树（cardCy=${expanded.c2Cy}, subtreeMid=${expanded.c2SubtreeMid}）`,
+    );
+    assert.ok(
+      Math.abs(expanded.rootCy - expanded.rootSubtreeMid) <= 2,
+      `root 应垂直居中于其可见子树（cardCy=${expanded.rootCy}, subtreeMid=${expanded.rootSubtreeMid}）`,
+    );
+    assert.ok(
+      Math.abs(expanded.rootRingCy - expanded.rootCy) <= 1,
+      'root 主轴圆环应跟随卡片居中',
+    );
+
+    // 折叠 c2：c2 变回叶子高度，root 及其圆环应重新居中
+    await page.evaluate(`TL.store.toggleCollapse(${JSON.stringify(ids.c2)}); return true;`);
+    await nextFrames(page);
+    const collapsed = await measureCentered();
+    assert.ok(
+      Math.abs(collapsed.c2Height - collapsed.c3Height) <= 1,
+      '折叠后 branch2 应恢复为叶子高度',
+    );
+    assert.ok(
+      Math.abs(collapsed.rootCy - collapsed.rootSubtreeMid) <= 2,
+      `折叠后 root 应重新居中（cardCy=${collapsed.rootCy}, subtreeMid=${collapsed.rootSubtreeMid}）`,
+    );
+    assert.ok(
+      Math.abs(collapsed.rootRingCy - collapsed.rootCy) <= 1,
+      '折叠后 root 圆环应跟随卡片重新居中',
+    );
+    assert.notStrictEqual(
+      Math.round(collapsed.rootCy),
+      Math.round(expanded.rootCy),
+      '折叠不对称子树后 root 位置应随之移动',
+    );
+
+    // 展开 c2：应恢复到原居中位置
+    await page.evaluate(`TL.store.toggleCollapse(${JSON.stringify(ids.c2)}); return true;`);
+    await nextFrames(page);
+    const restored = await measureCentered();
+    assert.ok(
+      Math.abs(restored.rootCy - expanded.rootCy) <= 1,
+      `重新展开后 root 应恢复原居中位置（expanded=${expanded.rootCy}, restored=${restored.rootCy}）`,
     );
   });
 
@@ -593,8 +721,15 @@ async function runConnectorsSection(
   page: CdpPage,
 ): Promise<void> {
   await suite.check('4 种连接线样式切换生成有效 SVG path 且不标脏项目', async () => {
-    await setupSamplePage(page);
-    await page.evaluate("TL.store.markSaved('file'); return true;");
+    const ids = await setupSamplePage(page);
+    await page.evaluate(`
+      const s = TL.store;
+      const a2 = s.addChild(${JSON.stringify(ids.a)});
+      s.setField(a2, 'title', '甲-2');
+      s.select(null);
+      s.markSaved('file');
+      return true;
+    `);
     await nextFrames(page);
 
     const styles = ['curve', 'rounded', 'orthogonal', 'straight'] as const;
@@ -626,24 +761,31 @@ async function runConnectorsSection(
       assert.strictEqual(res.connector, style, `连接线样式应切换为 ${style}`);
       assert.strictEqual(res.dirty, false, `切换连接线样式 ${style} 不应把干净项目标脏`);
       assert.strictEqual(res.svgOk, true, '应渲染 <svg class="links connectors">');
-      assert.ok(res.pathCount >= 1, `${style} 样式下应生成连接线 path`);
+      assert.strictEqual(res.pathCount, 1, `${style} 样式下同一父节点应合并为 1 条分组总线 path`);
       assert.ok(res.d.startsWith('M'), `${style} 路径应以 M 开头，实际 ${res.d}`);
       pathsByStyle[style] = res.d;
     }
 
     assert.ok(pathsByStyle.curve!.includes('C'), 'curve 应包含三次贝塞尔指令 C');
     assert.ok(pathsByStyle.rounded!.includes('Q'), 'rounded 应包含圆角二次贝塞尔指令 Q');
+    assert.strictEqual(
+      (pathsByStyle.rounded!.match(/Q/g) ?? []).length,
+      2,
+      `rounded 2 个子节点应各只有 1 个圆角（共 2 个 Q，无双重出线弧），实际 ${pathsByStyle.rounded}`,
+    );
     assert.ok(
       !pathsByStyle.orthogonal!.includes('C') &&
         !pathsByStyle.orthogonal!.includes('Q') &&
-        (pathsByStyle.orthogonal!.match(/L/g) ?? []).length === 3,
-      `orthogonal 应为 3 段直线折线，实际 ${pathsByStyle.orthogonal}`,
+        (pathsByStyle.orthogonal!.match(/M/g) ?? []).length >= 4 &&
+        (pathsByStyle.orthogonal!.match(/L/g) ?? []).length >= 4,
+      `orthogonal 应由 M/L 组成 T 型总线与分支段，实际 ${pathsByStyle.orthogonal}`,
     );
     assert.ok(
       !pathsByStyle.straight!.includes('C') &&
         !pathsByStyle.straight!.includes('Q') &&
-        (pathsByStyle.straight!.match(/L/g) ?? []).length === 1,
-      `straight 应为单段直线，实际 ${pathsByStyle.straight}`,
+        (pathsByStyle.straight!.match(/M/g) ?? []).length === 3 &&
+        (pathsByStyle.straight!.match(/L/g) ?? []).length === 5,
+      `straight（斜折线）应包含水平主干 + 两条斜折并水平接入段，实际 ${pathsByStyle.straight}`,
     );
 
     const uniquePaths = new Set(Object.values(pathsByStyle));

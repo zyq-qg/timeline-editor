@@ -19764,6 +19764,89 @@ ${annotation}` : annotation;
     const s = across >= 0 ? 1 : -1;
     return `M${p(a1, c1)}L${p(mid - r2, c1)}Q${p(mid, c1)} ${p(mid, c1 + s * r2)}L${p(mid, c2 - s * r2)}Q${p(mid, c2)} ${p(mid + r2, c2)}L${p(a2, c2)}`;
   }
+  function buildVerticalGroupPath(style, x1, y1, children) {
+    if (children.length === 0) return "";
+    const f2 = (n3) => Math.round(n3 * 10) / 10;
+    if (children.length === 1 && Math.abs(children[0].y2 - y1) < 1) {
+      return `M${f2(x1)} ${f2(y1)}L${f2(children[0].x2)} ${f2(children[0].y2)}`;
+    }
+    const minX2 = Math.min(...children.map((c) => c.x2));
+    const dx = Math.max(0, minX2 - x1);
+    if (style === "straight") {
+      const stemX = x1 + Math.round(dx * 0.38);
+      const parts2 = [`M${f2(x1)} ${f2(y1)}L${f2(stemX)} ${f2(y1)}`];
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const { x2, y2 } = children[i2];
+        if (Math.abs(y2 - y1) < 1) {
+          parts2.push(`M${f2(stemX)} ${f2(y1)}L${f2(x2)} ${f2(y2)}`);
+        } else {
+          const lead = Math.round(Math.max(6, (x2 - stemX) * 0.32));
+          const elbowX = Math.max(stemX, x2 - lead);
+          parts2.push(`M${f2(stemX)} ${f2(y1)}L${f2(elbowX)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`);
+        }
+      }
+      return parts2.join("");
+    }
+    if (style === "curve") {
+      const stemX = x1 + Math.min(12, Math.round(dx * 0.28));
+      const parts2 = [];
+      if (stemX > x1) {
+        parts2.push(`M${f2(x1)} ${f2(y1)}L${f2(stemX)} ${f2(y1)}`);
+      }
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const { x2, y2 } = children[i2];
+        if (Math.abs(y2 - y1) < 1) {
+          parts2.push(`M${f2(stemX)} ${f2(y1)}L${f2(x2)} ${f2(y2)}`);
+        } else {
+          const midX = (stemX + x2) / 2;
+          parts2.push(`M${f2(stemX)} ${f2(y1)}C${f2(midX)} ${f2(y1)} ${f2(midX)} ${f2(y2)} ${f2(x2)} ${f2(y2)}`);
+        }
+      }
+      return parts2.join("");
+    }
+    if (style === "orthogonal") {
+      const trunkX2 = x1 + Math.round(dx * 0.54);
+      let busTop2 = y1;
+      let busBottom2 = y1;
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const y2 = children[i2].y2;
+        if (y2 < busTop2) busTop2 = y2;
+        if (y2 > busBottom2) busBottom2 = y2;
+      }
+      const parts2 = [`M${f2(x1)} ${f2(y1)}L${f2(trunkX2)} ${f2(y1)}`];
+      if (busBottom2 > busTop2) {
+        parts2.push(`M${f2(trunkX2)} ${f2(busTop2)}L${f2(trunkX2)} ${f2(busBottom2)}`);
+      }
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const { x2, y2 } = children[i2];
+        parts2.push(`M${f2(trunkX2)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`);
+      }
+      return parts2.join("");
+    }
+    const trunkX = x1 + Math.round(dx * 0.54);
+    const parts = [`M${f2(x1)} ${f2(y1)}L${f2(trunkX)} ${f2(y1)}`];
+    let busTop = y1;
+    let busBottom = y1;
+    for (let i2 = 0; i2 < children.length; i2++) {
+      const { x2, y2 } = children[i2];
+      if (Math.abs(y2 - y1) < 1) {
+        parts.push(`M${f2(trunkX)} ${f2(y1)}L${f2(x2)} ${f2(y2)}`);
+      } else {
+        const s = y2 > y1 ? 1 : -1;
+        const r2 = Math.max(0, Math.min(CORNER_RADIUS, Math.abs(y2 - y1), Math.abs(x2 - trunkX)));
+        const turnY = y2 - s * r2;
+        if (turnY < busTop) busTop = turnY;
+        if (turnY > busBottom) busBottom = turnY;
+        parts.push(
+          `M${f2(trunkX)} ${f2(turnY)}Q${f2(trunkX)} ${f2(y2)} ${f2(trunkX + r2)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`
+        );
+      }
+    }
+    if (busBottom > busTop) {
+      parts.push(`M${f2(trunkX)} ${f2(busTop)}L${f2(trunkX)} ${f2(busBottom)}`);
+    }
+    return parts.join("");
+  }
   function directCardOf(el) {
     if (!el) return null;
     for (let i2 = 0; i2 < el.children.length; i2++) {
@@ -19797,6 +19880,32 @@ ${annotation}` : annotation;
         const pr = parentCard.getBoundingClientRect();
         const x1 = ((vertical ? pr.right : pr.left + pr.width / 2) - ox) / scale;
         const y1 = ((vertical ? pr.top + pr.height / 2 : pr.bottom) - oy) / scale;
+        if (vertical) {
+          const children = [];
+          for (let j = 0; j < list2.children.length; j++) {
+            const li = list2.children[j];
+            if (!li.classList.contains("node")) continue;
+            const card = directCardOf(li);
+            if (!card) continue;
+            const cr = card.getBoundingClientRect();
+            children.push({
+              x2: (cr.left - ox) / scale,
+              y2: (cr.top + cr.height / 2 - oy) / scale
+            });
+          }
+          if (children.length > 0) {
+            frag.appendChild(
+              svgEl("path", {
+                class: "link",
+                d: buildVerticalGroupPath(style, x1, y1, children),
+                stroke: color,
+                "stroke-width": 2,
+                fill: "none"
+              })
+            );
+          }
+          continue;
+        }
         for (let j = 0; j < list2.children.length; j++) {
           const li = list2.children[j];
           if (!li.classList.contains("node")) continue;

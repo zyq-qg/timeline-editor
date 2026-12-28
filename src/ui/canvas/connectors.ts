@@ -57,6 +57,106 @@ export function buildConnectorPath(
   );
 }
 
+/**
+ * 为纵向父节点及其所有直接子节点生成去重分组的 SVG 连接线路径（bus-grouped）。
+ * 单一水平出线 -> T 型交汇 -> 无重叠垂直总线 -> 各子节点独立接入。
+ */
+export function buildVerticalGroupPath(
+  style: ConnectorStyleId,
+  x1: number,
+  y1: number,
+  children: ReadonlyArray<{ x2: number; y2: number }>
+): string {
+  if (children.length === 0) return '';
+  const f = (n: number): number => Math.round(n * 10) / 10;
+
+  if (children.length === 1 && Math.abs(children[0]!.y2 - y1) < 1) {
+    return `M${f(x1)} ${f(y1)}L${f(children[0]!.x2)} ${f(children[0]!.y2)}`;
+  }
+
+  const minX2 = Math.min(...children.map((c) => c.x2));
+  const dx = Math.max(0, minX2 - x1);
+
+  if (style === 'straight') {
+    const stemX = x1 + Math.round(dx * 0.38);
+    const parts: string[] = [`M${f(x1)} ${f(y1)}L${f(stemX)} ${f(y1)}`];
+    for (let i = 0; i < children.length; i++) {
+      const { x2, y2 } = children[i]!;
+      if (Math.abs(y2 - y1) < 1) {
+        parts.push(`M${f(stemX)} ${f(y1)}L${f(x2)} ${f(y2)}`);
+      } else {
+        const lead = Math.round(Math.max(6, (x2 - stemX) * 0.32));
+        const elbowX = Math.max(stemX, x2 - lead);
+        parts.push(`M${f(stemX)} ${f(y1)}L${f(elbowX)} ${f(y2)}L${f(x2)} ${f(y2)}`);
+      }
+    }
+    return parts.join('');
+  }
+
+  if (style === 'curve') {
+    const stemX = x1 + Math.min(12, Math.round(dx * 0.28));
+    const parts: string[] = [];
+    if (stemX > x1) {
+      parts.push(`M${f(x1)} ${f(y1)}L${f(stemX)} ${f(y1)}`);
+    }
+    for (let i = 0; i < children.length; i++) {
+      const { x2, y2 } = children[i]!;
+      if (Math.abs(y2 - y1) < 1) {
+        parts.push(`M${f(stemX)} ${f(y1)}L${f(x2)} ${f(y2)}`);
+      } else {
+        const midX = (stemX + x2) / 2;
+        parts.push(`M${f(stemX)} ${f(y1)}C${f(midX)} ${f(y1)} ${f(midX)} ${f(y2)} ${f(x2)} ${f(y2)}`);
+      }
+    }
+    return parts.join('');
+  }
+
+  if (style === 'orthogonal') {
+    const trunkX = x1 + Math.round(dx * 0.54);
+    let busTop = y1;
+    let busBottom = y1;
+    for (let i = 0; i < children.length; i++) {
+      const y2 = children[i]!.y2;
+      if (y2 < busTop) busTop = y2;
+      if (y2 > busBottom) busBottom = y2;
+    }
+    const parts: string[] = [`M${f(x1)} ${f(y1)}L${f(trunkX)} ${f(y1)}`];
+    if (busBottom > busTop) {
+      parts.push(`M${f(trunkX)} ${f(busTop)}L${f(trunkX)} ${f(busBottom)}`);
+    }
+    for (let i = 0; i < children.length; i++) {
+      const { x2, y2 } = children[i]!;
+      parts.push(`M${f(trunkX)} ${f(y2)}L${f(x2)} ${f(y2)}`);
+    }
+    return parts.join('');
+  }
+
+  // rounded：单一水平主干 + T 型交汇 + 无重叠垂直总线 + 子节点单圆角拐入
+  const trunkX = x1 + Math.round(dx * 0.54);
+  const parts: string[] = [`M${f(x1)} ${f(y1)}L${f(trunkX)} ${f(y1)}`];
+  let busTop = y1;
+  let busBottom = y1;
+  for (let i = 0; i < children.length; i++) {
+    const { x2, y2 } = children[i]!;
+    if (Math.abs(y2 - y1) < 1) {
+      parts.push(`M${f(trunkX)} ${f(y1)}L${f(x2)} ${f(y2)}`);
+    } else {
+      const s = y2 > y1 ? 1 : -1;
+      const r = Math.max(0, Math.min(CORNER_RADIUS, Math.abs(y2 - y1), Math.abs(x2 - trunkX)));
+      const turnY = y2 - s * r;
+      if (turnY < busTop) busTop = turnY;
+      if (turnY > busBottom) busBottom = turnY;
+      parts.push(
+        `M${f(trunkX)} ${f(turnY)}Q${f(trunkX)} ${f(y2)} ${f(trunkX + r)} ${f(y2)}L${f(x2)} ${f(y2)}`
+      );
+    }
+  }
+  if (busBottom > busTop) {
+    parts.push(`M${f(trunkX)} ${f(busTop)}L${f(trunkX)} ${f(busBottom)}`);
+  }
+  return parts.join('');
+}
+
 function directCardOf(el: Element | null): HTMLElement | null {
   if (!el) return null;
   for (let i = 0; i < el.children.length; i++) {
@@ -111,6 +211,33 @@ export function createConnectors(
       const pr = parentCard.getBoundingClientRect();
       const x1 = ((vertical ? pr.right : pr.left + pr.width / 2) - ox) / scale;
       const y1 = ((vertical ? pr.top + pr.height / 2 : pr.bottom) - oy) / scale;
+
+      if (vertical) {
+        const children: Array<{ x2: number; y2: number }> = [];
+        for (let j = 0; j < list.children.length; j++) {
+          const li = list.children[j]!;
+          if (!li.classList.contains('node')) continue;
+          const card = directCardOf(li);
+          if (!card) continue;
+          const cr = card.getBoundingClientRect();
+          children.push({
+            x2: (cr.left - ox) / scale,
+            y2: (cr.top + cr.height / 2 - oy) / scale,
+          });
+        }
+        if (children.length > 0) {
+          frag.appendChild(
+            svgEl('path', {
+              class: 'link',
+              d: buildVerticalGroupPath(style, x1, y1, children),
+              stroke: color,
+              'stroke-width': 2,
+              fill: 'none',
+            })
+          );
+        }
+        continue;
+      }
 
       for (let j = 0; j < list.children.length; j++) {
         const li = list.children[j]!;
