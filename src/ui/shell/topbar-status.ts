@@ -1,9 +1,11 @@
 import {
   CONNECTOR_STYLES,
-  connectorStyle,
+  allowedConnectorsForView,
+  effectiveConnectorForView,
   formatCombo,
   formatTime,
   getNodeTheme,
+  type ConnectorStyleId,
   type ShortcutActionId,
   type ShortcutBindings,
   type StoreChangeInfo,
@@ -271,18 +273,39 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       btnHorizontal.setAttribute('aria-pressed', String(view === 'horizontal'));
     }
 
-    const activeConnector = connectorStyle(store.viewState.connector);
+    const allowed = allowedConnectorsForView(view);
+    const activeConnector = effectiveConnectorForView(view, store.viewState.connector);
     if (selConnector) {
       selConnector.value = activeConnector;
+      for (let i = 0; i < selConnector.options.length; i++) {
+        const option = selConnector.options[i]!;
+        const opt = option.value as ConnectorStyleId;
+        const isAllowed = allowed.includes(opt);
+        option.disabled = allowed.length > 0 && !isAllowed;
+        option.hidden = allowed.length > 0 && !isAllowed;
+      }
     }
     if (viewMenuPopover) {
-      viewMenuPopover
-        .querySelectorAll<HTMLButtonElement>('[data-connector-opt]')
-        .forEach((btn) => {
-          const active = btn.dataset.connectorOpt === activeConnector;
-          btn.classList.toggle('is-active', active);
-          btn.setAttribute('aria-pressed', String(active));
-        });
+      const grid = viewMenuPopover.querySelector<HTMLElement>('.connector-grid');
+      const fixedNote = viewMenuPopover.querySelector<HTMLElement>('#connector-fixed-note');
+      if (allowed.length === 0) {
+        if (grid) grid.hidden = true;
+        if (fixedNote) fixedNote.hidden = false;
+      } else {
+        if (grid) grid.hidden = false;
+        if (fixedNote) fixedNote.hidden = true;
+        viewMenuPopover
+          .querySelectorAll<HTMLButtonElement>('[data-connector-opt]')
+          .forEach((btn) => {
+            const opt = btn.dataset.connectorOpt as ConnectorStyleId | undefined;
+            const isAllowed = Boolean(opt && allowed.includes(opt));
+            btn.hidden = !isAllowed;
+            btn.disabled = !isAllowed;
+            const active = isAllowed && opt === activeConnector;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', String(active));
+          });
+      }
     }
 
     const theme = getNodeTheme(store.viewState.theme);

@@ -165,9 +165,11 @@ export function attachCanvasDnd(
 
   function zoneOf(event: DragEvent, card: HTMLElement): 'before' | 'after' | 'inside' {
     const rect = card.getBoundingClientRect();
-    const ratio = isHorizontal()
-      ? (event.clientX - rect.left) / Math.max(rect.width, 1)
-      : (event.clientY - rect.top) / Math.max(rect.height, 1);
+    const isRootCard = Boolean(card.parentElement?.classList.contains('node-root'));
+    const ratio =
+      isHorizontal() && isRootCard
+        ? (event.clientX - rect.left) / Math.max(rect.width, 1)
+        : (event.clientY - rect.top) / Math.max(rect.height, 1);
     if (ratio < EDGE_RATIO) return 'before';
     if (ratio > 1 - EDGE_RATIO) return 'after';
     return 'inside';

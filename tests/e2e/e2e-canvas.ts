@@ -382,95 +382,184 @@ async function runLayoutSection(
     );
   });
 
-  await suite.check('横向视图：主轴 5px、止于末圆环圆心、白底断轴、主轴到卡 44px 与子树方向', async () => {
-    const ids = await setupSamplePage(page);
-    await page.evaluate("TL.store.setView('horizontal'); TL.store.select(null); return true;");
+  await suite.check('横向视图：深色标题徽章、居中主轴、上下交替展开与双侧防碰撞', async () => {
+    const ids = await page.evaluate<{
+      r0: string;
+      r1: string;
+      r2: string;
+      r3: string;
+      c0: string;
+      g0: string;
+      c1: string;
+      g1: string;
+      c2: string;
+      c3: string;
+    }>(`
+      const s = TL.store;
+      s.reset();
+      s.setView('horizontal');
+      const ax = s.activePage().axes[0].id;
+      const r0 = s.addNodeToAxis(ax);
+      s.setField(r0, 'title', '阶段一（下）');
+      const c0 = s.addChild(r0);
+      s.setField(c0, 'title', '一-子A');
+      const g0 = s.addChild(c0);
+      s.setField(g0, 'title', '一-孙A1（宽子树防碰撞测试）');
+      const g0b = s.addChild(g0);
+      s.setField(g0b, 'title', '一-曾孙');
+
+      const r1 = s.addNodeToAxis(ax);
+      s.setField(r1, 'title', '阶段二（上）');
+      const c1 = s.addChild(r1);
+      s.setField(c1, 'title', '二-子A');
+      const g1 = s.addChild(c1);
+      s.setField(g1, 'title', '二-孙A1（宽子树防碰撞测试）');
+
+      const r2 = s.addNodeToAxis(ax);
+      s.setField(r2, 'title', '阶段三（下）');
+      const c2 = s.addChild(r2);
+      s.setField(c2, 'title', '三-子A');
+
+      const r3 = s.addNodeToAxis(ax);
+      s.setField(r3, 'title', '阶段四（上）');
+      const c3 = s.addChild(r3);
+      s.setField(c3, 'title', '四-子A');
+
+      s.select(null);
+      return { r0, r1, r2, r3, c0, g0, c1, g1, c2, c3 };
+    `);
     await ui.unhover();
-    await nextFrames(page);
+    await nextFrames(page, 3);
     await sleep(80);
 
-    const orientation = await page.evaluate<{
+    const data = await page.evaluate<{
       canvasAttr: string | undefined;
       hasHorizontalClass: boolean;
-      dx: number;
-      dy: number;
+      headBg: string;
+      headCy: number;
+      spineY: number;
+      roots: Array<{ cy: number; cx: number; top: number; bottom: number; left: number; right: number; side: string; branch: string }>;
+      segCount: number;
+      segColors: string[];
+      c0Rect: { left: number; right: number; top: number; bottom: number };
+      g0Rect: { left: number; right: number; top: number; bottom: number };
+      c1Rect: { left: number; right: number; top: number; bottom: number };
+      g1Rect: { left: number; right: number; top: number; bottom: number };
+      c2Rect: { left: number; right: number; top: number; bottom: number };
+      c3Rect: { left: number; right: number; top: number; bottom: number };
+      allCards: Array<{ id: string; left: number; right: number; top: number; bottom: number }>;
     }>(`
       const canvas = document.getElementById('canvas');
-      const aCard = document.querySelector('li.node[data-node-id="${ids.a}"] > .node-card').getBoundingClientRect();
-      const kCard = document.querySelector('li.node[data-node-id="${ids.a1}"] > .node-card').getBoundingClientRect();
+      const axis = document.querySelector('.axis.axis-horizontal:not(.axis-unfiled)');
+      const axisRect = axis.getBoundingClientRect();
+      const head = axis.querySelector(':scope > .axis-head');
+      const hr = head.getBoundingClientRect();
+      const rectOf = (id) => {
+        const r = document.querySelector('li.node[data-node-id="' + id + '"] > .node-card').getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      };
+      const rootIds = [${JSON.stringify(ids.r0)}, ${JSON.stringify(ids.r1)}, ${JSON.stringify(ids.r2)}, ${JSON.stringify(ids.r3)}];
+      const roots = rootIds.map((id) => {
+        const li = document.querySelector('li.node[data-node-id="' + id + '"]');
+        const r = li.querySelector(':scope > .node-card').getBoundingClientRect();
+        return {
+          cy: r.top + r.height / 2,
+          cx: r.left + r.width / 2,
+          top: r.top,
+          bottom: r.bottom,
+          left: r.left,
+          right: r.right,
+          side: li.dataset.branchSide || '',
+          branch: li.style.getPropertyValue('--branch').trim(),
+        };
+      });
+      const segs = Array.from(document.querySelectorAll('svg.links.connectors path.link-axis-seg'));
+      const allCards = Array.from(axis.querySelectorAll('.node-card')).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.dataset.nodeId || '', left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      });
       return {
         canvasAttr: canvas?.dataset.orientation,
-        hasHorizontalClass: Boolean(document.querySelector('.axes.axes-horizontal .axis.axis-horizontal')),
-        dx: kCard.left - aCard.right,
-        dy: kCard.top - aCard.bottom,
+        hasHorizontalClass: Boolean(axis),
+        headBg: getComputedStyle(head).backgroundColor,
+        headCy: hr.top + hr.height / 2,
+        spineY: axisRect.top + parseFloat(axis.dataset.spineY || '0'),
+        roots,
+        segCount: segs.length,
+        segColors: segs.map((p) => p.getAttribute('stroke') || ''),
+        c0Rect: rectOf(${JSON.stringify(ids.c0)}),
+        g0Rect: rectOf(${JSON.stringify(ids.g0)}),
+        c1Rect: rectOf(${JSON.stringify(ids.c1)}),
+        g1Rect: rectOf(${JSON.stringify(ids.g1)}),
+        c2Rect: rectOf(${JSON.stringify(ids.c2)}),
+        c3Rect: rectOf(${JSON.stringify(ids.c3)}),
+        allCards,
       };
     `);
-    assert.strictEqual(orientation.canvasAttr, 'horizontal');
-    assert.strictEqual(orientation.hasHorizontalClass, true);
-    assert.ok(orientation.dy > 0, '横向视图子节点应展开在父节点下方');
-    assert.ok(orientation.dx < 0, '横向视图子节点应与父节点大致垂直对齐');
 
-    const m = await measureAxis(page);
-    assert.strictEqual(m.segs.length, 2, '应有两个顶层节点');
-    const first = m.segs[0]!;
-    const last = m.segs[m.segs.length - 1]!;
-    const lastRing = m.rings[m.rings.length - 1]!;
+    assert.strictEqual(data.canvasAttr, 'horizontal');
+    assert.strictEqual(data.hasHorizontalClass, true);
+    assert.strictEqual(data.headBg, 'rgb(35, 39, 46)', '横向标题徽章应为深炭灰色 #23272e');
+    assert.ok(
+      Math.abs(data.headCy - data.spineY) <= 2,
+      `深色标题徽章应与水平主轴居中对齐（headCy=${data.headCy}, spineY=${data.spineY}）`,
+    );
 
-    assert.strictEqual(first.h, 5, '横向主轴应为 5px 粗');
-    assert.strictEqual(first.color, 'rgb(208, 209, 212)', '横向主轴颜色应为 #d0d1d4');
-
-    m.rings.forEach((ring, i) => {
-      const seg = m.segs[i]!;
-      assert.strictEqual(ring.w, 19, '横向圆环外径应为 19px');
-      assert.strictEqual(ring.h, 19, '横向圆环外径应为 19px');
+    const r0 = data.roots[0]!;
+    const r1 = data.roots[1]!;
+    const r2 = data.roots[2]!;
+    const r3 = data.roots[3]!;
+    for (let i = 0; i < data.roots.length; i++) {
       assert.ok(
-        Math.abs(ring.cy - (seg.top + seg.h / 2)) <= 0.6,
-        `第 ${i + 1} 个圆环应落在横向主轴中心`,
-      );
-      assert.ok(Math.abs(ring.cx - ring.cardCx) <= 0.6, '圆环应与卡片水平居中');
-      assert.ok(
-        Math.abs(ring.cardTop - (seg.top + seg.h) - 44) <= 0.6,
-        '主轴下沿到卡片应为 44px',
+        Math.abs(data.roots[i]!.cy - r0.cy) <= 2,
+        `第 ${i + 1} 个根节点应与根 0 在同一水平中轴线上（cy=${data.roots[i]!.cy}, r0.cy=${r0.cy}）`,
       );
       assert.ok(
-        seg.left <= ring.cx + 0.6 && seg.left + seg.w >= ring.cx - 0.6,
-        '横向主轴应经过圆环',
+        Math.abs(data.roots[i]!.cy - data.spineY) <= 2,
+        `第 ${i + 1} 个根节点应垂直居中于 spineY`,
       );
-    });
-
-    for (let i = 1; i < m.segs.length; i++) {
-      const prev = m.segs[i - 1]!;
-      const curr = m.segs[i]!;
-      assert.ok(curr.left <= prev.left + prev.w + 0.6, '横向主轴各段应首尾相接');
     }
-    assert.ok(Math.abs(first.left - m.body.left) <= 0.6, '横向主轴应从轴体左端开始');
-    assert.ok(
-      Math.abs(last.left + last.w - lastRing.cx) <= 0.6,
-      '横向主轴应止于最后一个圆环圆心',
-    );
 
-    const sy = first.top + first.h / 2;
-    const shot = await shotRegion(
-      page,
-      m.body.left - 20,
-      first.top - 20,
-      m.body.right - m.body.left + 40,
-      80,
-    );
-    m.rings.forEach((ring, i) => {
-      assert.ok(
-        isWhitePixel(shot.at(ring.cx, sy)),
-        `横向第 ${i + 1} 个圆环内部应为白底断轴`,
+    assert.strictEqual(r0.side, 'down');
+    assert.strictEqual(r1.side, 'up');
+    assert.strictEqual(r2.side, 'down');
+    assert.strictEqual(r3.side, 'up');
+
+    assert.strictEqual(data.segCount, 4, '应有 4 条水平主轴彩色段（head->r0->r1->r2->r3）');
+    for (let i = 0; i < 4; i++) {
+      assert.strictEqual(
+        data.segColors[i],
+        data.roots[i]!.branch,
+        `第 ${i + 1} 条主轴段应使用目标分支色`,
       );
-      assert.ok(
-        isSpinePixel(shot.at(ring.cx - ring.w / 2 - 6, sy)),
-        '横向圆环左侧应能看到主轴',
-      );
-    });
-    assert.ok(
-      isWhitePixel(shot.at(lastRing.cx + lastRing.w / 2 + 4, sy)),
-      '横向主轴不应伸出最后一个圆环右侧',
-    );
+    }
+
+    // 上下交替展开方向与二级向右展开
+    assert.ok(data.c0Rect.top > r0.bottom, '偶数根 0 子节点应在下方');
+    assert.ok(data.c0Rect.left > r0.cx, '一级子节点应在根中心右侧');
+    assert.ok(data.g0Rect.left > data.c0Rect.right, '二级孙节点应在一级节点右侧');
+
+    assert.ok(data.c1Rect.bottom < r1.top, '奇数根 1 子节点应在上方');
+    assert.ok(data.c1Rect.left > r1.cx, '奇数根一级子节点也应在根中心右侧');
+    assert.ok(data.g1Rect.left > data.c1Rect.right, '奇数根二级孙节点应在一级节点右侧');
+
+    assert.ok(data.c2Rect.top > r2.bottom, '偶数根 2 子节点应在下方');
+    assert.ok(data.c3Rect.bottom < r3.top, '奇数根 3 子节点应在上方');
+
+    // 严格防碰撞检查：任意两张卡片包围盒不得相交
+    for (let i = 0; i < data.allCards.length; i++) {
+      for (let j = i + 1; j < data.allCards.length; j++) {
+        const a = data.allCards[i]!;
+        const b = data.allCards[j]!;
+        const overlaps =
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        assert.strictEqual(
+          overlaps,
+          false,
+          `卡片 ${a.id} 与 ${b.id} 不应重叠`,
+        );
+      }
+    }
 
     await page.evaluate("TL.store.setView('vertical'); return true;");
   });
@@ -587,24 +676,32 @@ async function runLayoutSection(
     );
     assert.ok(Math.abs(v.time.cy - v.ring.cy) <= 0.6, '时刻应与圆环垂直居中');
 
-    // 横向视图
+    // 横向视图：根 0（down 分支）的时刻应显示在卡片正上方，且不与卡片或子节点重叠
     await page.evaluate("TL.store.setView('horizontal'); return true;");
     await nextFrames(page);
-    const h = await measureTime();
-    assert.strictEqual(h.hasClass, true, '横向也应有 .has-root-times');
-    assert.ok(
-      Math.abs(h.padTop - 124) <= 1,
-      `横向 .has-root-times 顶部预留应为 44+80=124px，实际 ${h.padTop}`,
-    );
-    const hSpineToCard = h.card.top - h.spine.bottom;
-    const hTimeToSpine = h.spine.top - h.time.bottom;
-    assert.ok(Math.abs(hSpineToCard - 44) <= 0.6, '横向主轴下沿到卡片 44px');
-    assert.ok(h.time.bottom < h.spine.top, '横向顶层时刻应在主轴上方另一侧');
-    assert.ok(
-      Math.abs(hTimeToSpine - (hSpineToCard * 2) / 3) <= 0.8,
-      `横向时刻到主轴应约 29.3px（2/3），实际 ${hTimeToSpine.toFixed(2)}px`,
-    );
-    assert.ok(Math.abs(h.time.cx - h.ring.cx) <= 0.6, '横向时刻应与圆环水平居中');
+    const h = await page.evaluate<{
+      card: { left: number; right: number; top: number; bottom: number; cx: number };
+      child: { left: number; right: number; top: number; bottom: number };
+      time: { left: number; right: number; top: number; bottom: number; cx: number };
+    }>(`
+      const li = document.querySelector('li.node[data-node-id="${ids.a}"]');
+      const card = li.querySelector(':scope > .node-card').getBoundingClientRect();
+      const child = document.querySelector('li.node[data-node-id="${ids.a1}"] > .node-card').getBoundingClientRect();
+      const time = li.querySelector('.node-time-outside').getBoundingClientRect();
+      return {
+        card: { left: card.left, right: card.right, top: card.top, bottom: card.bottom, cx: card.left + card.width / 2 },
+        child: { left: child.left, right: child.right, top: child.top, bottom: child.bottom },
+        time: { left: time.left, right: time.right, top: time.top, bottom: time.bottom, cx: time.left + time.width / 2 },
+      };
+    `);
+    assert.ok(h.time.bottom < h.card.top, '横向 down 分支顶层时刻应在卡片上方');
+    assert.ok(Math.abs(h.time.cx - h.card.cx) <= 1.5, '横向顶层时刻应与卡片水平居中');
+    const collidesChild =
+      h.time.left < h.child.right &&
+      h.time.right > h.child.left &&
+      h.time.top < h.child.bottom &&
+      h.time.bottom > h.child.top;
+    assert.strictEqual(collidesChild, false, '横向顶层时刻不应与子节点重叠');
 
     await page.evaluate("TL.store.setView('vertical'); return true;");
   });
@@ -820,23 +917,23 @@ async function runConnectorsSection(
     assert.ok(horizontalState.d.length > 0, '横向视图应生成连接线 path');
     assert.notStrictEqual(horizontalState.d, verticalPath, '横向与纵向连接线坐标应不同');
 
-    // 折叠节点也不标脏，且折叠后连接线消失
+    // 折叠节点也不标脏，且折叠后子节点树连接线消失（仅保留主轴彩色段）
     await page.evaluate(`TL.store.toggleCollapse(${JSON.stringify(ids.a)}); return true;`);
     await nextFrames(page);
     const collapsedState = await page.evaluate<{
       collapsed: boolean;
       dirty: boolean;
-      pathCount: number;
+      branchPathCount: number;
     }>(`
       return {
         collapsed: TL.store.isCollapsed(${JSON.stringify(ids.a)}),
         dirty: TL.store.isDirty(),
-        pathCount: document.querySelectorAll('svg.links.connectors path').length,
+        branchPathCount: document.querySelectorAll('svg.links.connectors path:not(.link-axis-seg)').length,
       };
     `);
     assert.strictEqual(collapsedState.collapsed, true, 'v4 应通过 isCollapsed(id) 判定折叠');
     assert.strictEqual(collapsedState.dirty, false, '折叠节点不应标脏项目');
-    assert.strictEqual(collapsedState.pathCount, 0, '折叠后子节点连接线应隐藏');
+    assert.strictEqual(collapsedState.branchPathCount, 0, '折叠后子节点连接线应隐藏');
 
     await page.evaluate("document.getElementById('btn-vertical').click(); return true;");
     await nextFrames(page);
@@ -845,6 +942,56 @@ async function runConnectorsSection(
       false,
       '切回纵向视图也不应标脏项目',
     );
+  });
+
+  await suite.check('横向视图仅开放 rounded/orthogonal 连接线且平滑映射 curve->rounded 不标脏', async () => {
+    await setupSamplePage(page);
+    await page.evaluate(`
+      const s = TL.store;
+      s.setView('vertical');
+      s.setConnector('curve');
+      s.markSaved('file');
+      return true;
+    `);
+    await nextFrames(page);
+
+    await page.evaluate("document.getElementById('btn-horizontal').click(); return true;");
+    await nextFrames(page);
+
+    const state = await page.evaluate<{
+      rawConnector: string;
+      dirty: boolean;
+      buttons: Array<{ opt: string; hidden: boolean; disabled: boolean; active: boolean }>;
+      selVal: string;
+    }>(`
+      const btns = Array.from(document.querySelectorAll('#view-menu-popover [data-connector-opt]')).map((el) => ({
+        opt: el.dataset.connectorOpt || '',
+        hidden: el.hidden,
+        disabled: el.disabled,
+        active: el.classList.contains('is-active'),
+      }));
+      return {
+        rawConnector: TL.store.viewState.connector,
+        dirty: TL.store.isDirty(),
+        buttons: btns,
+        selVal: document.getElementById('sel-connector').value,
+      };
+    `);
+
+    assert.strictEqual(state.rawConnector, 'curve', '切到横向不应篡改存储的连接线偏好');
+    assert.strictEqual(state.dirty, false, '切到横向不应标脏项目');
+    assert.strictEqual(state.selVal, 'rounded', '横向视图下 curve 应映射渲染为 rounded');
+
+    const byOpt = Object.fromEntries(state.buttons.map((b) => [b.opt, b]));
+    assert.strictEqual(byOpt.curve?.hidden, true);
+    assert.strictEqual(byOpt.straight?.hidden, true);
+    assert.strictEqual(byOpt.rounded?.hidden, false);
+    assert.strictEqual(byOpt.rounded?.active, true);
+    assert.strictEqual(byOpt.orthogonal?.hidden, false);
+    assert.strictEqual(byOpt.orthogonal?.active, false);
+
+    await page.evaluate("document.getElementById('btn-vertical').click(); return true;");
+    await nextFrames(page);
   });
 }
 

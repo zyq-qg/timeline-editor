@@ -1,4 +1,9 @@
-import { connectorStyle, type ConnectorStyleId, type TimelineStore } from '../../core/index.ts';
+import {
+  connectorStyle,
+  effectiveConnectorForView,
+  type ConnectorStyleId,
+  type TimelineStore,
+} from '../../core/index.ts';
 import { clear, svgEl } from '../dom.ts';
 
 const CORNER_RADIUS = 12;
@@ -168,6 +173,53 @@ function directCardOf(el: Element | null): HTMLElement | null {
   return null;
 }
 
+export function buildHorizontalRootGroupPath(
+  style: ConnectorStyleId,
+  side: 'up' | 'down',
+  trunkX: number,
+  startY: number,
+  children: ReadonlyArray<{ x2: number; y2: number }>
+): string {
+  if (children.length === 0) return '';
+  const f = (n: number): number => Math.round(n * 10) / 10;
+  const s = side === 'down' ? 1 : -1;
+
+  if (style === 'orthogonal') {
+    const farY = side === 'down'
+      ? Math.max(...children.map((c) => c.y2))
+      : Math.min(...children.map((c) => c.y2));
+    const parts: string[] = [`M${f(trunkX)} ${f(startY)}L${f(trunkX)} ${f(farY)}`];
+    for (let i = 0; i < children.length; i++) {
+      const { x2, y2 } = children[i]!;
+      parts.push(`M${f(trunkX)} ${f(y2)}L${f(x2)} ${f(y2)}`);
+    }
+    return parts.join('');
+  }
+
+  // rounded：单条垂直主干 + 每个子节点 90° 单圆角水平接入
+  const parts: string[] = [];
+  let endTurnY = startY;
+  for (let i = 0; i < children.length; i++) {
+    const { x2, y2 } = children[i]!;
+    const r = Math.max(0, Math.min(CORNER_RADIUS, Math.abs(y2 - startY), Math.abs(x2 - trunkX)));
+    const turnY = y2 - s * r;
+    if (side === 'down' ? turnY > endTurnY : turnY < endTurnY) {
+      endTurnY = turnY;
+    }
+    if (r > 0) {
+      parts.push(
+        `M${f(trunkX)} ${f(turnY)}Q${f(trunkX)} ${f(y2)} ${f(trunkX + r)} ${f(y2)}L${f(x2)} ${f(y2)}`
+      );
+    } else {
+      parts.push(`M${f(trunkX)} ${f(y2)}L${f(x2)} ${f(y2)}`);
+    }
+  }
+  if (Math.abs(endTurnY - startY) > 0.1) {
+    parts.unshift(`M${f(trunkX)} ${f(startY)}L${f(trunkX)} ${f(endTurnY)}`);
+  }
+  return parts.join('');
+}
+
 /**
  * 在 `.axes` 容器内绘制父子节点的 SVG 连接线。
  * 测量父子 `.node-card` 的视口坐标，减去 `.axes` 偏移后除以当前缩放比转为 SVG 用户坐标。
@@ -175,7 +227,8 @@ function directCardOf(el: Element | null): HTMLElement | null {
 export function createConnectors(
   canvasEl: HTMLElement,
   store: TimelineStore,
-  getScale: () => number
+  getScale: () => number,
+  beforeDraw?: () => void
 ): ConnectorsController {
   let svg: SVGSVGElement | null = null;
   let observer: ResizeObserver | null = null;
@@ -260,25 +313,165 @@ export function createConnectors(
     }
   }
 
+  function drawHorizontalAxis(
+    frag: DocumentFragment,
+    axisEl: HTMLElement,
+    style: ConnectorStyleId,
+    ox: number,
+    oy: number,
+    scale: number
+  ): void {
+    const f = (n: number): number => Math.round(n * 10) / 10;
+    const bodyEl = axisEl.querySelector<HTMLElement>(':scope > .axis-body');
+    const headEl = axisEl.querySelector<HTMLElement>(':scope > .axis-head');
+    if (!bodyEl) return;
+
+    const rootLis = Array.from(bodyEl.querySelectorAll<HTMLLIElement>(':scope > li.node-root'));
+
+    // A) 横向主轴彩色连接段：head -> root[0] -> root[1] -> ...
+    if (headEl && rootLis.length > 0) {
+      const hr = headEl.getBoundingClientRect();
+      const headRight = (hr.right - ox) / scale;
+      const axisSpineY = parseFloat(axisEl.dataset.spineY || '');
+      const axisRect = axisEl.getBoundingClientRect();
+      const spineY = Number.isFinite(axisSpineY)
+        ? (axisRect.top - oy) / scale + axisSpineY
+        : (hr.top + hr.height / 2 - oy) / scale;
+
+      let prevRight = headRight;
+      for (let i = 0; i < rootLis.length; i++) {
+        const rootLi = rootLis[i]!;
+        const card = directCardOf(rootLi);
+        if (!card) continue;
+        const cr = card.getBoundingClientRect();
+        const currLeft = (cr.left - ox) / scale;
+        const currRight = (cr.right - ox) / scale;
+        const color = rootLi.style.getPropertyValue('--branch').trim() || '#cccccc';
+        if (currLeft > prevRight) {
+          const span = currLeft - prevRight;
+          const gap = Math.min(10, Math.max(2, span * 0.2));
+          const sx1 = prevRight + gap;
+          const sx2 = currLeft - gap;
+          if (sx2 > sx1) {
+            frag.appendChild(
+              svgEl('path', {
+                class: 'link link-axis-seg',
+                d: `M${f(sx1)} ${f(spineY)}L${f(sx2)} ${f(spineY)}`,
+                stroke: color,
+                'stroke-width': 2,
+                fill: 'none',
+              })
+            );
+          }
+        }
+        prevRight = currRight;
+      }
+    }
+
+    // B) 根节点 -> 一级子节点（从下/上中心出发的垂直主干 + 单圆角/直角水平接入）
+    for (let i = 0; i < rootLis.length; i++) {
+      const rootLi = rootLis[i]!;
+      const list = rootLi.querySelector<HTMLElement>(':scope > .node-children');
+      const parentCard = directCardOf(rootLi);
+      if (!list || !parentCard) continue;
+      const side: 'up' | 'down' = rootLi.dataset.branchSide === 'up' ? 'up' : 'down';
+      const color = rootLi.style.getPropertyValue('--branch').trim() || '#cccccc';
+      const pr = parentCard.getBoundingClientRect();
+      const trunkX = (pr.left + pr.width / 2 - ox) / scale;
+      const startY = ((side === 'down' ? pr.bottom : pr.top) - oy) / scale;
+      const children: Array<{ x2: number; y2: number }> = [];
+      for (let j = 0; j < list.children.length; j++) {
+        const li = list.children[j]!;
+        if (!li.classList.contains('node')) continue;
+        const card = directCardOf(li);
+        if (!card) continue;
+        const cr = card.getBoundingClientRect();
+        children.push({
+          x2: (cr.left - ox) / scale,
+          y2: (cr.top + cr.height / 2 - oy) / scale,
+        });
+      }
+      if (children.length > 0) {
+        frag.appendChild(
+          svgEl('path', {
+            class: 'link',
+            d: buildHorizontalRootGroupPath(style, side, trunkX, startY, children),
+            stroke: color,
+            'stroke-width': 2,
+            fill: 'none',
+          })
+        );
+      }
+    }
+
+    // C) 一级 -> 二级及更深子树（向右展开的标准分组总线）
+    const lists = axisEl.querySelectorAll('.node-children');
+    for (let i = 0; i < lists.length; i++) {
+      const list = lists[i]!;
+      const parentLi = list.parentElement;
+      if (!parentLi || parentLi.classList.contains('node-root')) continue;
+      const parentCard = directCardOf(parentLi);
+      if (!parentCard) continue;
+      const color = parentLi.style.getPropertyValue('--branch').trim() || '#cccccc';
+      const pr = parentCard.getBoundingClientRect();
+      const x1 = (pr.right - ox) / scale;
+      const y1 = (pr.top + pr.height / 2 - oy) / scale;
+      const children: Array<{ x2: number; y2: number }> = [];
+      for (let j = 0; j < list.children.length; j++) {
+        const li = list.children[j]!;
+        if (!li.classList.contains('node')) continue;
+        const card = directCardOf(li);
+        if (!card) continue;
+        const cr = card.getBoundingClientRect();
+        children.push({
+          x2: (cr.left - ox) / scale,
+          y2: (cr.top + cr.height / 2 - oy) / scale,
+        });
+      }
+      if (children.length > 0) {
+        frag.appendChild(
+          svgEl('path', {
+            class: 'link',
+            d: buildVerticalGroupPath(style, x1, y1, children),
+            stroke: color,
+            'stroke-width': 2,
+            fill: 'none',
+          })
+        );
+      }
+    }
+  }
+
   function draw(): void {
     frame = 0;
     if (destroyed) return;
+    beforeDraw?.();
     const host = canvasEl.querySelector<HTMLElement>('.axes');
     if (!host) return;
     const currentSvg = ensureSvg(host);
     clear(currentSvg);
 
-    const vertical =
-      canvasEl.dataset.orientation !== 'horizontal' && !host.classList.contains('axes-horizontal');
-    const style = connectorStyle(store.viewState.connector);
+    const orientation = store.viewState.view;
+    const isHorizontal =
+      orientation === 'horizontal' ||
+      canvasEl.dataset.orientation === 'horizontal' ||
+      host.classList.contains('axes-horizontal');
+    const style = isHorizontal
+      ? effectiveConnectorForView('horizontal', store.viewState.connector)
+      : connectorStyle(store.viewState.connector);
     const base = host.getBoundingClientRect();
     const rawScale = getScale();
     const scale = rawScale > 0 ? rawScale : 1;
 
     const frag = document.createDocumentFragment();
-    const axes = host.querySelectorAll('.axis');
+    const axes = host.querySelectorAll<HTMLElement>('.axis');
     for (let i = 0; i < axes.length; i++) {
-      drawAxis(currentSvg, frag, axes[i]!, vertical, style, base.left, base.top, scale);
+      const axisEl = axes[i]!;
+      if (isHorizontal && !axisEl.classList.contains('axis-unfiled')) {
+        drawHorizontalAxis(frag, axisEl, style, base.left, base.top, scale);
+      } else {
+        drawAxis(currentSvg, frag, axisEl, true, style, base.left, base.top, scale);
+      }
     }
     currentSvg.appendChild(frag);
 

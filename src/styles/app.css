@@ -385,6 +385,17 @@ button:disabled { cursor: default; opacity: 0.4; }
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.connector-opt[hidden] {
+  display: none;
+}
+.connector-fixed-note {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+}
 .connector-opt {
   display: flex;
   align-items: center;
@@ -1170,11 +1181,22 @@ body.is-resizing-panel {
   z-index: 4;
 }
 
-/* 横向视图：折叠按钮在卡片正下方，提示放在按钮正下方居中 */
-.axis-horizontal .typing-hint {
+/* 横向视图：根节点折叠按钮在卡片正下方（down）或正上方（up）；一级及以上在右侧 */
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="down"] > .node-card > .node-edge > .typing-hint {
   left: 50%;
   top: 100%;
   transform: translate(-50%, 5px);
+}
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="up"] > .node-card > .node-edge > .typing-hint {
+  left: 50%;
+  top: auto;
+  bottom: 100%;
+  transform: translate(-50%, -5px);
+}
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-edge > .typing-hint {
+  left: 100%;
+  top: 50%;
+  transform: translate(6px, -50%);
 }
 
 /* 键盘焦点：和「选中」区分开，外圈不覆盖选中框 */
@@ -1383,12 +1405,9 @@ body.is-resizing-panel {
   width: 0;
   height: 0;
 }
-/* 横向视图：圆环在卡片上方，与卡片水平居中 */
-.axis-horizontal .node-root > .node-card > .node-anchor {
-  left: 50%;
-  top: calc(-1 * var(--ring-offset));
-  width: 0;
-  height: 0;
+/* 横向视图不再使用独立圆环与旧灰杆 */
+.axis-horizontal:not(.axis-unfiled) .node-root > .node-card > .node-anchor {
+  display: none;
 }
 
 /* 顶层节点的时刻：标在主轴的另一侧，离主轴的距离是主轴到根卡片的 2/3 */
@@ -1408,8 +1427,15 @@ body.is-resizing-panel {
   top: 50%;
   transform: translateY(-50%);
 }
-.axis-horizontal .node-root > .node-card > .node-time-outside {
-  bottom: calc(100% + 2px + var(--anchor-gap) + var(--spine-w) + var(--time-gap));
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="down"] > .node-card > .node-time-outside {
+  bottom: calc(100% + 6px);
+  top: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="up"] > .node-card > .node-time-outside {
+  top: calc(100% + 6px);
+  bottom: auto;
   left: 50%;
   transform: translateX(-50%);
 }
@@ -1492,28 +1518,66 @@ body.is-resizing-panel {
   top: 100%;
   height: 6px;
 }
-/* 横向视图主轴是横的：右 = 在后面，左 = 在前面 */
-.axis-horizontal .node-card > .node-add-after {
+/* 横向视图顶层主轴是横的：右 = 在后面，左 = 在前面 */
+.axis-horizontal:not(.axis-unfiled) .node-root > .node-card > .node-add-after {
   left: 100%;
   top: 50%;
+  bottom: auto;
   margin: -9px 0 0 3px;
 }
-.axis-horizontal .node-card > .node-add-after::before {
+.axis-horizontal:not(.axis-unfiled) .node-root > .node-card > .node-add-after::before {
   top: 0;
   bottom: 0;
   right: 100%;
+  left: auto;
   width: 6px;
+  height: auto;
 }
-.axis-horizontal .node-card > .node-add-before {
+.axis-horizontal:not(.axis-unfiled) .node-root > .node-card > .node-add-before {
   right: 100%;
+  left: auto;
   top: 50%;
+  bottom: auto;
   margin: -9px 3px 0 0;
 }
-.axis-horizontal .node-card > .node-add-before::before {
+.axis-horizontal:not(.axis-unfiled) .node-root > .node-card > .node-add-before::before {
   top: 0;
   bottom: 0;
   left: 100%;
+  right: auto;
   width: 6px;
+  height: auto;
+}
+/* 横向视图一级及以上向右展开：下 = 在后面，上 = 在前面 */
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-add-after {
+  left: 50%;
+  right: auto;
+  top: 100%;
+  bottom: auto;
+  margin: 3px 0 0 -9px;
+}
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-add-after::before {
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  top: auto;
+  height: 6px;
+  width: auto;
+}
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-add-before {
+  left: 50%;
+  right: auto;
+  bottom: 100%;
+  top: auto;
+  margin: 0 0 3px -9px;
+}
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-add-before::before {
+  left: 0;
+  right: 0;
+  top: 100%;
+  bottom: auto;
+  height: 6px;
+  width: auto;
 }
 
 /* 悬停卡片时加号出现；子节点方向的加号暂时顶替折叠按钮。
@@ -1610,52 +1674,145 @@ body.is-alt .node-card:focus-within > .node-edge > .node-toggle {
   padding: 0;
 }
 
-/* 横向视图：主轴自左向右，分支向下展开 ------------------------------ */
+/* 横向视图：深色标题徽章 + 居中水平主轴 + 顶层节点上下交替展开 -------------- */
 
-.axis-horizontal { --root-gap: 44px; }
+.axis-horizontal:not(.axis-unfiled) {
+  position: relative;
+  width: auto;
+  min-width: 0;
+}
 
-.axis-horizontal > .axis-body {
+.axis-horizontal:not(.axis-unfiled) > .axis-head {
+  position: absolute;
+  left: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: #23272e;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  z-index: 2;
+  white-space: nowrap;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-grip {
+  color: rgba(255, 255, 255, 0.55);
+  opacity: 0.65;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head:hover .axis-grip {
+  color: #fff;
+  opacity: 1;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-title {
+  color: #fff;
+  font-size: calc(var(--typo-title-size) * 1.071429);
+  font-weight: 700;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-title:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .rename-input {
+  color: var(--text);
+  background: #fff;
+  min-width: 110px;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-fav-btn {
+  color: rgba(255, 255, 255, 0.6);
+  opacity: 0.55;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-fav-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  opacity: 1;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-fav-btn.is-fav {
+  color: #f4c152;
+  opacity: 1;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-count {
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 11.5px;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-add {
+  margin-left: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  padding: 2px 9px;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-head .axis-add:hover {
+  border-color: rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.axis-horizontal:not(.axis-unfiled) > .axis-body {
+  position: relative;
+  display: block;
+  padding: 0;
+}
+
+/* 顶层节点 wrapper 保持零尺寸绝对定位，cards 和 children 相对 axis-body 定位 */
+.axis-horizontal:not(.axis-unfiled) > .axis-body > .node-root {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  display: block;
+  margin: 0;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-body > .node-root > .node-card {
+  position: absolute;
+}
+.axis-horizontal:not(.axis-unfiled) > .axis-body > .node-root > .node-children {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 0;
+}
+
+/* 一级及以上子节点：横向 flex 树，向右展开 */
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) {
   display: flex;
   flex-direction: row;
-  align-items: flex-start;
-  padding: calc(var(--anchor-gap) + var(--time-space, 0px)) 0 4px;
+  align-items: center;
 }
-/* 横向主轴：每个顶层节点画一段，从上一个顶层节点的末端一直画到自己的圆环中心 */
-.axis-horizontal > .axis-body > .node-root { margin-right: var(--root-gap); }
-.axis-horizontal > .axis-body > .node-root::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--spine-offset));
-  left: calc(-1 * var(--root-gap));
-  height: var(--spine-w);
-  width: calc(100% + 2 * var(--root-gap));
-  background: var(--spine);
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-children {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-left: 38px;
 }
-.axis-horizontal > .axis-body > .node-root:first-child::before {
-  left: 0;
-  width: calc(100% + var(--root-gap));
-}
-.axis-horizontal > .axis-body > .node-root:last-child::before {
-  width: calc(50% + var(--root-gap));
-}
-.axis-horizontal > .axis-body > .node-root:first-child:last-child::before {
-  width: 50%;
-}
-.axis-horizontal .node { flex-direction: column; align-items: center; }
-.axis-horizontal .node-card > .node-edge {
+
+/* 折叠按钮定位：down 在下沿居中，up 在上沿居中，一级及以上在右沿居中 */
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="down"] > .node-card > .node-edge {
   right: auto;
   left: 50%;
   top: auto;
   bottom: -11px;
   margin: 0 0 0 -9px;
 }
-/* 子树里兄弟节点横向并排，各自在父节点下方 */
-.axis-horizontal .node-children { flex-direction: row; align-items: flex-start; padding-top: var(--gap); }
-.axis-horizontal .node-children > .node { padding: 0 23px; }
+.axis-horizontal:not(.axis-unfiled) .node-root[data-branch-side="up"] > .node-card > .node-edge {
+  right: auto;
+  left: 50%;
+  top: -11px;
+  bottom: auto;
+  margin: 0 0 0 -9px;
+}
+.axis-horizontal:not(.axis-unfiled) .node:not(.node-root) > .node-card > .node-edge {
+  right: -11px;
+  left: auto;
+  top: 50%;
+  bottom: auto;
+  margin: -9px 0 0 0;
+}
 
 /* 有顶层节点带时刻时，给主轴另一侧留出位置 */
 .axis-vertical.has-root-times { --time-space: calc(112px + var(--spine-w) + var(--time-gap)); }
-.axis-horizontal.has-root-times { --time-space: 80px; }
 
 /* 拖拽落点提示 ------------------------------------------------------- */
 

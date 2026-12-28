@@ -19857,7 +19857,42 @@ ${annotation}` : annotation;
     }
     return null;
   }
-  function createConnectors(canvasEl, store, getScale) {
+  function buildHorizontalRootGroupPath(style, side, trunkX, startY, children) {
+    if (children.length === 0) return "";
+    const f2 = (n3) => Math.round(n3 * 10) / 10;
+    const s = side === "down" ? 1 : -1;
+    if (style === "orthogonal") {
+      const farY = side === "down" ? Math.max(...children.map((c) => c.y2)) : Math.min(...children.map((c) => c.y2));
+      const parts2 = [`M${f2(trunkX)} ${f2(startY)}L${f2(trunkX)} ${f2(farY)}`];
+      for (let i2 = 0; i2 < children.length; i2++) {
+        const { x2, y2 } = children[i2];
+        parts2.push(`M${f2(trunkX)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`);
+      }
+      return parts2.join("");
+    }
+    const parts = [];
+    let endTurnY = startY;
+    for (let i2 = 0; i2 < children.length; i2++) {
+      const { x2, y2 } = children[i2];
+      const r2 = Math.max(0, Math.min(CORNER_RADIUS, Math.abs(y2 - startY), Math.abs(x2 - trunkX)));
+      const turnY = y2 - s * r2;
+      if (side === "down" ? turnY > endTurnY : turnY < endTurnY) {
+        endTurnY = turnY;
+      }
+      if (r2 > 0) {
+        parts.push(
+          `M${f2(trunkX)} ${f2(turnY)}Q${f2(trunkX)} ${f2(y2)} ${f2(trunkX + r2)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`
+        );
+      } else {
+        parts.push(`M${f2(trunkX)} ${f2(y2)}L${f2(x2)} ${f2(y2)}`);
+      }
+    }
+    if (Math.abs(endTurnY - startY) > 0.1) {
+      parts.unshift(`M${f2(trunkX)} ${f2(startY)}L${f2(trunkX)} ${f2(endTurnY)}`);
+    }
+    return parts.join("");
+  }
+  function createConnectors(canvasEl, store, getScale, beforeDraw) {
     let svg = null;
     let observer = null;
     let frame = 0;
@@ -19926,22 +19961,140 @@ ${annotation}` : annotation;
         }
       }
     }
+    function drawHorizontalAxis(frag, axisEl, style, ox, oy, scale) {
+      const f2 = (n3) => Math.round(n3 * 10) / 10;
+      const bodyEl = axisEl.querySelector(":scope > .axis-body");
+      const headEl = axisEl.querySelector(":scope > .axis-head");
+      if (!bodyEl) return;
+      const rootLis = Array.from(bodyEl.querySelectorAll(":scope > li.node-root"));
+      if (headEl && rootLis.length > 0) {
+        const hr2 = headEl.getBoundingClientRect();
+        const headRight = (hr2.right - ox) / scale;
+        const axisSpineY = parseFloat(axisEl.dataset.spineY || "");
+        const axisRect = axisEl.getBoundingClientRect();
+        const spineY = Number.isFinite(axisSpineY) ? (axisRect.top - oy) / scale + axisSpineY : (hr2.top + hr2.height / 2 - oy) / scale;
+        let prevRight = headRight;
+        for (let i2 = 0; i2 < rootLis.length; i2++) {
+          const rootLi = rootLis[i2];
+          const card = directCardOf(rootLi);
+          if (!card) continue;
+          const cr = card.getBoundingClientRect();
+          const currLeft = (cr.left - ox) / scale;
+          const currRight = (cr.right - ox) / scale;
+          const color = rootLi.style.getPropertyValue("--branch").trim() || "#cccccc";
+          if (currLeft > prevRight) {
+            const span = currLeft - prevRight;
+            const gap = Math.min(10, Math.max(2, span * 0.2));
+            const sx1 = prevRight + gap;
+            const sx2 = currLeft - gap;
+            if (sx2 > sx1) {
+              frag.appendChild(
+                svgEl("path", {
+                  class: "link link-axis-seg",
+                  d: `M${f2(sx1)} ${f2(spineY)}L${f2(sx2)} ${f2(spineY)}`,
+                  stroke: color,
+                  "stroke-width": 2,
+                  fill: "none"
+                })
+              );
+            }
+          }
+          prevRight = currRight;
+        }
+      }
+      for (let i2 = 0; i2 < rootLis.length; i2++) {
+        const rootLi = rootLis[i2];
+        const list2 = rootLi.querySelector(":scope > .node-children");
+        const parentCard = directCardOf(rootLi);
+        if (!list2 || !parentCard) continue;
+        const side = rootLi.dataset.branchSide === "up" ? "up" : "down";
+        const color = rootLi.style.getPropertyValue("--branch").trim() || "#cccccc";
+        const pr = parentCard.getBoundingClientRect();
+        const trunkX = (pr.left + pr.width / 2 - ox) / scale;
+        const startY = ((side === "down" ? pr.bottom : pr.top) - oy) / scale;
+        const children = [];
+        for (let j = 0; j < list2.children.length; j++) {
+          const li = list2.children[j];
+          if (!li.classList.contains("node")) continue;
+          const card = directCardOf(li);
+          if (!card) continue;
+          const cr = card.getBoundingClientRect();
+          children.push({
+            x2: (cr.left - ox) / scale,
+            y2: (cr.top + cr.height / 2 - oy) / scale
+          });
+        }
+        if (children.length > 0) {
+          frag.appendChild(
+            svgEl("path", {
+              class: "link",
+              d: buildHorizontalRootGroupPath(style, side, trunkX, startY, children),
+              stroke: color,
+              "stroke-width": 2,
+              fill: "none"
+            })
+          );
+        }
+      }
+      const lists = axisEl.querySelectorAll(".node-children");
+      for (let i2 = 0; i2 < lists.length; i2++) {
+        const list2 = lists[i2];
+        const parentLi = list2.parentElement;
+        if (!parentLi || parentLi.classList.contains("node-root")) continue;
+        const parentCard = directCardOf(parentLi);
+        if (!parentCard) continue;
+        const color = parentLi.style.getPropertyValue("--branch").trim() || "#cccccc";
+        const pr = parentCard.getBoundingClientRect();
+        const x1 = (pr.right - ox) / scale;
+        const y1 = (pr.top + pr.height / 2 - oy) / scale;
+        const children = [];
+        for (let j = 0; j < list2.children.length; j++) {
+          const li = list2.children[j];
+          if (!li.classList.contains("node")) continue;
+          const card = directCardOf(li);
+          if (!card) continue;
+          const cr = card.getBoundingClientRect();
+          children.push({
+            x2: (cr.left - ox) / scale,
+            y2: (cr.top + cr.height / 2 - oy) / scale
+          });
+        }
+        if (children.length > 0) {
+          frag.appendChild(
+            svgEl("path", {
+              class: "link",
+              d: buildVerticalGroupPath(style, x1, y1, children),
+              stroke: color,
+              "stroke-width": 2,
+              fill: "none"
+            })
+          );
+        }
+      }
+    }
     function draw() {
       frame = 0;
       if (destroyed) return;
+      beforeDraw?.();
       const host = canvasEl.querySelector(".axes");
       if (!host) return;
       const currentSvg = ensureSvg(host);
       clear(currentSvg);
-      const vertical = canvasEl.dataset.orientation !== "horizontal" && !host.classList.contains("axes-horizontal");
-      const style = connectorStyle(store.viewState.connector);
+      const orientation = store.viewState.view;
+      const isHorizontal = orientation === "horizontal" || canvasEl.dataset.orientation === "horizontal" || host.classList.contains("axes-horizontal");
+      const style = isHorizontal ? effectiveConnectorForView("horizontal", store.viewState.connector) : connectorStyle(store.viewState.connector);
       const base = host.getBoundingClientRect();
       const rawScale = getScale();
       const scale = rawScale > 0 ? rawScale : 1;
       const frag = document.createDocumentFragment();
       const axes = host.querySelectorAll(".axis");
       for (let i2 = 0; i2 < axes.length; i2++) {
-        drawAxis(currentSvg, frag, axes[i2], vertical, style, base.left, base.top, scale);
+        const axisEl = axes[i2];
+        if (isHorizontal && !axisEl.classList.contains("axis-unfiled")) {
+          drawHorizontalAxis(frag, axisEl, style, base.left, base.top, scale);
+        } else {
+          drawAxis(currentSvg, frag, axisEl, true, style, base.left, base.top, scale);
+        }
       }
       currentSvg.appendChild(frag);
       currentSvg.setAttribute("width", String(Math.ceil(host.offsetWidth)));
@@ -20612,7 +20765,8 @@ ${annotation}` : annotation;
     }
     function zoneOf(event, card) {
       const rect = card.getBoundingClientRect();
-      const ratio = isHorizontal() ? (event.clientX - rect.left) / Math.max(rect.width, 1) : (event.clientY - rect.top) / Math.max(rect.height, 1);
+      const isRootCard = Boolean(card.parentElement?.classList.contains("node-root"));
+      const ratio = isHorizontal() && isRootCard ? (event.clientX - rect.left) / Math.max(rect.width, 1) : (event.clientY - rect.top) / Math.max(rect.height, 1);
       if (ratio < EDGE_RATIO) return "before";
       if (ratio > 1 - EDGE_RATIO) return "after";
       return "inside";
@@ -20857,7 +21011,17 @@ ${annotation}` : annotation;
       onZoomChange?.(scale);
       connectors.schedule();
     });
-    const connectors = createConnectors(canvasEl, store, () => zoom.get());
+    const connectors = createConnectors(
+      canvasEl,
+      store,
+      () => zoom.get(),
+      () => {
+        if (store.viewState.view === "horizontal") {
+          relayoutActiveAxes();
+          zoom.syncSizer();
+        }
+      }
+    );
     const cardCtx = {
       store,
       assets,
@@ -20992,6 +21156,115 @@ ${annotation}` : annotation;
         [head, body]
       );
     }
+    const HEAD_TO_FIRST_GAP = 44;
+    const MIN_AXIS_SEG_GAP = 56;
+    const LEVEL1_TRUNK_GAP = 36;
+    const SIDE_SUBTREE_CLEARANCE = 34;
+    const ROOT_TO_CHILDREN_GAP = 34;
+    const HORIZ_TOP_PAD = 24;
+    const HORIZ_BOTTOM_PAD = 24;
+    const HORIZ_RIGHT_PAD = 24;
+    function layoutHorizontalAxis(axisEl) {
+      const headEl = axisEl.querySelector(":scope > .axis-head");
+      const bodyEl = axisEl.querySelector(":scope > .axis-body");
+      if (!headEl || !bodyEl) return;
+      const headW = headEl.offsetWidth;
+      const headH = headEl.offsetHeight;
+      const rootLis = Array.from(bodyEl.querySelectorAll(":scope > li.node-root"));
+      if (rootLis.length === 0) {
+        const emptyEl = bodyEl.querySelector(":scope > .axis-empty");
+        const emptyW = emptyEl ? emptyEl.offsetWidth : 0;
+        const emptyH = emptyEl ? emptyEl.offsetHeight : 0;
+        const totalH2 = Math.ceil(Math.max(headH, emptyH) + 32);
+        const totalW2 = Math.ceil(headW + (emptyEl ? HEAD_TO_FIRST_GAP + emptyW : 0) + HORIZ_RIGHT_PAD);
+        axisEl.style.width = `${totalW2}px`;
+        axisEl.style.height = `${totalH2}px`;
+        bodyEl.style.width = `${totalW2}px`;
+        bodyEl.style.height = `${totalH2}px`;
+        headEl.style.left = "0px";
+        headEl.style.top = `${Math.round((totalH2 - headH) / 2)}px`;
+        axisEl.dataset.spineY = String(Math.round(totalH2 / 2));
+        if (emptyEl) {
+          emptyEl.style.position = "absolute";
+          emptyEl.style.left = `${Math.round(headW + HEAD_TO_FIRST_GAP)}px`;
+          emptyEl.style.top = `${Math.round((totalH2 - emptyH) / 2)}px`;
+        }
+        return;
+      }
+      const branches = [];
+      let prevRootRight = headW;
+      const sideBound = { up: headW, down: headW };
+      for (let i2 = 0; i2 < rootLis.length; i2++) {
+        const rootLi = rootLis[i2];
+        const side = i2 % 2 === 0 ? "down" : "up";
+        rootLi.dataset.branchSide = side;
+        const card = directCardOf2(rootLi);
+        if (!card) continue;
+        const childrenEl = rootLi.querySelector(":scope > .node-children");
+        const rootW = card.offsetWidth;
+        const rootH = card.offsetHeight;
+        const childrenW = childrenEl ? childrenEl.offsetWidth : 0;
+        const childrenH = childrenEl ? childrenEl.offsetHeight : 0;
+        const hasOutsideTime = Boolean(card.querySelector(":scope > .node-time-outside"));
+        const fromPrev = i2 === 0 ? headW + HEAD_TO_FIRST_GAP : prevRootRight + MIN_AXIS_SEG_GAP;
+        const fromSameSide = sideBound[side] > headW ? sideBound[side] + SIDE_SUBTREE_CLEARANCE : 0;
+        const rootLeft = Math.max(fromPrev, fromSameSide);
+        const rootCenterX = rootLeft + rootW / 2;
+        const childrenLeft = rootCenterX + LEVEL1_TRUNK_GAP;
+        const branchRight = Math.max(rootLeft + rootW, childrenH > 0 ? childrenLeft + childrenW : 0);
+        prevRootRight = rootLeft + rootW;
+        sideBound[side] = Math.max(sideBound[side], branchRight);
+        branches.push({
+          rootLi,
+          card,
+          childrenEl,
+          side,
+          rootW,
+          rootH,
+          childrenW,
+          childrenH,
+          hasOutsideTime,
+          rootLeft,
+          childrenLeft
+        });
+      }
+      let maxUpExtent = headH / 2;
+      let maxDownExtent = headH / 2;
+      for (const b2 of branches) {
+        const upExtent = b2.side === "up" ? b2.rootH / 2 + (b2.childrenH > 0 ? ROOT_TO_CHILDREN_GAP + b2.childrenH : 0) : b2.rootH / 2 + (b2.hasOutsideTime ? 26 : 0);
+        const downExtent = b2.side === "down" ? b2.rootH / 2 + (b2.childrenH > 0 ? ROOT_TO_CHILDREN_GAP + b2.childrenH : 0) : b2.rootH / 2 + (b2.hasOutsideTime ? 26 : 0);
+        if (upExtent > maxUpExtent) maxUpExtent = upExtent;
+        if (downExtent > maxDownExtent) maxDownExtent = downExtent;
+      }
+      const spineY = Math.ceil(HORIZ_TOP_PAD + maxUpExtent);
+      const totalH = Math.ceil(spineY + maxDownExtent + HORIZ_BOTTOM_PAD);
+      const totalW = Math.ceil(
+        Math.max(headW, prevRootRight, sideBound.up, sideBound.down) + HORIZ_RIGHT_PAD
+      );
+      axisEl.style.width = `${totalW}px`;
+      axisEl.style.height = `${totalH}px`;
+      bodyEl.style.width = `${totalW}px`;
+      bodyEl.style.height = `${totalH}px`;
+      headEl.style.left = "0px";
+      headEl.style.top = `${Math.round(spineY - headH / 2)}px`;
+      axisEl.dataset.spineY = String(spineY);
+      for (const b2 of branches) {
+        b2.card.style.left = `${Math.round(b2.rootLeft)}px`;
+        b2.card.style.top = `${Math.round(spineY - b2.rootH / 2)}px`;
+        if (b2.childrenEl) {
+          b2.childrenEl.style.left = `${Math.round(b2.childrenLeft)}px`;
+          const childrenTop = b2.side === "down" ? spineY + b2.rootH / 2 + ROOT_TO_CHILDREN_GAP : spineY - b2.rootH / 2 - ROOT_TO_CHILDREN_GAP - b2.childrenH;
+          b2.childrenEl.style.top = `${Math.round(childrenTop)}px`;
+        }
+      }
+    }
+    function relayoutActiveAxes() {
+      if (store.viewState.view !== "horizontal") return;
+      const axes = canvasEl.querySelectorAll(".axis-horizontal:not(.axis-unfiled)");
+      for (let i2 = 0; i2 < axes.length; i2++) {
+        layoutHorizontalAxis(axes[i2]);
+      }
+    }
     function renderFull() {
       rename.commitActive();
       const page = store.activePage();
@@ -21025,11 +21298,20 @@ ${annotation}` : annotation;
       );
       const { stage } = zoom.ensureLayers();
       stage.replaceChildren(wrap2);
+      if (renderOrientation === "horizontal") {
+        relayoutActiveAxes();
+      }
       zoom.syncSizer();
       connectors.refresh();
     }
     function patchNode(nodeId) {
-      return patchNodeCard(cardCtx, nodeId);
+      const ok = patchNodeCard(cardCtx, nodeId);
+      if (ok && store.viewState.view === "horizontal") {
+        relayoutActiveAxes();
+        zoom.syncSizer();
+        connectors.schedule();
+      }
+      return ok;
     }
     function syncSelectionClasses() {
       const sel = store.selection;
@@ -23184,16 +23466,37 @@ ${annotation}` : annotation;
         btnHorizontal.classList.toggle("is-active", view === "horizontal");
         btnHorizontal.setAttribute("aria-pressed", String(view === "horizontal"));
       }
-      const activeConnector = connectorStyle(store.viewState.connector);
+      const allowed = allowedConnectorsForView(view);
+      const activeConnector = effectiveConnectorForView(view, store.viewState.connector);
       if (selConnector) {
         selConnector.value = activeConnector;
+        for (let i2 = 0; i2 < selConnector.options.length; i2++) {
+          const option = selConnector.options[i2];
+          const opt = option.value;
+          const isAllowed = allowed.includes(opt);
+          option.disabled = allowed.length > 0 && !isAllowed;
+          option.hidden = allowed.length > 0 && !isAllowed;
+        }
       }
       if (viewMenuPopover) {
-        viewMenuPopover.querySelectorAll("[data-connector-opt]").forEach((btn) => {
-          const active = btn.dataset.connectorOpt === activeConnector;
-          btn.classList.toggle("is-active", active);
-          btn.setAttribute("aria-pressed", String(active));
-        });
+        const grid = viewMenuPopover.querySelector(".connector-grid");
+        const fixedNote = viewMenuPopover.querySelector("#connector-fixed-note");
+        if (allowed.length === 0) {
+          if (grid) grid.hidden = true;
+          if (fixedNote) fixedNote.hidden = false;
+        } else {
+          if (grid) grid.hidden = false;
+          if (fixedNote) fixedNote.hidden = true;
+          viewMenuPopover.querySelectorAll("[data-connector-opt]").forEach((btn) => {
+            const opt = btn.dataset.connectorOpt;
+            const isAllowed = Boolean(opt && allowed.includes(opt));
+            btn.hidden = !isAllowed;
+            btn.disabled = !isAllowed;
+            const active = isAllowed && opt === activeConnector;
+            btn.classList.toggle("is-active", active);
+            btn.setAttribute("aria-pressed", String(active));
+          });
+        }
       }
       const theme = getNodeTheme(store.viewState.theme);
       if (currentThemeLabel) {
