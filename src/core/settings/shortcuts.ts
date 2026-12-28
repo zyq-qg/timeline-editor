@@ -9,6 +9,7 @@ export type ShortcutActionId =
   | 'project.saveAs'
   | 'drafts.open'
   | 'search.open'
+  | 'canvas.focus'
   | 'print.open'
   | 'zoom.in'
   | 'zoom.out'
@@ -62,7 +63,7 @@ export type ShortcutValidationResult =
       combo?: string;
     };
 
-/** 27 项可改绑动作清单（17 项全局命令 + 10 项画布编辑命令） */
+/** 28 项可改绑动作清单（18 项全局命令 + 10 项画布编辑命令） */
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
   { id: 'project.new', group: 'global', label: '新建项目', desc: '新建一个空白项目', defaultKey: 'Ctrl+Shift+P' },
@@ -70,7 +71,8 @@ export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   { id: 'project.save', group: 'global', label: '保存', desc: '写回当前本地项目文件；没有句柄时另存为', defaultKey: 'Ctrl+S' },
   { id: 'project.saveAs', group: 'global', label: '另存为', desc: '选择新位置保存 zip 项目包', defaultKey: 'Ctrl+Shift+S' },
   { id: 'drafts.open', group: 'global', label: '草稿列表', desc: '保存当前为草稿、恢复或删除草稿', defaultKey: 'Ctrl+Shift+D' },
-  { id: 'search.open', group: 'global', label: '搜索节点', desc: '按标题、正文、时刻、链接文字搜索', defaultKey: 'Ctrl+K', aliases: ['Ctrl+F'] },
+  { id: 'search.open', group: 'global', label: '搜索节点', desc: '按标题、正文、时刻、链接文字搜索', defaultKey: 'Ctrl+K' },
+  { id: 'canvas.focus', group: 'global', label: '聚焦选中项', desc: '将选中的节点或时间轴居中聚焦到画布中心', defaultKey: 'Ctrl+F' },
   { id: 'print.open', group: 'global', label: '打印视图', desc: '生成打印 / PDF / PNG 的排版预览', defaultKey: 'Ctrl+P' },
   { id: 'zoom.in', group: 'global', label: '放大画布', desc: '画布放大一档', defaultKey: 'Ctrl+=' },
   { id: 'zoom.out', group: 'global', label: '缩小画布', desc: '画布缩小一档', defaultKey: 'Ctrl+-' },
@@ -341,6 +343,14 @@ export function validateShortcutBinding(
       ok: false,
       code: 'reserved',
       message: `${formatCombo(c)} 是浏览器保留的快捷键，无法绑定`,
+    };
+  }
+
+  if (/^Alt\+[1-9]$/.test(c)) {
+    return {
+      ok: false,
+      code: 'reserved',
+      message: `${formatCombo(c)} 已用于快速跳转收藏的时间轴`,
     };
   }
 

@@ -38,7 +38,7 @@ import type {
 import { createAssetRuntime } from './asset-runtime.ts';
 import { createContextMenus, type ContextMenusApi } from './context-menus.ts';
 import { attachKeyboardAndPaste, type KeyboardPasteApi } from './keyboard-paste.ts';
-import { attachNavigationBus, followLink, gotoAxis, gotoNode } from './navigation.ts';
+import { attachNavigationBus, focusSelection, followLink, gotoAxis, gotoNode } from './navigation.ts';
 
 /** 第 4 阶段可插拔特性接口 */
 export interface AppFeatures {
@@ -98,6 +98,7 @@ export interface AppActions {
   readonly linkClipboard: LinkRef | null;
   gotoNode(nodeId: string, opts?: { from?: string | null }): boolean;
   gotoAxis(axisId: string): boolean;
+  focusSelection(): boolean;
   followLink(link: LinkRef, fromNodeId?: string): void;
   focusAxisTitle(axisId: string): void;
   confirmDiscard(what: string): Promise<boolean>;
@@ -685,6 +686,26 @@ export function createAppController(): AppController {
         if (features.openHelp) void features.openHelp();
         else showPendingFeature('帮助');
       },
+      focusSelection: () => {
+        focusSelection(store, canvasView, toast);
+      },
+      gotoFavoriteByIndex: (idx: number) => {
+        const favIds = store.favoriteAxisIds();
+        const targetId = favIds[idx];
+        if (!targetId) {
+          toast.show(
+            favIds.length === 0
+              ? '还没有收藏的时间轴，点击时间轴标题旁的 ☆ 即可收藏'
+              : `当前共收藏 ${favIds.length} 条时间轴（未设置 Alt+${idx + 1}）`
+          );
+          return;
+        }
+        const found = store.findAxis(targetId);
+        if (!found) return;
+        topbarPopovers.close();
+        gotoAxis(store, canvasView, targetId);
+        toast.show(`已定位到收藏时间轴「${found.axis.title || '未命名时间轴'}」`);
+      },
       undo: doUndo,
       redo: doRedo,
       copy: () => copyNodesAction(),
@@ -886,6 +907,7 @@ export function createAppController(): AppController {
     },
     gotoNode: (nodeId, opts) => gotoNode(store, canvasView, nodeId, opts),
     gotoAxis: (axisId) => gotoAxis(store, canvasView, axisId),
+    focusSelection: () => focusSelection(store, canvasView, toast),
     followLink: (link, fromNodeId) =>
       followLink(store, dialog, toast, canvasView, link, fromNodeId),
     focusAxisTitle,

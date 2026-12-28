@@ -133,11 +133,11 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
     }
   });
 
-  it('shortcuts：27 项命令、别名兼容、保留键黑名单、风险提示与冲突检测', () => {
-    assert.equal(SHORTCUT_ACTIONS.length, 27);
+  it('shortcuts：28 项命令、别名兼容、保留键黑名单、风险提示与冲突检测', () => {
+    assert.equal(SHORTCUT_ACTIONS.length, 28);
     const bindings = defaultShortcutBindings();
 
-    // Ctrl++ 归一到 Ctrl+=；Ctrl+F 作为 search.open 别名；Ctrl+Shift+Z 作为 edit.redo 别名
+    // Ctrl++ 归一到 Ctrl+=；Ctrl+F 为 canvas.focus 默认键；Ctrl+Shift+Z 作为 edit.redo 别名
     assert.equal(normalizeCombo('ctrl++'), 'Ctrl+=');
     assert.equal(
       comboFromEvent({ key: '+', ctrlKey: true, shiftKey: true }),
@@ -145,17 +145,20 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
     );
     assert.equal(
       matchShortcutAction({ key: 'f', ctrlKey: true }, bindings),
-      'search.open'
+      'canvas.focus'
     );
     assert.equal(
       matchShortcutAction({ key: 'Z', ctrlKey: true, shiftKey: true }, bindings),
       'edit.redo'
     );
 
-    // 浏览器保留键拒绝
+    // 浏览器保留键与内置 Alt+1..9 收藏快跳拒绝
     const reserved = validateShortcutBinding('project.open', 'Ctrl+W', bindings);
     assert.equal(reserved.ok, false);
     if (!reserved.ok) assert.equal(reserved.code, 'reserved');
+    const altDigit = validateShortcutBinding('project.open', 'Alt+1', bindings);
+    assert.equal(altDigit.ok, false);
+    if (!altDigit.ok) assert.equal(altDigit.code, 'reserved');
 
     // 全局命令不允许单键
     const noMod = validateShortcutBinding('project.save', 'S', bindings);

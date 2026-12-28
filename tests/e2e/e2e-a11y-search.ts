@@ -502,7 +502,7 @@ try {
   /* 4. search：Ctrl+K / Ctrl+F / 多关键词 / 范围 / 深处跨页跳转 / Esc  */
   /* ================================================================= */
   await suite.section('search', async () => {
-    await suite.check('Ctrl+K 与 Ctrl+F 均能打开搜索框并聚焦输入框，Esc 关闭并归还焦点', async () => {
+    await suite.check('Ctrl+K 打开搜索框并 Esc 归还焦点；Ctrl+F 聚焦选中节点而非打开搜索', async () => {
       const ids = await setupMultiPage();
       const res = await page.evaluate<{
         openByK: boolean;
@@ -511,6 +511,7 @@ try {
         focusRestored: boolean;
         ctrlFPrevented: boolean;
         openByF: boolean;
+        centeredAfterF: boolean;
       }>(`
         const s = TL.store;
         s.select(${JSON.stringify(ids.a)});
@@ -529,11 +530,17 @@ try {
         const closedByEsc = !document.querySelector('.search-box');
         const focusRestored = document.activeElement === cardA;
 
+        const canvas = document.getElementById('canvas');
+        canvas.scrollTop = 9999;
+        canvas.scrollLeft = 9999;
         const evF = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
         document.body.dispatchEvent(evF);
-        await new Promise(r => requestAnimationFrame(r));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const openByF = Boolean(document.querySelector('.search-box'));
-        TL.search.close();
+        const cr = canvas.getBoundingClientRect();
+        const r = cardA.getBoundingClientRect();
+        const centeredAfterF =
+          r.top >= cr.top && r.bottom <= cr.bottom && r.left >= cr.left && r.right <= cr.right;
 
         return {
           openByK,
@@ -542,6 +549,7 @@ try {
           focusRestored,
           ctrlFPrevented: evF.defaultPrevented,
           openByF,
+          centeredAfterF,
         };
       `);
       assert.strictEqual(res.openByK, true);
@@ -549,7 +557,8 @@ try {
       assert.strictEqual(res.closedByEsc, true);
       assert.strictEqual(res.focusRestored, true, 'Esc 关闭后应归还焦点到打开前的元素');
       assert.strictEqual(res.ctrlFPrevented, true);
-      assert.strictEqual(res.openByF, true);
+      assert.strictEqual(res.openByF, false, 'Ctrl+F 应聚焦选中项而不打开搜索框');
+      assert.strictEqual(res.centeredAfterF, true, 'Ctrl+F 应将选中节点聚焦到画布视口内');
     });
 
     await suite.check('多关键词跨字段命中与「全部页面 / 当前页面」范围切换', async () => {
@@ -651,6 +660,17 @@ try {
       assert.strictEqual(res.midCollapsed, false, '内层折叠祖先应自动展开');
       assert.strictEqual(res.selectedId, ids.p2Deep, '应选中深层目标节点');
       assert.strictEqual(res.inView, true, '深层目标节点应滚入画布可视区域');
+      const centerCheck = await page.evaluate<{ dx: number; dy: number }>(`
+        const canvas = document.getElementById('canvas');
+        const card = canvas.querySelector('li.node[data-node-id="${ids.p2Deep}"] > .node-card');
+        const cr = canvas.getBoundingClientRect();
+        const r = card.getBoundingClientRect();
+        return {
+          dx: Math.abs((r.left + r.width / 2) - (cr.left + canvas.clientWidth / 2)),
+          dy: Math.abs((r.top + r.height / 2) - (cr.top + canvas.clientHeight / 2)),
+        };
+      `);
+      assert.ok(centerCheck.dx <= 60 || centerCheck.dy <= 60, '搜索跳转应尽量居中聚焦目标节点');
     });
 
     await suite.check('BUG-P2-05：搜索框在 IME 组合态下按 Escape 不关闭搜索框', async () => {

@@ -8581,6 +8581,16 @@ var TimelineApp = (() => {
         if (moved) p.axes.splice(to, 0, moved);
       });
     }
+    function movePage(pageId, index) {
+      const from = content.pages.findIndex((p) => p.id === pageId);
+      if (from < 0) return false;
+      const to = Math.max(0, Math.min(index, content.pages.length - 1));
+      if (to === from) return false;
+      return commit("调整页面顺序", (draft) => {
+        const [moved] = draft.pages.splice(from, 1);
+        if (moved) draft.pages.splice(to, 0, moved);
+      });
+    }
     function setProjectTitle(title, origin = "panel") {
       if (content.meta.title === title) return false;
       return commit(
@@ -8953,6 +8963,7 @@ var TimelineApp = (() => {
       addPage,
       deletePage,
       setPageTitle,
+      movePage,
       addAxis,
       deleteAxis,
       setAxisTitle,
@@ -18094,7 +18105,8 @@ ${annotation}` : annotation;
     { id: "project.save", group: "global", label: "保存", desc: "写回当前本地项目文件；没有句柄时另存为", defaultKey: "Ctrl+S" },
     { id: "project.saveAs", group: "global", label: "另存为", desc: "选择新位置保存 zip 项目包", defaultKey: "Ctrl+Shift+S" },
     { id: "drafts.open", group: "global", label: "草稿列表", desc: "保存当前为草稿、恢复或删除草稿", defaultKey: "Ctrl+Shift+D" },
-    { id: "search.open", group: "global", label: "搜索节点", desc: "按标题、正文、时刻、链接文字搜索", defaultKey: "Ctrl+K", aliases: ["Ctrl+F"] },
+    { id: "search.open", group: "global", label: "搜索节点", desc: "按标题、正文、时刻、链接文字搜索", defaultKey: "Ctrl+K" },
+    { id: "canvas.focus", group: "global", label: "聚焦选中项", desc: "将选中的节点或时间轴居中聚焦到画布中心", defaultKey: "Ctrl+F" },
     { id: "print.open", group: "global", label: "打印视图", desc: "生成打印 / PDF / PNG 的排版预览", defaultKey: "Ctrl+P" },
     { id: "zoom.in", group: "global", label: "放大画布", desc: "画布放大一档", defaultKey: "Ctrl+=" },
     { id: "zoom.out", group: "global", label: "缩小画布", desc: "画布缩小一档", defaultKey: "Ctrl+-" },
@@ -18315,6 +18327,13 @@ ${annotation}` : annotation;
         ok: false,
         code: "reserved",
         message: `${formatCombo(c)} 是浏览器保留的快捷键，无法绑定`
+      };
+    }
+    if (/^Alt\+[1-9]$/.test(c)) {
+      return {
+        ok: false,
+        code: "reserved",
+        message: `${formatCombo(c)} 已用于快速跳转收藏的时间轴`
       };
     }
     if (def2.group === "global") {
@@ -18901,9 +18920,9 @@ ${annotation}` : annotation;
       cursor = parentLoc ? parentLoc.parentId : null;
     }
     store.select(nodeId);
-    canvasView.scrollToNode(nodeId);
+    canvasView.centerNode(nodeId);
     canvasView.focusSelectedCard();
-    bus.emit("focus-node", { nodeId, from: opts?.from ?? null });
+    bus.emit("focus-node", { nodeId, from: opts?.from ?? null, center: true });
     return true;
   }
   function gotoAxis(store, canvasView, axisId) {
@@ -18913,9 +18932,21 @@ ${annotation}` : annotation;
       store.setActivePage(found.page.id);
     }
     store.select(null, axisId);
-    canvasView.scrollToAxis(axisId);
+    canvasView.centerAxis(axisId);
     bus.emit("focus-axis", { axisId });
     return true;
+  }
+  function focusSelection(store, canvasView, toast) {
+    const nodeId = store.selection.nodeId;
+    if (nodeId && store.findNode(nodeId)) {
+      return gotoNode(store, canvasView, nodeId);
+    }
+    const axisId = store.selection.axisId;
+    if (axisId && store.findAxis(axisId)) {
+      return gotoAxis(store, canvasView, axisId);
+    }
+    toast.show("请先选中要聚焦的节点或时间轴");
+    return false;
   }
   function followLink(store, dialog, toast, canvasView, link2, fromNodeId) {
     if (link2.type === "web") {
@@ -18973,11 +19004,15 @@ ${annotation}` : annotation;
   }
   function attachNavigationBus(canvasEl, canvasView) {
     const offNode = bus.on("focus-node", (payload) => {
-      canvasView.scrollToNode(payload.nodeId);
-      ensureCardPadding(canvasEl, canvasView, payload.nodeId);
+      if (payload.center) {
+        canvasView.centerNode(payload.nodeId);
+      } else {
+        canvasView.scrollToNode(payload.nodeId);
+        ensureCardPadding(canvasEl, canvasView, payload.nodeId);
+      }
     });
     const offAxis = bus.on("focus-axis", (payload) => {
-      canvasView.scrollToAxis(payload.axisId);
+      canvasView.centerAxis(payload.axisId);
     });
     return () => {
       offNode();
@@ -19335,7 +19370,20 @@ ${annotation}` : annotation;
         }
         return;
       }
-      if (!action) return;
+      if (!action) {
+        if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+          const keyMatch = /^[1-9]$/.exec(ev.key);
+          const codeMatch = /^(?:Digit|Numpad)([1-9])$/.exec(ev.code);
+          const digitStr = keyMatch?.[0] ?? codeMatch?.[1];
+          if (digitStr) {
+            ev.preventDefault();
+            setAlt(false);
+            deps.onAction.gotoFavoriteByIndex(Number(digitStr) - 1);
+            return;
+          }
+        }
+        return;
+      }
       if (action === "project.save") {
         ev.preventDefault();
         deps.onAction.saveProject();
@@ -19369,6 +19417,11 @@ ${annotation}` : annotation;
       if (action === "search.open") {
         ev.preventDefault();
         searchModal.toggle();
+        return;
+      }
+      if (action === "canvas.focus") {
+        ev.preventDefault();
+        deps.onAction.focusSelection();
         return;
       }
       if (action === "help.open") {
@@ -20352,6 +20405,8 @@ ${annotation}` : annotation;
     let draggingId = null;
     let draggingIds = [];
     let marker = null;
+    let draggingAxisId = null;
+    let axisMarker = null;
     let scrollFrame = 0;
     let scrollDelta = { x: 0, y: 0 };
     function scroller() {
@@ -20391,7 +20446,7 @@ ${annotation}` : annotation;
     }
     function tick() {
       scrollFrame = 0;
-      if (!draggingId) return;
+      if (!draggingId && !draggingAxisId) return;
       const host = scroller();
       if (!host || !scrollDelta.x && !scrollDelta.y) return;
       host.scrollLeft += scrollDelta.x;
@@ -20407,6 +20462,41 @@ ${annotation}` : annotation;
       if (!marker) return;
       marker.el.classList.remove("drop-before", "drop-after", "drop-inside", "drop-append-target");
       marker = null;
+    }
+    function clearAxisMarker() {
+      if (!axisMarker) return;
+      axisMarker.el.classList.remove("axis-drop-before", "axis-drop-after");
+      axisMarker = null;
+    }
+    function clearAxisDragging() {
+      if (draggingAxisId) {
+        const axisEl = canvasEl.querySelector(
+          `.axis[data-axis-id="${escapeAttrValue2(draggingAxisId)}"]`
+        );
+        if (axisEl) axisEl.classList.remove("axis-dragging");
+      }
+      draggingAxisId = null;
+      clearAxisMarker();
+      if (!draggingId) {
+        canvasEl.classList.remove("drag-active");
+        stopAutoScroll();
+      }
+    }
+    function axisCandidateAt(event) {
+      const target = event.target instanceof Element ? event.target : null;
+      const axisEl = target?.closest(".axis[data-axis-id]:not(.axis-unfiled)");
+      const axisId = axisEl?.dataset.axisId;
+      if (!axisEl || !axisId || axisId === draggingAxisId) return null;
+      const rect = axisEl.getBoundingClientRect();
+      const isVerticalLayout = canvasEl.dataset.orientation === "vertical";
+      const zone = isVerticalLayout ? event.clientX < rect.left + rect.width / 2 ? "before" : "after" : event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      return { el: axisEl, axisId, zone };
+    }
+    function showAxisMarker(candidate) {
+      if (axisMarker && axisMarker.el === candidate.el && axisMarker.zone === candidate.zone) return;
+      clearAxisMarker();
+      candidate.el.classList.add(candidate.zone === "before" ? "axis-drop-before" : "axis-drop-after");
+      axisMarker = candidate;
     }
     function isHorizontal() {
       return canvasEl.dataset.orientation === "horizontal";
@@ -20511,6 +20601,24 @@ ${annotation}` : annotation;
     }
     function onDragStart(event) {
       const target = event.target instanceof Element ? event.target : null;
+      const axisHead = target?.closest(".axis-head");
+      if (axisHead) {
+        if (target?.closest(".rename-input, .axis-fav-btn, .axis-add") || axisHead.closest(".axis-unfiled")) {
+          event.preventDefault();
+          return;
+        }
+        const axisEl = axisHead.closest(".axis[data-axis-id]:not(.axis-unfiled)");
+        const axisId = axisEl?.dataset.axisId;
+        if (!axisEl || !axisId) return;
+        draggingAxisId = axisId;
+        axisEl.classList.add("axis-dragging");
+        canvasEl.classList.add("drag-active");
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("application/x-tl-axis", axisId);
+        }
+        return;
+      }
       if (target?.closest(".node-toggle, .thumb, .chip, .rename-input")) {
         event.preventDefault();
         return;
@@ -20534,9 +20642,27 @@ ${annotation}` : annotation;
       }
     }
     function onDragEnd() {
+      clearAxisDragging();
       clearDragging();
     }
     function onDragOver(event) {
+      if (draggingAxisId) {
+        const candidate2 = axisCandidateAt(event);
+        if (!candidate2) {
+          clearAxisMarker();
+        } else {
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+          showAxisMarker(candidate2);
+        }
+        const host2 = scroller();
+        if (host2) {
+          scrollDelta = edgeDelta(event, host2);
+          if (scrollDelta.x || scrollDelta.y) startAutoScroll();
+          else stopAutoScroll();
+        }
+        return;
+      }
       if (!draggingId) return;
       const candidate = candidateAt(event);
       if (!candidate) {
@@ -20555,6 +20681,9 @@ ${annotation}` : annotation;
     }
     function onDragLeave(event) {
       const related = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      if (axisMarker && (!related || !axisMarker.el.contains(related))) {
+        clearAxisMarker();
+      }
       if (marker && (!related || !marker.el.contains(related))) {
         clearMarker();
       }
@@ -20563,6 +20692,21 @@ ${annotation}` : annotation;
       }
     }
     function onDrop(event) {
+      if (draggingAxisId) {
+        event.preventDefault();
+        const dragAxisId = draggingAxisId;
+        const target2 = axisCandidateAt(event) ?? axisMarker;
+        stopAutoScroll();
+        clearAxisDragging();
+        if (!target2 || target2.axisId === dragAxisId) return;
+        const axes = store.activePage().axes;
+        const fromIdx = axes.findIndex((a) => a.id === dragAxisId);
+        const targetIdx = axes.findIndex((a) => a.id === target2.axisId);
+        if (fromIdx < 0 || targetIdx < 0) return;
+        const toIdx = target2.zone === "before" ? fromIdx < targetIdx ? targetIdx - 1 : targetIdx : fromIdx < targetIdx ? targetIdx : targetIdx + 1;
+        store.moveAxis(dragAxisId, toIdx);
+        return;
+      }
       if (!draggingId) return;
       event.preventDefault();
       const ids = draggingIds.slice();
@@ -20579,6 +20723,7 @@ ${annotation}` : annotation;
     canvasEl.addEventListener("drop", onDrop);
     return () => {
       stopAutoScroll();
+      clearAxisDragging();
       clearDragging();
       canvasEl.removeEventListener("dragstart", onDragStart);
       canvasEl.removeEventListener("dragend", onDragEnd);
@@ -20630,6 +20775,7 @@ ${annotation}` : annotation;
         "div",
         {
           class: "axis-head",
+          draggable: true,
           oncontextmenu: (event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -20638,6 +20784,15 @@ ${annotation}` : annotation;
           }
         },
         [
+          h(
+            "span",
+            {
+              class: "axis-grip",
+              "aria-hidden": "true",
+              title: "拖动调整时间轴顺序"
+            },
+            "⋮⋮"
+          ),
           h(
             "button",
             {
@@ -20812,6 +20967,19 @@ ${annotation}` : annotation;
       if (!card || !card.isConnected) return;
       card.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
+    function centerNode(nodeId) {
+      const li = nodeElMap.get(nodeId);
+      const card = directCardOf2(li);
+      if (!card || !card.isConnected) return false;
+      zoom.syncSizer();
+      const cardRect = card.getBoundingClientRect();
+      const canvasRect = canvasEl.getBoundingClientRect();
+      const dx = cardRect.left + cardRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
+      const dy = cardRect.top + cardRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
+      canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
+      canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
+      return true;
+    }
     function focusSelectedCard() {
       const primaryId = store.selection.nodeId;
       if (!primaryId) return;
@@ -20826,6 +20994,23 @@ ${annotation}` : annotation;
       );
       if (!axisEl) return;
       axisEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    function centerAxis(axisId) {
+      const axisEl = canvasEl.querySelector(
+        `.axis[data-axis-id="${escapeAttrValue3(axisId)}"]`
+      );
+      if (!axisEl || !axisEl.isConnected) return false;
+      zoom.syncSizer();
+      const axisRect = axisEl.getBoundingClientRect();
+      const canvasRect = canvasEl.getBoundingClientRect();
+      if (store.viewState.view === "vertical") {
+        const dx = axisRect.left + axisRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
+        canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
+      } else {
+        const dy = axisRect.top + axisRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
+        canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
+      }
+      return true;
     }
     function getNodeElement(nodeId) {
       const el = nodeElMap.get(nodeId);
@@ -20864,8 +21049,10 @@ ${annotation}` : annotation;
       patchNode,
       syncSelectionClasses,
       scrollToNode,
+      centerNode,
       focusSelectedCard,
       scrollToAxis,
+      centerAxis,
       getNodeElement,
       zoom,
       connectors,
@@ -22387,6 +22574,114 @@ ${annotation}` : annotation;
     const labelByPageId = /* @__PURE__ */ new Map();
     let activeRename = null;
     let lastActivePageId = null;
+    let draggingPageId = null;
+    let dropTarget = null;
+    let scrollFrame = 0;
+    let scrollDeltaX = 0;
+    const TAB_SCROLL_ZONE = 36;
+    const TAB_SCROLL_MAX = 14;
+    function stopTabAutoScroll() {
+      if (scrollFrame) {
+        cancelAnimationFrame(scrollFrame);
+        scrollFrame = 0;
+      }
+      scrollDeltaX = 0;
+    }
+    function tickTabScroll() {
+      scrollFrame = 0;
+      if (!draggingPageId || !scrollDeltaX) return;
+      tabsEl.scrollLeft += scrollDeltaX;
+      scrollFrame = requestAnimationFrame(tickTabScroll);
+    }
+    function updateTabAutoScroll(clientX) {
+      if (tabsEl.scrollWidth <= tabsEl.clientWidth) {
+        stopTabAutoScroll();
+        return;
+      }
+      const rect = tabsEl.getBoundingClientRect();
+      let dx = 0;
+      if (clientX - rect.left < TAB_SCROLL_ZONE) {
+        const ratio = 1 - Math.max(0, clientX - rect.left) / TAB_SCROLL_ZONE;
+        dx = -Math.round(ratio * TAB_SCROLL_MAX);
+      } else if (rect.right - clientX < TAB_SCROLL_ZONE) {
+        const ratio = 1 - Math.max(0, rect.right - clientX) / TAB_SCROLL_ZONE;
+        dx = Math.round(ratio * TAB_SCROLL_MAX);
+      }
+      scrollDeltaX = dx;
+      if (dx && !scrollFrame) {
+        scrollFrame = requestAnimationFrame(tickTabScroll);
+      } else if (!dx) {
+        stopTabAutoScroll();
+      }
+    }
+    function clearDropTarget() {
+      if (!dropTarget) return;
+      dropTarget.el.classList.remove("tab-drop-before", "tab-drop-after");
+      dropTarget = null;
+    }
+    function clearDragState() {
+      clearDropTarget();
+      stopTabAutoScroll();
+      if (draggingPageId) {
+        const els = tabsEl.querySelectorAll(".tab.is-dragging");
+        for (let i2 = 0; i2 < els.length; i2++) {
+          els[i2].classList.remove("is-dragging");
+        }
+        draggingPageId = null;
+      }
+    }
+    function onDragOver(ev) {
+      if (!draggingPageId) return;
+      updateTabAutoScroll(ev.clientX);
+      const target = ev.target instanceof Element ? ev.target : null;
+      const tabEl = target?.closest(".tab[data-page-id]");
+      const targetPageId = tabEl?.dataset.pageId;
+      if (!tabEl || !targetPageId || targetPageId === draggingPageId) {
+        clearDropTarget();
+        return;
+      }
+      ev.preventDefault();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = "move";
+      }
+      const rect = tabEl.getBoundingClientRect();
+      const zone = ev.clientX < rect.left + rect.width / 2 ? "before" : "after";
+      if (dropTarget && dropTarget.el === tabEl && dropTarget.zone === zone) return;
+      clearDropTarget();
+      tabEl.classList.add(zone === "before" ? "tab-drop-before" : "tab-drop-after");
+      dropTarget = { el: tabEl, pageId: targetPageId, zone };
+    }
+    function onDrop(ev) {
+      if (!draggingPageId) return;
+      ev.preventDefault();
+      const dragId = draggingPageId;
+      const target = ev.target instanceof Element ? ev.target : null;
+      const tabEl = target?.closest(".tab[data-page-id]");
+      const targetPageId = dropTarget?.pageId ?? tabEl?.dataset.pageId ?? null;
+      let zone = dropTarget?.zone ?? "before";
+      if (!dropTarget && tabEl) {
+        const rect = tabEl.getBoundingClientRect();
+        zone = ev.clientX < rect.left + rect.width / 2 ? "before" : "after";
+      }
+      clearDragState();
+      if (!targetPageId || targetPageId === dragId) return;
+      const pages = store.project.pages;
+      const fromIdx = pages.findIndex((p) => p.id === dragId);
+      const targetIdx = pages.findIndex((p) => p.id === targetPageId);
+      if (fromIdx < 0 || targetIdx < 0) return;
+      const toIdx = zone === "before" ? fromIdx < targetIdx ? targetIdx - 1 : targetIdx : fromIdx < targetIdx ? targetIdx : targetIdx + 1;
+      store.movePage(dragId, toIdx);
+    }
+    function onDragLeave(ev) {
+      const related = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+      if (!related || !tabsEl.contains(related)) {
+        clearDropTarget();
+        stopTabAutoScroll();
+      }
+    }
+    function onDragEnd() {
+      clearDragState();
+    }
     function onWheel(ev) {
       if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
       const raw = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
@@ -22396,6 +22691,10 @@ ${annotation}` : annotation;
       tabsEl.scrollLeft += raw * unit;
     }
     tabsEl.addEventListener("wheel", onWheel, { passive: false });
+    tabsEl.addEventListener("dragover", onDragOver);
+    tabsEl.addEventListener("drop", onDrop);
+    tabsEl.addEventListener("dragleave", onDragLeave);
+    tabsEl.addEventListener("dragend", onDragEnd);
     function beginRename(pageId, labelEl) {
       const page = store.findPage(pageId);
       if (!page || !labelEl.parentNode) return;
@@ -22422,6 +22721,8 @@ ${annotation}` : annotation;
           changed = store.setPageTitle(pageId, value, "action");
         }
         if (input.parentNode) {
+          const ownerTab2 = input.closest(".tab");
+          if (ownerTab2) ownerTab2.draggable = true;
           const fresh = store.findPage(pageId);
           labelEl.textContent = fresh?.title || "未命名页面";
           input.parentNode.replaceChild(labelEl, input);
@@ -22446,11 +22747,14 @@ ${annotation}` : annotation;
         ev.stopPropagation();
       });
       activeRename = finish;
+      const ownerTab = labelEl.closest(".tab");
+      if (ownerTab) ownerTab.draggable = false;
       labelEl.parentNode.replaceChild(input, labelEl);
       input.focus();
       input.select();
     }
     function render() {
+      clearDragState();
       clear(tabsEl);
       labelByPageId.clear();
       activeRename = null;
@@ -22483,6 +22787,21 @@ ${annotation}` : annotation;
           "div",
           {
             class: `tab${isActive ? " is-active" : ""}`,
+            dataset: { pageId },
+            draggable: true,
+            ondragstart: (ev) => {
+              const target = ev.target instanceof Element ? ev.target : null;
+              if (target?.closest(".rename-input, .tab-close")) {
+                ev.preventDefault();
+                return;
+              }
+              draggingPageId = pageId;
+              tab.classList.add("is-dragging");
+              if (ev.dataTransfer) {
+                ev.dataTransfer.effectAllowed = "move";
+                ev.dataTransfer.setData("application/x-tl-page", pageId);
+              }
+            },
             oncontextmenu: (ev) => {
               ev.preventDefault();
               ev.stopPropagation();
@@ -22546,7 +22865,12 @@ ${annotation}` : annotation;
       return activeRename(true);
     }
     function destroy() {
+      clearDragState();
       tabsEl.removeEventListener("wheel", onWheel);
+      tabsEl.removeEventListener("dragover", onDragOver);
+      tabsEl.removeEventListener("drop", onDrop);
+      tabsEl.removeEventListener("dragleave", onDragLeave);
+      tabsEl.removeEventListener("dragend", onDragEnd);
     }
     return { render, startRename, commitRename, destroy };
   }
@@ -23284,7 +23608,7 @@ ${annotation}` : annotation;
         "ul",
         { class: "fav-list" },
         favEntries.map(
-          ({ axisId, found }) => h("li", { class: "fav-item" }, [
+          ({ axisId, found }, index) => h("li", { class: "fav-item" }, [
             h(
               "button",
               {
@@ -23308,6 +23632,7 @@ ${annotation}` : annotation;
                 )
               ]
             ),
+            index < 9 ? h("kbd", { class: "fav-item-kbd", title: `按 Alt+${index + 1} 快速跳转` }, `Alt+${index + 1}`) : null,
             h(
               "button",
               {
@@ -24142,6 +24467,24 @@ ${annotation}` : annotation;
           if (features.openHelp) void features.openHelp();
           else showPendingFeature("帮助");
         },
+        focusSelection: () => {
+          focusSelection(store, canvasView, toast);
+        },
+        gotoFavoriteByIndex: (idx) => {
+          const favIds = store.favoriteAxisIds();
+          const targetId = favIds[idx];
+          if (!targetId) {
+            toast.show(
+              favIds.length === 0 ? "还没有收藏的时间轴，点击时间轴标题旁的 ☆ 即可收藏" : `当前共收藏 ${favIds.length} 条时间轴（未设置 Alt+${idx + 1}）`
+            );
+            return;
+          }
+          const found = store.findAxis(targetId);
+          if (!found) return;
+          topbarPopovers.close();
+          gotoAxis(store, canvasView, targetId);
+          toast.show(`已定位到收藏时间轴「${found.axis.title || "未命名时间轴"}」`);
+        },
         undo: doUndo,
         redo: doRedo,
         copy: () => copyNodesAction(),
@@ -24324,6 +24667,7 @@ ${annotation}` : annotation;
       },
       gotoNode: (nodeId, opts) => gotoNode(store, canvasView, nodeId, opts),
       gotoAxis: (axisId) => gotoAxis(store, canvasView, axisId),
+      focusSelection: () => focusSelection(store, canvasView, toast),
       followLink: (link2, fromNodeId) => followLink(store, dialog, toast, canvasView, link2, fromNodeId),
       focusAxisTitle,
       confirmDiscard
@@ -31667,12 +32011,12 @@ ${annotation}` : annotation;
       const groups = [
         {
           id: "global",
-          title: "全局命令（17 项）",
+          title: `全局命令（${SHORTCUT_ACTIONS.filter((a) => a.group === "global").length} 项）`,
           hint: "带 Ctrl 或 Alt，在输入框里也能用；Ctrl+N / Ctrl+R 可能被浏览器占用。"
         },
         {
           id: "canvas",
-          title: "画布编辑命令（10 项）",
+          title: `画布编辑命令（${SHORTCUT_ACTIONS.filter((a) => a.group === "canvas").length} 项）`,
           hint: "只在画布上或选中节点时生效，可以设成单键；在输入框里打字不会触发。"
         }
       ];
@@ -32785,7 +33129,7 @@ ${annotation}` : annotation;
         {
           n: 2,
           title: "页面标签",
-          text: "一个项目可以有多页；点标签切换页面，双击标签改名，点「＋」新建页面，右键有更多页面操作；标签较多时支持鼠标滚轮横向滚动。"
+          text: "一个项目可以有多页；点标签切换页面，双击标签改名，拖动标签可调整顺序，点「＋」新建页面，右键有更多页面操作；标签较多时支持鼠标滚轮横向滚动。"
         },
         {
           n: 3,
@@ -32967,6 +33311,14 @@ ${annotation}` : annotation;
           "下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在应用根目录的 settings.json。"
         ),
         shortcutBox,
+        h("div", { class: "help-tip" }, [
+          h("strong", null, "收藏快速跳转："),
+          "按 ",
+          h("kbd", null, "Alt+1"),
+          " ~ ",
+          h("kbd", null, "Alt+9"),
+          " 可跨页快速跳转并居中聚焦第 1 ~ 9 条收藏的时间轴（该组按键为内置保留快捷键，不可改绑）。"
+        ]),
         h("div", { class: "help-pane-actions" }, [
           h(
             "button",

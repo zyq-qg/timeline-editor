@@ -44,6 +44,8 @@ export function attachCanvasDnd(
   let draggingId: string | null = null;
   let draggingIds: string[] = [];
   let marker: DropMarker | null = null;
+  let draggingAxisId: string | null = null;
+  let axisMarker: { el: HTMLElement; axisId: string; zone: 'before' | 'after' } | null = null;
   let scrollFrame = 0;
   let scrollDelta = { x: 0, y: 0 };
 
@@ -92,7 +94,7 @@ export function attachCanvasDnd(
 
   function tick(): void {
     scrollFrame = 0;
-    if (!draggingId) return;
+    if (!draggingId && !draggingAxisId) return;
     const host = scroller();
     if (!host || (!scrollDelta.x && !scrollDelta.y)) return;
     host.scrollLeft += scrollDelta.x;
@@ -110,6 +112,51 @@ export function attachCanvasDnd(
     if (!marker) return;
     marker.el.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-append-target');
     marker = null;
+  }
+
+  function clearAxisMarker(): void {
+    if (!axisMarker) return;
+    axisMarker.el.classList.remove('axis-drop-before', 'axis-drop-after');
+    axisMarker = null;
+  }
+
+  function clearAxisDragging(): void {
+    if (draggingAxisId) {
+      const axisEl = canvasEl.querySelector<HTMLElement>(
+        `.axis[data-axis-id="${escapeAttrValue(draggingAxisId)}"]`
+      );
+      if (axisEl) axisEl.classList.remove('axis-dragging');
+    }
+    draggingAxisId = null;
+    clearAxisMarker();
+    if (!draggingId) {
+      canvasEl.classList.remove('drag-active');
+      stopAutoScroll();
+    }
+  }
+
+  function axisCandidateAt(event: DragEvent): { el: HTMLElement; axisId: string; zone: 'before' | 'after' } | null {
+    const target = event.target instanceof Element ? event.target : null;
+    const axisEl = target?.closest<HTMLElement>('.axis[data-axis-id]:not(.axis-unfiled)');
+    const axisId = axisEl?.dataset.axisId;
+    if (!axisEl || !axisId || axisId === draggingAxisId) return null;
+    const rect = axisEl.getBoundingClientRect();
+    const isVerticalLayout = canvasEl.dataset.orientation === 'vertical';
+    const zone: 'before' | 'after' = isVerticalLayout
+      ? event.clientX < rect.left + rect.width / 2
+        ? 'before'
+        : 'after'
+      : event.clientY < rect.top + rect.height / 2
+        ? 'before'
+        : 'after';
+    return { el: axisEl, axisId, zone };
+  }
+
+  function showAxisMarker(candidate: { el: HTMLElement; axisId: string; zone: 'before' | 'after' }): void {
+    if (axisMarker && axisMarker.el === candidate.el && axisMarker.zone === candidate.zone) return;
+    clearAxisMarker();
+    candidate.el.classList.add(candidate.zone === 'before' ? 'axis-drop-before' : 'axis-drop-after');
+    axisMarker = candidate;
   }
 
   function isHorizontal(): boolean {
@@ -232,6 +279,30 @@ export function attachCanvasDnd(
 
   function onDragStart(event: DragEvent): void {
     const target = event.target instanceof Element ? event.target : null;
+
+    // 优先检测时间轴头拖拽排序（与节点拖拽严格互斥）
+    const axisHead = target?.closest<HTMLElement>('.axis-head');
+    if (axisHead) {
+      if (
+        target?.closest('.rename-input, .axis-fav-btn, .axis-add') ||
+        axisHead.closest('.axis-unfiled')
+      ) {
+        event.preventDefault();
+        return;
+      }
+      const axisEl = axisHead.closest<HTMLElement>('.axis[data-axis-id]:not(.axis-unfiled)');
+      const axisId = axisEl?.dataset.axisId;
+      if (!axisEl || !axisId) return;
+      draggingAxisId = axisId;
+      axisEl.classList.add('axis-dragging');
+      canvasEl.classList.add('drag-active');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-tl-axis', axisId);
+      }
+      return;
+    }
+
     if (target?.closest('.node-toggle, .thumb, .chip, .rename-input')) {
       event.preventDefault();
       return;
@@ -257,10 +328,30 @@ export function attachCanvasDnd(
   }
 
   function onDragEnd(): void {
+    clearAxisDragging();
     clearDragging();
   }
 
   function onDragOver(event: DragEvent): void {
+    if (draggingAxisId) {
+      const candidate = axisCandidateAt(event);
+      if (!candidate) {
+        clearAxisMarker();
+      } else {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        showAxisMarker(candidate);
+      }
+
+      const host = scroller();
+      if (host) {
+        scrollDelta = edgeDelta(event, host);
+        if (scrollDelta.x || scrollDelta.y) startAutoScroll();
+        else stopAutoScroll();
+      }
+      return;
+    }
+
     if (!draggingId) return;
     const candidate = candidateAt(event);
     if (!candidate) {
@@ -281,6 +372,9 @@ export function attachCanvasDnd(
 
   function onDragLeave(event: DragEvent): void {
     const related = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+    if (axisMarker && (!related || !axisMarker.el.contains(related))) {
+      clearAxisMarker();
+    }
     if (marker && (!related || !marker.el.contains(related))) {
       clearMarker();
     }
@@ -290,6 +384,29 @@ export function attachCanvasDnd(
   }
 
   function onDrop(event: DragEvent): void {
+    if (draggingAxisId) {
+      event.preventDefault();
+      const dragAxisId = draggingAxisId;
+      const target = axisCandidateAt(event) ?? axisMarker;
+      stopAutoScroll();
+      clearAxisDragging();
+      if (!target || target.axisId === dragAxisId) return;
+      const axes = store.activePage().axes;
+      const fromIdx = axes.findIndex((a) => a.id === dragAxisId);
+      const targetIdx = axes.findIndex((a) => a.id === target.axisId);
+      if (fromIdx < 0 || targetIdx < 0) return;
+      const toIdx =
+        target.zone === 'before'
+          ? fromIdx < targetIdx
+            ? targetIdx - 1
+            : targetIdx
+          : fromIdx < targetIdx
+            ? targetIdx
+            : targetIdx + 1;
+      store.moveAxis(dragAxisId, toIdx);
+      return;
+    }
+
     if (!draggingId) return;
     event.preventDefault();
     const ids = draggingIds.slice();
@@ -308,6 +425,7 @@ export function attachCanvasDnd(
 
   return () => {
     stopAutoScroll();
+    clearAxisDragging();
     clearDragging();
     canvasEl.removeEventListener('dragstart', onDragStart);
     canvasEl.removeEventListener('dragend', onDragEnd);

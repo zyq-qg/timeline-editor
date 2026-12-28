@@ -1703,6 +1703,164 @@ async function main(): Promise<void> {
         await tb.waitFor('document.getElementById("favorites-popover").hidden', 'Esc 关闭顶栏浮层');
       });
 
+      await suite.check('页面标签拖拽重排：更新 pages 顺序、序列化保留并支持 Ctrl+Z 撤销', async () => {
+        const ids = await tabsPage.evaluate<{ p1: string; p2: string; p3: string }>(
+          `const s = TL.store;` +
+            `s.reset();` +
+            `const p1 = s.project.pages[0].id;` +
+            `s.setPageTitle(p1, '页一');` +
+            `const p2 = s.addPage('页二');` +
+            `const p3 = s.addPage('页三');` +
+            `return { p1, p2, p3 };`,
+        );
+        await nextFrames(tabsPage);
+
+        await tabsPage.evaluate(
+          `const srcTab = document.querySelector('#page-tabs .tab[data-page-id="${ids.p1}"]');` +
+            `const dstTab = document.querySelector('#page-tabs .tab[data-page-id="${ids.p3}"]');` +
+            `const rect = dstTab.getBoundingClientRect();` +
+            `const clientX = rect.right - 4;` +
+            `const clientY = rect.top + rect.height / 2;` +
+            `const dt = new DataTransfer();` +
+            `srcTab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));` +
+            `dstTab.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: dt }));` +
+            `dstTab.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: dt }));` +
+            `srcTab.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));` +
+            `return true;`,
+        );
+        await nextFrames(tabsPage);
+
+        const orderAfter = await tabsPage.evaluate<string[]>('return TL.store.project.pages.map(p => p.id);');
+        assert.deepStrictEqual(orderAfter, [ids.p2, ids.p3, ids.p1], '拖标签应更新页面顺序');
+
+        const persisted = await tabsPage.evaluate<string[]>(
+          'return JSON.parse(TL.store.serialize()).pages.map(p => p.id);',
+        );
+        assert.deepStrictEqual(persisted, [ids.p2, ids.p3, ids.p1], '序列化应保留页面顺序');
+
+        await tabsPage.evaluate(
+          `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })); return true;`,
+        );
+        await nextFrames(tabsPage);
+        const orderUndo = await tabsPage.evaluate<string[]>('return TL.store.project.pages.map(p => p.id);');
+        assert.deepStrictEqual(orderUndo, [ids.p1, ids.p2, ids.p3], 'Ctrl+Z 应撤销页面重排');
+      });
+
+      await suite.check('Ctrl+F 居中聚焦选中节点（X/Y 双轴）及选中时间轴（纵向仅 X / 横向仅 Y）', async () => {
+        const ids = await tabsPage.evaluate<{ ax1: string; ax2: string; nodeId: string }>(
+          `const s = TL.store;` +
+            `s.reset();` +
+            `s.setView('vertical');` +
+            `const ax1 = s.activePage().axes[0].id;` +
+            `const ax2 = s.addAxis(s.activePage().id, '目标轴');` +
+            `let lastId = '';` +
+            `for (let i = 0; i < 16; i++) { lastId = s.addNodeToAxis(ax1); s.setField(lastId, 'title', '节点 ' + i); }` +
+            `s.select(lastId);` +
+            `return { ax1, ax2, nodeId: lastId };`,
+        );
+        await nextFrames(tabsPage);
+
+        // 选中节点按 Ctrl+F 居中
+        const nodeCenter = await tabsPage.evaluate<{ movedY: boolean; inView: boolean }>(
+          `const canvas = document.getElementById('canvas');` +
+            `canvas.scrollTop = 0; canvas.scrollLeft = 0;` +
+            `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `const card = canvas.querySelector('li.node[data-node-id="${ids.nodeId}"] > .node-card');` +
+            `const cr = canvas.getBoundingClientRect();` +
+            `const r = card.getBoundingClientRect();` +
+            `return {` +
+            `  movedY: canvas.scrollTop > 0,` +
+            `  inView: r.top >= cr.top && r.bottom <= cr.bottom && r.left >= cr.left && r.right <= cr.right,` +
+            `};`,
+        );
+        assert.strictEqual(nodeCenter.movedY, true, 'Ctrl+F 应滚动纵向位置以居中深处节点');
+        assert.strictEqual(nodeCenter.inView, true, 'Ctrl+F 后选中节点应在画布视口内');
+
+        // 纵向视图选中时间轴按 Ctrl+F：仅调整 scrollLeft，scrollTop 保持不变
+        const vAxisRes = await tabsPage.evaluate<{ topBefore: number; topAfter: number; leftAfter: number }>(
+          `const s = TL.store;` +
+            `const canvas = document.getElementById('canvas');` +
+            `s.select(null, ${JSON.stringify(ids.ax2)});` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `canvas.scrollTop = 123; canvas.scrollLeft = 0;` +
+            `const topBefore = canvas.scrollTop;` +
+            `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return { topBefore, topAfter: canvas.scrollTop, leftAfter: canvas.scrollLeft };`,
+        );
+        assert.strictEqual(vAxisRes.topAfter, vAxisRes.topBefore, '纵向视图聚焦时间轴不应改变 scrollTop');
+        assert.ok(vAxisRes.leftAfter >= 0);
+
+        // 横向视图选中时间轴按 Ctrl+F：仅调整 scrollTop，scrollLeft 保持不变
+        const hAxisRes = await tabsPage.evaluate<{ leftBefore: number; leftAfter: number }>(
+          `const s = TL.store;` +
+            `s.setView('horizontal');` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `const canvas = document.getElementById('canvas');` +
+            `s.select(null, ${JSON.stringify(ids.ax2)});` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `canvas.scrollLeft = 77; canvas.scrollTop = 0;` +
+            `const leftBefore = canvas.scrollLeft;` +
+            `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));` +
+            `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
+            `return { leftBefore, leftAfter: canvas.scrollLeft };`,
+        );
+        assert.strictEqual(hAxisRes.leftAfter, hAxisRes.leftBefore, '横向视图聚焦时间轴不应改变 scrollLeft');
+      });
+
+      await suite.check('Alt+1 / Alt+2 跨页快跳收藏时间轴并显示 kbd 提示', async () => {
+        const ids = await tabsPage.evaluate<{ p1: string; ax1: string; p2: string; ax2: string }>(
+          `const s = TL.store;` +
+            `s.reset();` +
+            `const p1 = s.project.pages[0].id;` +
+            `const ax1 = s.activePage().axes[0].id;` +
+            `s.setAxisTitle(ax1, '收藏轴一');` +
+            `s.toggleFavoriteAxis(ax1);` +
+            `const p2 = s.addPage('第二页');` +
+            `const ax2 = s.activePage().axes[0].id;` +
+            `s.setAxisTitle(ax2, '收藏轴二');` +
+            `s.toggleFavoriteAxis(ax2);` +
+            `return { p1, ax1, p2, ax2 };`,
+        );
+        await nextFrames(tabsPage);
+
+        // 打开收藏浮层验证 Alt+1 / Alt+2 kbd 渲染
+        await tb.click('#btn-favorites');
+        await tb.waitFor('!document.getElementById("favorites-popover").hidden', '打开收藏浮层');
+        const kbds = await tabsPage.evaluate<string[]>(
+          `return Array.from(document.querySelectorAll('#favorites-popover .fav-item-kbd')).map(el => el.textContent);`,
+        );
+        assert.deepStrictEqual(kbds, ['Alt+1', 'Alt+2'], '收藏浮层应显示 Alt+1 / Alt+2 提示');
+
+        // Alt+1 从第二页跳回第一页 ax1 并关闭浮层
+        await tabsPage.evaluate(
+          `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', altKey: true, bubbles: true, cancelable: true })); return true;`,
+        );
+        await nextFrames(tabsPage);
+        const jump1 = await tabsPage.evaluate<{ pageId: string; axisId: string | null; popHidden: boolean }>(
+          `return {` +
+            `  pageId: TL.store.viewState.activePage,` +
+            `  axisId: TL.store.selection.axisId,` +
+            `  popHidden: document.getElementById('favorites-popover').hidden,` +
+            `};`,
+        );
+        assert.strictEqual(jump1.pageId, ids.p1, 'Alt+1 应切回第一页');
+        assert.strictEqual(jump1.axisId, ids.ax1, 'Alt+1 应选中第一条收藏轴');
+        assert.strictEqual(jump1.popHidden, true, 'Alt+1 跳转后应关闭收藏浮层');
+
+        // Alt+2 跳到第二页 ax2
+        await tabsPage.evaluate(
+          `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', altKey: true, bubbles: true, cancelable: true })); return true;`,
+        );
+        await nextFrames(tabsPage);
+        const jump2 = await tabsPage.evaluate<{ pageId: string; axisId: string | null }>(
+          `return { pageId: TL.store.viewState.activePage, axisId: TL.store.selection.axisId };`,
+        );
+        assert.strictEqual(jump2.pageId, ids.p2, 'Alt+2 应切到第二页');
+        assert.strictEqual(jump2.axisId, ids.ax2, 'Alt+2 应选中第二条收藏轴');
+      });
+
       await suite.check('视图菜单：节点颜色主题切换与画布/属性面板联动', async () => {
         const nodeId = await tabsPage.evaluate<string>(
           `TL.store.reset();` +

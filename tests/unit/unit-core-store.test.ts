@@ -640,4 +640,54 @@ describe('unit-core (part 1): 工具函数、v4 结构校验与 Immer 补丁 Sto
     );
     assert.deepEqual(merged.project.viewState?.favoriteAxes, [ax1, draftAx, localAx]);
   });
+
+  it('movePage：重排页面顺序、保持 activePage、边界夹紧、撤销/重做与脏标记', () => {
+    const s = createStore();
+    const p1 = s.project.pages[0]!.id;
+    const p2 = s.addPage('第二页');
+    const p3 = s.addPage('第三页');
+    s.markSaved('file');
+    assert.equal(s.isDirty(), false);
+    assert.equal(s.viewState.activePage, p3);
+
+    // 不存在的页面 / 原位移动应返回 false 且不标脏
+    assert.equal(s.movePage('missing', 0), false);
+    assert.equal(s.movePage(p2, 1), false);
+    assert.equal(s.isDirty(), false);
+
+    // 将 p1 移到越界索引 99（夹紧为末尾 2）
+    assert.equal(s.movePage(p1, 99), true);
+    assert.deepEqual(
+      s.project.pages.map((p) => p.id),
+      [p2, p3, p1]
+    );
+    assert.equal(s.viewState.activePage, p3);
+    assert.equal(s.isDirty(), true);
+
+    // 将 p1 移到越界索引 -5（夹紧为开头 0）
+    assert.equal(s.movePage(p1, -5), true);
+    assert.deepEqual(
+      s.project.pages.map((p) => p.id),
+      [p1, p2, p3]
+    );
+
+    // 撤销 / 重做
+    assert.equal(s.undo(), '调整页面顺序');
+    assert.deepEqual(
+      s.project.pages.map((p) => p.id),
+      [p2, p3, p1]
+    );
+    assert.equal(s.undo(), '调整页面顺序');
+    assert.deepEqual(
+      s.project.pages.map((p) => p.id),
+      [p1, p2, p3]
+    );
+    assert.equal(s.isDirty(), false);
+
+    assert.equal(s.redo(), '调整页面顺序');
+    assert.deepEqual(
+      s.project.pages.map((p) => p.id),
+      [p2, p3, p1]
+    );
+  });
 });

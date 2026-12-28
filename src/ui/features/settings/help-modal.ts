@@ -190,7 +190,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
       {
         n: 2,
         title: '页面标签',
-        text: '一个项目可以有多页；点标签切换页面，双击标签改名，点「＋」新建页面，右键有更多页面操作；标签较多时支持鼠标滚轮横向滚动。',
+        text: '一个项目可以有多页；点标签切换页面，双击标签改名，拖动标签可调整顺序，点「＋」新建页面，右键有更多页面操作；标签较多时支持鼠标滚轮横向滚动。',
       },
       {
         n: 3,
@@ -382,6 +382,14 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
         '下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在应用根目录的 settings.json。'
       ),
       shortcutBox,
+      h('div', { class: 'help-tip' }, [
+        h('strong', null, '收藏快速跳转：'),
+        '按 ',
+        h('kbd', null, 'Alt+1'),
+        ' ~ ',
+        h('kbd', null, 'Alt+9'),
+        ' 可跨页快速跳转并居中聚焦第 1 ~ 9 条收藏的时间轴（该组按键为内置保留快捷键，不可改绑）。',
+      ]),
       h('div', { class: 'help-pane-actions' }, [
         h(
           'button',

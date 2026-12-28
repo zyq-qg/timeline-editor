@@ -33,8 +33,10 @@ export interface CanvasViewApi {
   patchNode(nodeId: string): boolean;
   syncSelectionClasses(): void;
   scrollToNode(nodeId: string): void;
+  centerNode(nodeId: string): boolean;
   focusSelectedCard(): void;
   scrollToAxis(axisId: string): void;
+  centerAxis(axisId: string): boolean;
   getNodeElement(nodeId: string): HTMLLIElement | null;
   readonly zoom: ZoomController;
   readonly connectors: ConnectorsController;
@@ -90,6 +92,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
       'div',
       {
         class: 'axis-head',
+        draggable: true,
         oncontextmenu: (event: MouseEvent) => {
           event.preventDefault();
           event.stopPropagation();
@@ -98,6 +101,15 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
         },
       },
       [
+        h(
+          'span',
+          {
+            class: 'axis-grip',
+            'aria-hidden': 'true',
+            title: '拖动调整时间轴顺序',
+          },
+          '⋮⋮'
+        ),
         h(
           'button',
           {
@@ -303,6 +315,20 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
+  function centerNode(nodeId: string): boolean {
+    const li = nodeElMap.get(nodeId);
+    const card = directCardOf(li);
+    if (!card || !card.isConnected) return false;
+    zoom.syncSizer();
+    const cardRect = card.getBoundingClientRect();
+    const canvasRect = canvasEl.getBoundingClientRect();
+    const dx = cardRect.left + cardRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
+    const dy = cardRect.top + cardRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
+    canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
+    canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
+    return true;
+  }
+
   function focusSelectedCard(): void {
     const primaryId = store.selection.nodeId;
     if (!primaryId) return;
@@ -318,6 +344,24 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     );
     if (!axisEl) return;
     axisEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function centerAxis(axisId: string): boolean {
+    const axisEl = canvasEl.querySelector<HTMLElement>(
+      `.axis[data-axis-id="${escapeAttrValue(axisId)}"]`
+    );
+    if (!axisEl || !axisEl.isConnected) return false;
+    zoom.syncSizer();
+    const axisRect = axisEl.getBoundingClientRect();
+    const canvasRect = canvasEl.getBoundingClientRect();
+    if (store.viewState.view === 'vertical') {
+      const dx = axisRect.left + axisRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
+      canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
+    } else {
+      const dy = axisRect.top + axisRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
+      canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
+    }
+    return true;
   }
 
   function getNodeElement(nodeId: string): HTMLLIElement | null {
@@ -362,8 +406,10 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     patchNode,
     syncSelectionClasses,
     scrollToNode,
+    centerNode,
     focusSelectedCard,
     scrollToAxis,
+    centerAxis,
     getNodeElement,
     zoom,
     connectors,

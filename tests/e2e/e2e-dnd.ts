@@ -505,6 +505,62 @@ async function runSortSection(
     assert.strictEqual(res.undoneLabel, '修改标题', '撤销栈顶应仍是之前的修改标题，而不是多余移动步');
     assert.strictEqual(res.titleAfterUndo, '节点零');
   });
+
+  await suite.check('拖动时间轴头在纵向与横向视图下重排轴顺序，序列化保留并支持 Ctrl+Z 撤销', async () => {
+    const ids = await page.evaluate<{ ax0: string; ax1: string; ax2: string }>(`
+      const s = TL.store;
+      s.reset();
+      s.setView('vertical');
+      const ax0 = s.activePage().axes[0].id;
+      s.setAxisTitle(ax0, '轴一');
+      const ax1 = s.addAxis(s.activePage().id, '轴二');
+      const ax2 = s.addAxis(s.activePage().id, '轴三');
+      return { ax0, ax1, ax2 };
+    `);
+    await nextFrames(page);
+
+    const dragAxis = async (srcAxisId: string, dstAxisId: string, mode: 'vertical' | 'horizontal', after: boolean) => {
+      await page.evaluate(`
+        const srcHead = document.querySelector('.axis[data-axis-id="${srcAxisId}"] > .axis-head');
+        const dstEl = document.querySelector('.axis[data-axis-id="${dstAxisId}"]');
+        const rect = dstEl.getBoundingClientRect();
+        const clientX = ${mode === 'vertical' ? (after ? 'rect.right - 6' : 'rect.left + 6') : 'rect.left + 20'};
+        const clientY = ${mode === 'vertical' ? 'rect.top + 20' : (after ? 'rect.bottom - 6' : 'rect.top + 6')};
+        const dt = new DataTransfer();
+        srcHead.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dstEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: dt }));
+        dstEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: dt }));
+        srcHead.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      `);
+      await nextFrames(page);
+    };
+
+    // 纵向视图：axes 左右排布，把 ax0 拖到 ax2 右侧（after）
+    await dragAxis(ids.ax0, ids.ax2, 'vertical', true);
+    const vOrder = await page.evaluate<string[]>('return TL.store.activePage().axes.map(a => a.id);');
+    assert.deepStrictEqual(vOrder, [ids.ax1, ids.ax2, ids.ax0], '纵向视图拖轴应更新顺序');
+
+    // 持久化检查
+    const persisted = await page.evaluate<string[]>('return JSON.parse(TL.store.serialize()).pages[0].axes.map(a => a.id);');
+    assert.deepStrictEqual(persisted, [ids.ax1, ids.ax2, ids.ax0], '序列化应保留轴顺序');
+
+    // Ctrl+Z 撤销
+    await page.evaluate(`
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      return true;
+    `);
+    await nextFrames(page);
+    const afterUndo = await page.evaluate<string[]>('return TL.store.activePage().axes.map(a => a.id);');
+    assert.deepStrictEqual(afterUndo, [ids.ax0, ids.ax1, ids.ax2], 'Ctrl+Z 应撤销轴重排');
+
+    // 横向视图：axes 上下排布，把 ax2 拖到 ax0 上方（before）
+    await page.evaluate(`TL.store.setView('horizontal'); return true;`);
+    await nextFrames(page);
+    await dragAxis(ids.ax2, ids.ax0, 'horizontal', false);
+    const hOrder = await page.evaluate<string[]>('return TL.store.activePage().axes.map(a => a.id);');
+    assert.deepStrictEqual(hOrder, [ids.ax2, ids.ax0, ids.ax1], '横向视图拖轴应更新顺序');
+  });
 }
 
 async function setupLongCanvas(page: CdpPage): Promise<void> {

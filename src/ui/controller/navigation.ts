@@ -68,13 +68,13 @@ export function gotoNode(
   }
 
   store.select(nodeId);
-  canvasView.scrollToNode(nodeId);
+  canvasView.centerNode(nodeId);
   canvasView.focusSelectedCard();
-  bus.emit('focus-node', { nodeId, from: opts?.from ?? null });
+  bus.emit('focus-node', { nodeId, from: opts?.from ?? null, center: true });
   return true;
 }
 
-/** 跳转到指定时间轴：必要时先切页、选中时间轴、滚入视野 */
+/** 跳转到指定时间轴：必要时先切页、选中时间轴、居中滚入视野 */
 export function gotoAxis(
   store: TimelineStore,
   canvasView: CanvasViewApi,
@@ -86,9 +86,27 @@ export function gotoAxis(
     store.setActivePage(found.page.id);
   }
   store.select(null, axisId);
-  canvasView.scrollToAxis(axisId);
+  canvasView.centerAxis(axisId);
   bus.emit('focus-axis', { axisId });
   return true;
+}
+
+/** 聚焦当前选中的节点或时间轴到画布中心 */
+export function focusSelection(
+  store: TimelineStore,
+  canvasView: CanvasViewApi,
+  toast: ToastApi
+): boolean {
+  const nodeId = store.selection.nodeId;
+  if (nodeId && store.findNode(nodeId)) {
+    return gotoNode(store, canvasView, nodeId);
+  }
+  const axisId = store.selection.axisId;
+  if (axisId && store.findAxis(axisId)) {
+    return gotoAxis(store, canvasView, axisId);
+  }
+  toast.show('请先选中要聚焦的节点或时间轴');
+  return false;
 }
 
 /** 执行四类链接跳转：web / file / node / axis */
@@ -169,11 +187,15 @@ export function attachNavigationBus(
   canvasView: CanvasViewApi
 ): () => void {
   const offNode = bus.on('focus-node', (payload) => {
-    canvasView.scrollToNode(payload.nodeId);
-    ensureCardPadding(canvasEl, canvasView, payload.nodeId);
+    if (payload.center) {
+      canvasView.centerNode(payload.nodeId);
+    } else {
+      canvasView.scrollToNode(payload.nodeId);
+      ensureCardPadding(canvasEl, canvasView, payload.nodeId);
+    }
   });
   const offAxis = bus.on('focus-axis', (payload) => {
-    canvasView.scrollToAxis(payload.axisId);
+    canvasView.centerAxis(payload.axisId);
   });
   return () => {
     offNode();

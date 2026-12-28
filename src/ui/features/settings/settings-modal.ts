@@ -321,12 +321,12 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     }[] = [
       {
         id: 'global',
-        title: '全局命令（17 项）',
+        title: `全局命令（${SHORTCUT_ACTIONS.filter((a) => a.group === 'global').length} 项）`,
         hint: '带 Ctrl 或 Alt，在输入框里也能用；Ctrl+N / Ctrl+R 可能被浏览器占用。',
       },
       {
         id: 'canvas',
-        title: '画布编辑命令（10 项）',
+        title: `画布编辑命令（${SHORTCUT_ACTIONS.filter((a) => a.group === 'canvas').length} 项）`,
         hint: '只在画布上或选中节点时生效，可以设成单键；在输入框里打字不会触发。',
       },
     ];

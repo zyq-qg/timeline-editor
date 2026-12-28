@@ -33,6 +33,8 @@ export interface KeyboardPasteDeps {
     openDrafts(): void;
     openPrint(): void;
     openHelp(): void;
+    focusSelection(): void;
+    gotoFavoriteByIndex(index: number): void;
     undo(): void;
     redo(): void;
     copy(): void;
@@ -209,7 +211,20 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
       return;
     }
 
-    if (!action) return;
+    if (!action) {
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+        const keyMatch = /^[1-9]$/.exec(ev.key);
+        const codeMatch = /^(?:Digit|Numpad)([1-9])$/.exec(ev.code);
+        const digitStr = keyMatch?.[0] ?? codeMatch?.[1];
+        if (digitStr) {
+          ev.preventDefault();
+          setAlt(false);
+          deps.onAction.gotoFavoriteByIndex(Number(digitStr) - 1);
+          return;
+        }
+      }
+      return;
+    }
 
     // 1) 全局非编辑命令：输入框内同样生效
     if (action === 'project.save') { ev.preventDefault(); deps.onAction.saveProject(); return; }
@@ -219,6 +234,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
     if (action === 'print.open') { ev.preventDefault(); deps.onAction.openPrint(); return; }
     if (action === 'project.new') { ev.preventDefault(); deps.onAction.newProject(); return; }
     if (action === 'search.open') { ev.preventDefault(); searchModal.toggle(); return; }
+    if (action === 'canvas.focus') { ev.preventDefault(); deps.onAction.focusSelection(); return; }
     if (action === 'help.open') { ev.preventDefault(); deps.onAction.openHelp(); return; }
     if (action === 'zoom.in') { ev.preventDefault(); canvasView.zoom.zoomIn(); return; }
     if (action === 'zoom.out') { ev.preventDefault(); canvasView.zoom.zoomOut(); return; }

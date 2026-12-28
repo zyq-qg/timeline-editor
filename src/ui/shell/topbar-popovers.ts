@@ -251,7 +251,7 @@ export function createTopbarPopovers(opts: TopbarPopoversOptions): TopbarPopover
         : h(
             'ul',
             { class: 'fav-list' },
-            favEntries.map(({ axisId, found }) =>
+            favEntries.map(({ axisId, found }, index) =>
               h('li', { class: 'fav-item' }, [
                 h(
                   'button',
@@ -276,6 +276,9 @@ export function createTopbarPopovers(opts: TopbarPopoversOptions): TopbarPopover
                     ),
                   ]
                 ),
+                index < 9
+                  ? h('kbd', { class: 'fav-item-kbd', title: `按 Alt+${index + 1} 快速跳转` }, `Alt+${index + 1}`)
+                  : null,
                 h(
                   'button',
                   {

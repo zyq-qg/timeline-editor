@@ -797,6 +797,17 @@ export function createStore() {
     });
   }
 
+  function movePage(pageId: string, index: number): boolean {
+    const from = content.pages.findIndex((p) => p.id === pageId);
+    if (from < 0) return false;
+    const to = Math.max(0, Math.min(index, content.pages.length - 1));
+    if (to === from) return false;
+    return commit('调整页面顺序', (draft) => {
+      const [moved] = draft.pages.splice(from, 1);
+      if (moved) draft.pages.splice(to, 0, moved);
+    });
+  }
+
   function setProjectTitle(
     title: string,
     origin: StoreChangeInfo['origin'] = 'panel'
@@ -1244,6 +1255,7 @@ export function createStore() {
     addPage,
     deletePage,
     setPageTitle,
+    movePage,
     addAxis,
     deleteAxis,
     setAxisTitle,

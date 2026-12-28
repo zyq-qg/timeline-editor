@@ -495,7 +495,7 @@ try {
   await suite.section('shortcuts', async () => {
     const { page, helper } = await openCleanPage();
 
-    await suite.check('设置页列出 27 项动作（17 全局 + 10 画布），改绑 Ctrl+Shift+H 写盘并实时同步顶栏与帮助页', async () => {
+    await suite.check('设置页列出 28 项动作（18 全局 + 10 画布），改绑 Ctrl+Shift+H 写盘并实时同步顶栏与帮助页', async () => {
       await page.evaluate(`
         const dir = window.__createMockRootDir('shortcuts-root', {
           withIndex: true,
@@ -531,9 +531,9 @@ try {
           totalCount: box.querySelectorAll('.shortcut-row').length,
         };
       `);
-      assert.strictEqual(counts.globalCount, 17, '全局命令应为 17 项');
+      assert.strictEqual(counts.globalCount, 18, '全局命令应为 18 项');
       assert.strictEqual(counts.canvasCount, 10, '画布命令应为 10 项');
-      assert.strictEqual(counts.totalCount, 27, '总共应为 27 项');
+      assert.strictEqual(counts.totalCount, 28, '总共应为 28 项');
 
       // 录制 help.open 为 Ctrl+Shift+H
       await helper.click('.shortcut-row[data-action="help.open"] [data-shortcut-key]');
@@ -1172,7 +1172,7 @@ try {
       const scCount = await page.evaluate<number>(
         'return document.querySelectorAll(".help-pane[data-pane=\\"shortcuts\\"] [data-shortcut-row]").length;',
       );
-      assert.strictEqual(scCount, 27, '快捷键速查表应展示全部 27 项');
+      assert.strictEqual(scCount, 28, '快捷键速查表应展示全部 28 项');
 
       // 帮助页打开期间拦截底层画布快捷键（Enter/Delete/Ctrl+D 等）
       const intercepted = await page.evaluate<{ nodeCount: number; title: string }>(`

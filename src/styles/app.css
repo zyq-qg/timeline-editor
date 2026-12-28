@@ -526,6 +526,17 @@ button:disabled { cursor: default; opacity: 0.4; }
   font-size: 14px;
 }
 .fav-item-star:hover { background: #fdf3e2; }
+.fav-item-kbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.4;
+}
 .fav-empty {
   padding: 18px 12px;
   text-align: center;
@@ -630,6 +641,7 @@ button:disabled { cursor: default; opacity: 0.4; }
 .page-tabs::-webkit-scrollbar { display: none; }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
   flex: none;
@@ -637,6 +649,20 @@ button:disabled { cursor: default; opacity: 0.4; }
   border-bottom: 0;
   border-radius: var(--radius) var(--radius) 0 0;
 }
+.tab.is-dragging { opacity: 0.45; }
+.tab.tab-drop-before::before,
+.tab.tab-drop-after::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--select);
+  z-index: 2;
+}
+.tab.tab-drop-before::before { left: -1px; }
+.tab.tab-drop-after::after { right: -1px; }
 .tab.is-active {
   border-color: var(--line);
   background: var(--surface-2);
@@ -952,6 +978,56 @@ body.is-resizing-panel {
   gap: 10px;
   /* 标题下方留 10px：主轴从标题文字下沿往下约 14px 处开始 */
   margin-bottom: 10px;
+}
+.axis-grip {
+  cursor: grab;
+  user-select: none;
+  color: var(--text-3);
+  opacity: 0.35;
+  font-size: 12px;
+  letter-spacing: -1px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 4px;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.axis-head:hover .axis-grip { opacity: 0.85; color: var(--text-2); }
+.axis-grip:active { cursor: grabbing; }
+.axis.axis-dragging { opacity: 0.5; }
+.axis.axis-drop-before::before,
+.axis.axis-drop-after::after {
+  content: "";
+  position: absolute;
+  background: var(--select);
+  border-radius: 2px;
+  z-index: 3;
+  pointer-events: none;
+}
+.axes-vertical > .axis.axis-drop-before::before {
+  top: 0;
+  bottom: 0;
+  left: -38px;
+  width: 3px;
+}
+.axes-vertical > .axis.axis-drop-after::after {
+  top: 0;
+  bottom: 0;
+  right: -38px;
+  width: 3px;
+}
+.axes-horizontal > .axis.axis-drop-before::before,
+.axes-fishbone > .axis.axis-drop-before::before {
+  left: 0;
+  right: 0;
+  top: -30px;
+  height: 3px;
+}
+.axes-horizontal > .axis.axis-drop-after::after,
+.axes-fishbone > .axis.axis-drop-after::after {
+  left: 0;
+  right: 0;
+  bottom: -30px;
+  height: 3px;
 }
 .axis-title {
   border: 0;

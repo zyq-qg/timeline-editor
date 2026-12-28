@@ -1,5 +1,5 @@
 export type EventMap = {
-  'focus-node': { nodeId: string; from?: string | null };
+  'focus-node': { nodeId: string; from?: string | null; center?: boolean };
   'focus-axis': { axisId: string };
   [key: string]: unknown;
 };
