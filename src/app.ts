@@ -31,6 +31,8 @@ export function bootstrapApp(): AppController | null {
     controller,
     // 第 4 阶段五大功能模块
     fsio: installed.fsio,
+    projectRegistry: installed.projectRegistry,
+    projectList: installed.projectList,
     importer: installed.importer,
     player: installed.player,
     draftDb: installed.draftDb,

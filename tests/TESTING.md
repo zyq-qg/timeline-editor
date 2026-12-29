@@ -5,14 +5,13 @@
 
 ---
 
-## 1. 全部 15 个测试套件一览表
+## 1. 全部 14 个测试套件一览表
 
 下表与 [tests/run-all.ts](run-all.ts) 注册表及各 `tests/e2e/e2e-*.ts` 源码中 `suite.section(...)` 严格同步：
 
 | 套件 ID | 类型 | 脚本文件 | 覆盖功能域 | 支持的 `--section=` 节名 |
 |---|---|---|---|---|
 | `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 三方合并 / 设置与快捷键 | 不支持（纯 `node --test`） |
-| `unit-zip` | Node 单元 | [unit/unit-zip.test.ts](unit/unit-zip.test.ts) | ZIP64 流式读写与 Worker CRC32 校验 | 不支持（纯 `node --test`） |
 | `unit-markdown` | Node 单元 | [unit/unit-markdown.test.ts](unit/unit-markdown.test.ts) | Markdown 双向映射、转义与断链预检 | 不支持（纯 `node --test`） |
 | `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与未归类区 | `layout`, `connectors`, `alt`, `zoom`, `unfiled`（含鱼骨图覆盖） |
 | `e2e-editing` | 浏览器 E2E | [e2e/e2e-editing.ts](e2e/e2e-editing.ts) | 节点 CRUD、就地改名、多选、五级粘贴、分级删除、标签与菜单 | `crud`, `rename`, `multiselect`, `paste`, `delete`, `tabs-menus` |
@@ -92,7 +91,6 @@ node tests/run-all.ts
 | `src/core/ops/nodes.ts`, `pages-axes.ts`, `clipboard.ts` | `unit-core` | `e2e-editing --section=crud,multiselect,delete` |
 | `src/core/ops/links-assets.ts` | `unit-core` | `e2e-media-links --section=import,links` |
 | `src/core/store/store.ts` | `unit-core` | 改 undo/coalesce/delete 加 `e2e-editing`；改 viewState 加 `e2e-canvas --section=connectors` |
-| `src/core/zip/zip.ts` | `unit-zip` | `e2e-io --section=handle,drop-protect` |
 | `src/core/search/search.ts` | `unit-core` | `e2e-a11y-search --section=search` |
 | `src/core/paste/parse-paste.ts` | `unit-core` | `e2e-editing --section=paste` |
 | `src/core/merge/merge.ts` | `unit-core` | `e2e-drafts-merge --section=merge` |

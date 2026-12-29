@@ -1,12 +1,12 @@
 import {
   PICKER_ID_PROJECT,
+  PROJECT_FILE_NAME,
   WRITEBACK_TOAST_MS,
   eqProject,
   hasOwn,
   lineDiff,
   mergeProjects,
   normalizeProject,
-  readZip,
   setOwn,
   type MergeChoices,
   type MergeResult,
@@ -14,57 +14,52 @@ import {
   type Project,
 } from '../../../core/index.ts';
 import type { DraftDbApi, DraftRecord } from '../../../platform/draft-db.ts';
+import {
+  ensureDirPermission,
+  writeFileAtRelPath,
+  type DirectoryHandleLike,
+} from '../../../platform/fsio.ts';
 import { h } from '../../dom.ts';
 import type { AssetRuntimeProvider, DialogApi, ToastApi } from '../../types.ts';
 
-export interface DraftZipEntry {
-  name: string;
-  bytes: Uint8Array;
-}
-
-export interface DraftLocalFileInfo {
-  bytes: Uint8Array;
-  entries: DraftZipEntry[];
+export interface DraftLocalFolderInfo {
+  jsonText: string;
+  assetBytes: Record<string, Uint8Array>;
   raw?: unknown;
   project: Project;
   warnings?: string[];
   name?: string;
 }
 
-export interface DraftPackResult {
-  bytes: Uint8Array;
+export interface DraftWriteResult {
+  writtenAssets?: number;
   skipped?: number;
 }
 
 /**
- * 草稿模块所需的本地文件读写桥接接口（与 fsio 解耦，装配时直接注入）。
+ * 草稿模块所需的本地项目文件夹读写桥接接口。
  */
 export interface DraftFsioBridge {
   readonly fileName: string;
-  readonly handle: FileSystemFileHandle | null;
+  readonly handle: DirectoryHandleLike | null;
   readonly baseJson: string;
-  readHandle(handle: FileSystemFileHandle): Promise<DraftLocalFileInfo>;
-  packProject(
+  readDirectory(handle: DirectoryHandleLike): Promise<DraftLocalFolderInfo>;
+  writeProjectToDirectory(
+    handle: DirectoryHandleLike,
     project: Project,
     extraBytes?: Record<string, Uint8Array>
-  ): DraftPackResult | Promise<DraftPackResult>;
-  writeHandle(
-    handle: FileSystemFileHandle,
-    bytes: Uint8Array,
-    baseJson?: string
-  ): Promise<unknown>;
-  loadFromBytes(bytes: Uint8Array, name?: string): Promise<unknown>;
+  ): Promise<DraftWriteResult>;
+  adoptDirectory(handle: DirectoryHandleLike, name?: string, baseJson?: string): void;
   adoptFileName(name: string): void;
-  adoptHandle(handle: FileSystemFileHandle, name?: string, baseJson?: string): void;
   setBase(json: string): void;
-  downloadBytes(bytes: Uint8Array, name: string): void;
-  pickZipHandle?(): Promise<FileSystemFileHandle | null>;
+  downloadBytes(bytes: Uint8Array, name: string, mime?: string): void;
+  pickProjectDirectory?(): Promise<DirectoryHandleLike | null>;
 }
 
 export interface DraftApplyOptions {
-  handle?: FileSystemFileHandle;
+  handle?: DirectoryHandleLike;
   baseJson?: string;
-  entries?: DraftZipEntry[];
+  assetBytes?: Record<string, Uint8Array>;
   restoreAssets?: boolean;
   clean?: boolean;
   savedKind?: 'file' | 'draft' | '';
@@ -80,8 +75,8 @@ export interface BackupTarget {
 export interface DraftPrepareResult {
   record: DraftRecord;
   mode: 'draft' | 'same' | 'written';
-  handle?: FileSystemFileHandle;
-  entries?: DraftZipEntry[];
+  handle?: DirectoryHandleLike;
+  assetBytes?: Record<string, Uint8Array>;
   restoreAssets?: boolean;
   clean?: boolean;
   savedKind?: 'file' | 'draft' | '';
@@ -102,36 +97,19 @@ export interface DraftMergeModalOptions {
 }
 
 export interface DraftMergeController {
-  prepare(record: DraftRecord, overrideHandle?: FileSystemFileHandle | null): Promise<DraftPrepareResult | null>;
+  prepare(
+    record: DraftRecord,
+    overrideHandle?: DirectoryHandleLike | null
+  ): Promise<DraftPrepareResult | null>;
   afterWriteback(record: DraftRecord, target?: BackupTarget): void;
   restoreLatestBackup(target?: BackupTarget): Promise<boolean>;
   undoBackup(target?: BackupTarget): Promise<boolean>;
 }
 
-type PermissionMode = 'read' | 'readwrite';
-
-interface FileHandleWithPermission extends FileSystemFileHandle {
-  queryPermission?: (desc: { mode: PermissionMode }) => Promise<PermissionState>;
-  requestPermission?: (desc: { mode: PermissionMode }) => Promise<PermissionState>;
-}
-
-interface PickerAccept {
-  description: string;
-  accept: Record<string, string[]>;
-}
-
-type OpenFilePickerFn = (options?: {
+type DirectoryPickerFn = (options?: {
   id?: string;
-  types?: PickerAccept[];
-  multiple?: boolean;
-}) => Promise<FileSystemFileHandle[]>;
-
-const PICKER_TYPES: PickerAccept[] = [
-  {
-    description: '时间轴项目（.zip）',
-    accept: { 'application/zip': ['.zip'] },
-  },
-];
+  mode?: 'read' | 'readwrite';
+}) => Promise<DirectoryHandleLike>;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -163,59 +141,40 @@ function parseProject(json: string): Project | null {
   }
 }
 
-async function ensurePermission(
-  handle: FileSystemFileHandle | null | undefined,
-  mode: PermissionMode
-): Promise<boolean> {
-  if (!handle) return false;
-  const hdl = handle as FileHandleWithPermission;
-  if (typeof hdl.queryPermission !== 'function') return true;
-  try {
-    const state = await hdl.queryPermission({ mode });
-    if (state === 'granted') return true;
-    if (typeof hdl.requestPermission !== 'function') return false;
-    const next = await hdl.requestPermission({ mode });
-    return next === 'granted';
-  } catch {
-    return false;
-  }
-}
-
 type LocalReadOutcome =
-  | { ok: true; info: DraftLocalFileInfo }
+  | { ok: true; info: DraftLocalFolderInfo }
   | { ok: false; reason: 'denied' | 'missing' | 'invalid' | 'unreadable'; error?: unknown };
 
-function reasonText(reason: 'denied' | 'missing' | 'invalid' | 'unreadable', err?: unknown): string {
+function reasonText(
+  reason: 'denied' | 'missing' | 'invalid' | 'unreadable',
+  err?: unknown
+): string {
   if (reason === 'denied') {
-    return '没有读取本地文件的权限。可能是在授权框里点了拒绝，或浏览器要求重新确认。';
+    return '没有读取本地项目文件夹的权限。可能是在授权框里点了拒绝，或浏览器要求重新确认。';
   }
   if (reason === 'missing') {
-    return '找不到本地文件：它可能已被移动、改名或删除。';
+    return '找不到本地项目文件夹或其中的 timeline.json：它可能已被移动、改名或删除。';
   }
   if (reason === 'invalid') {
-    return `本地文件无法解析：${err ? errorMessage(err) : '不是有效的时间轴项目包'}`;
+    return `本地项目无法解析：${err ? errorMessage(err) : '不是有效的时间轴项目文件夹'}`;
   }
-  return `读取本地文件失败：${err ? errorMessage(err) : '未知错误'}`;
+  return `读取本地项目失败：${err ? errorMessage(err) : '未知错误'}`;
 }
 
 /**
- * 从已读取的 zip 条目里把所有 embed 素材字节恢复到运行时素材缓存中。
+ * 将已读取的项目素材字节恢复到运行时素材缓存中。
  */
 export function restoreEmbeddedAssets(
   assets: AssetRuntimeProvider,
   project: Project,
-  entries: readonly DraftZipEntry[]
+  assetBytes: Readonly<Record<string, Uint8Array>>
 ): number {
-  const byName = new Map<string, Uint8Array>();
-  for (const entry of entries) {
-    byName.set(entry.name, entry.bytes);
-  }
   let restored = 0;
   for (const id of Object.keys(project.assets)) {
     if (!hasOwn(project.assets, id)) continue;
     const asset = project.assets[id];
-    if (!asset || asset.mode !== 'embed' || !asset.file) continue;
-    const data = byName.get(asset.file);
+    if (!asset || asset.mode !== 'embed') continue;
+    const data = hasOwn(assetBytes, id) ? assetBytes[id] : undefined;
     if (data) {
       assets.adopt(id, data, asset.mime);
       restored++;
@@ -226,24 +185,18 @@ export function restoreEmbeddedAssets(
 
 function collectExtraEmbedBytes(
   merged: Project,
-  localProject: Project,
-  entries: readonly DraftZipEntry[],
+  localAssetBytes: Readonly<Record<string, Uint8Array>>,
   runtimeAssets?: AssetRuntimeProvider
 ): Record<string, Uint8Array> {
-  const byName = new Map<string, Uint8Array>();
-  for (const entry of entries) {
-    byName.set(entry.name, entry.bytes);
-  }
   const extraBytes: Record<string, Uint8Array> = {};
   for (const id of Object.keys(merged.assets)) {
     if (!hasOwn(merged.assets, id)) continue;
     const asset = merged.assets[id];
     if (!asset || asset.mode !== 'embed') continue;
-    const localAsset = hasOwn(localProject.assets, id) ? localProject.assets[id] : undefined;
-    const entryName =
-      (localAsset && localAsset.mode === 'embed' && localAsset.file) || asset.file || '';
     const bytes =
-      (entryName ? byName.get(entryName) : undefined) ?? runtimeAssets?.bytesOf(id) ?? null;
+      (hasOwn(localAssetBytes, id) ? localAssetBytes[id] : undefined) ??
+      runtimeAssets?.bytesOf(id) ??
+      null;
     if (bytes) {
       setOwn(extraBytes, id, bytes);
     }
@@ -318,15 +271,16 @@ type MergeDialogOutcome =
   | null;
 
 export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeController {
-  const { db, fsio, dialog, toast, assets: runtimeAssets, isDirty, confirmDiscard, onApplyRecord } = opts;
+  const { db, fsio, dialog, toast, assets: runtimeAssets, isDirty, confirmDiscard, onApplyRecord } =
+    opts;
   let lastSkipped = 0;
   let lastWarnings: string[] = [];
 
-  async function readLocal(handle: FileSystemFileHandle): Promise<LocalReadOutcome> {
-    const ok = await ensurePermission(handle, 'read');
+  async function readLocal(handle: DirectoryHandleLike): Promise<LocalReadOutcome> {
+    const ok = await ensureDirPermission(handle, 'read');
     if (!ok) return { ok: false, reason: 'denied' };
     try {
-      const info = await fsio.readHandle(handle);
+      const info = await fsio.readDirectory(handle);
       return { ok: true, info };
     } catch (err) {
       const name = errorName(err);
@@ -339,20 +293,18 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     }
   }
 
-  async function chooseLocalFile(): Promise<FileSystemFileHandle | null> {
-    if (fsio.pickZipHandle) {
-      return await fsio.pickZipHandle();
+  async function chooseLocalDirectory(): Promise<DirectoryHandleLike | null> {
+    if (fsio.pickProjectDirectory) {
+      return await fsio.pickProjectDirectory();
     }
-    const picker = (globalThis as { showOpenFilePicker?: OpenFilePickerFn }).showOpenFilePicker;
+    const picker = (globalThis as { showDirectoryPicker?: DirectoryPickerFn }).showDirectoryPicker;
     if (typeof picker !== 'function') {
-      throw new Error('当前浏览器不支持文件句柄，无法重新选择本地文件');
+      throw new Error('当前浏览器不支持目录句柄，无法重新选择本地项目文件夹');
     }
-    const handles = await picker({
+    return await picker({
       id: PICKER_ID_PROJECT,
-      types: PICKER_TYPES,
-      multiple: false,
+      mode: 'readwrite',
     });
-    return handles[0] ?? null;
   }
 
   function askUnavailable(
@@ -366,19 +318,19 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
         h(
           'p',
           { class: 'dialog-text' },
-          `草稿「${record.title || '未命名项目'}」记录了本地保存位置` +
+          `草稿「${record.title || '未命名项目'}」记录了本地项目位置` +
             `${record.fileName ? `（${record.fileName}）` : ''}，但${reasonText(reason, err)}`
         ),
         h(
           'p',
           { class: 'dialog-hint' },
-          '可以重新选择本地 zip 再比较；也可以只恢复草稿内容（不改本地文件，缺失的素材需要重新关联）。'
+          '可以重新选择本地项目文件夹再比较；也可以只恢复草稿内容（不改本地文件夹，缺失的素材需要重新关联）。'
         ),
       ],
       actions: [
         { label: '取消', value: 'cancel' },
         { label: '仅恢复草稿', value: 'draft' },
-        { label: '重新选择本地文件', value: 'reselect', primary: true },
+        { label: '重新选择项目文件夹', value: 'reselect', primary: true },
       ],
       dismissValue: 'cancel',
     });
@@ -386,7 +338,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
 
   async function openMergeDialog(
     record: DraftRecord,
-    info: DraftLocalFileInfo,
+    info: DraftLocalFolderInfo,
     draftProject: Project,
     baseProject: Project | null,
     initial: MergeResult
@@ -438,7 +390,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
         '本地项目与草稿不一致。请选择怎样处理：合并会自动采用只有一边改过的内容，冲突逐项由你决定；也可以直接用草稿完全覆盖本地。'
       ),
       h('div', { class: 'merge-meta' }, [
-        h('span', null, `本地文件：${info.name || '本地项目'}`),
+        h('span', null, `本地项目：${info.name || '本地项目'}`),
         h('span', null, `草稿：${record.title || draftProject.meta.title || '未命名项目'}`),
         h('span', null, `冲突 ${conflicts.length} 项 · 自动合并 ${changes.length} 处`),
       ]),
@@ -482,194 +434,134 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
         ])
       );
 
-      const deletedPageConflictIds = new Set<string>();
       for (const c of conflicts) {
-        if (c.kind === 'delete' && c.entityType === 'page') {
-          deletedPageConflictIds.add(c.entityId);
-        }
-      }
-      const axisToPageId = new Map<string, string>();
-      for (const proj of [draftProject, info.project, baseProject]) {
-        if (!proj) continue;
-        for (const pg of proj.pages) {
-          for (const ax of pg.axes) {
-            if (!axisToPageId.has(ax.id)) {
-              axisToPageId.set(ax.id, pg.id);
-            }
-          }
-        }
-      }
+        const name = `${radioPrefix}-${c.id}`;
+        const onPick = (side: MergeSide): void => {
+          setOwn(choices, c.id, side);
+          hint.classList.remove('is-visible');
+          refreshButtons();
+        };
 
-      const list = h('div', { class: 'merge-conflicts' });
-      for (const c of conflicts) {
         let localBody: HTMLElement;
         let draftBody: HTMLElement;
+        let baseHint: HTMLElement | null = null;
 
         if (c.kind === 'field') {
-          if (
-            typeof c.local === 'string' &&
-            typeof c.draft === 'string' &&
-            (c.local.includes('\n') || c.draft.includes('\n'))
-          ) {
-            const [lCol, dCol] = renderDiffColumns(c.local, c.draft);
-            localBody = lCol;
-            draftBody = dCol;
+          if (typeof c.local === 'string' && typeof c.draft === 'string') {
+            [localBody, draftBody] = renderDiffColumns(c.local, c.draft);
           } else {
             localBody = renderValueNode(c.local);
             draftBody = renderValueNode(c.draft);
           }
-        } else if (c.kind === 'order') {
-          localBody = h('div', { class: 'merge-order' }, (c.localNames || c.local).join(' → '));
-          draftBody = h('div', { class: 'merge-order' }, (c.draftNames || c.draft).join(' → '));
+          if (baseProject && c.base !== undefined && c.base !== '') {
+            baseHint = h('div', { class: 'merge-base' }, [
+              h('span', { class: 'merge-base-label' }, '共同起点：'),
+              typeof c.base === 'string' ? c.base : JSON.stringify(c.base),
+            ]);
+          }
+        } else if (c.kind === 'delete') {
+          localBody = h(
+            'div',
+            { class: 'merge-value' },
+            c.localExists ? `保留「${c.localName}」（有修改）` : '已删除'
+          );
+          draftBody = h(
+            'div',
+            { class: 'merge-value' },
+            c.draftExists ? `保留「${c.draftName}」（有修改）` : '已删除'
+          );
+        } else if (c.kind === 'placement') {
+          localBody = h('div', { class: 'merge-value' }, `移动到「${c.localName}」`);
+          draftBody = h('div', { class: 'merge-value' }, `移动到「${c.draftName}」`);
         } else {
-          // delete / placement
-          localBody = h('div', { class: 'merge-order' }, c.localName || '（无）');
-          draftBody = h('div', { class: 'merge-order' }, c.draftName || '（无）');
+          localBody = h('div', { class: 'merge-value' }, c.localNames.join(' → ') || '（空）');
+          draftBody = h('div', { class: 'merge-value' }, c.draftNames.join(' → ') || '（空）');
         }
 
-        const radioName = `${radioPrefix}-${c.id}`;
-        const localChoice = createChoiceCard(radioName, 'local', '本地', localBody, () => {
-          setOwn(choices, c.id, 'local');
-          refreshButtons();
-        });
-        const draftChoice = createChoiceCard(radioName, 'draft', '草稿', draftBody, () => {
-          setOwn(choices, c.id, 'draft');
-          refreshButtons();
-        });
+        const localCard = createChoiceCard(name, 'local', '保留本地', localBody, () =>
+          onPick('local')
+        );
+        const draftCard = createChoiceCard(name, 'draft', '保留草稿', draftBody, () =>
+          onPick('draft')
+        );
         conflictCards.set(c.id, {
-          localRadio: localChoice.radio,
-          draftRadio: draftChoice.radio,
+          localRadio: localCard.radio,
+          draftRadio: draftCard.radio,
         });
 
-        const children: HTMLElement[] = [
+        const item = h('div', { class: 'merge-conflict', 'data-conflict-id': c.id }, [
           h('div', { class: 'merge-conflict-head' }, [
-            h('span', { class: 'merge-badge' }, '冲突'),
             h('span', { class: 'merge-conflict-label' }, c.label),
           ]),
-        ];
-        if (c.kind === 'delete' && c.entityType === 'axis') {
-          const parentPageId = axisToPageId.get(c.entityId);
-          if (parentPageId && deletedPageConflictIds.has(parentPageId)) {
-            children.push(
-              h(
-                'div',
-                { class: 'dialog-hint merge-conflict-hint' },
-                '若上方页面选择删除而本轴选择保留，本轴将自动移入保留页面'
-              )
-            );
-          }
-        }
-        children.push(h('div', { class: 'merge-sides' }, [localChoice.card, draftChoice.card]));
-
-        list.appendChild(
-          h(
-            'div',
-            {
-              class: 'merge-conflict',
-              'data-conflict-id': c.id,
-              'data-kind': c.kind,
-            },
-            children
-          )
-        );
+          baseHint,
+          h('div', { class: 'merge-sides' }, [localCard.card, draftCard.card]),
+        ]);
+        content.appendChild(item);
       }
-      content.appendChild(list);
-    } else {
-      content.appendChild(
-        h('p', { class: 'merge-clean' }, '没有冲突：两边改动的字段 / 节点互不重叠，可以直接合并写回本地。')
-      );
     }
 
     if (changes.length > 0) {
-      const autoList = h('ul', { class: 'merge-auto-list' });
-      for (const ch of changes) {
-        const tag = ch.source === 'local' ? '本地' : ch.source === 'draft' ? '草稿' : '双方';
-        autoList.appendChild(
-          h('li', { class: 'merge-auto-item' }, [
-            h('span', { class: `merge-auto-tag is-${ch.source || 'both'}` }, tag),
+      content.appendChild(
+        h('div', { class: 'merge-section-title' }, `自动合并的改动（${changes.length} 处）`)
+      );
+      const list = h('ul', { class: 'merge-changes' });
+      for (const ch of changes.slice(0, 60)) {
+        const tag =
+          ch.source === 'local' ? '本地' : ch.source === 'draft' ? '草稿' : '双方一致';
+        list.appendChild(
+          h('li', { class: 'merge-change-item' }, [
+            h('span', { class: `merge-badge is-${ch.source}` }, tag),
             h('span', null, ch.label),
           ])
         );
       }
-      content.appendChild(
-        h('details', { class: 'merge-auto' }, [
-          h('summary', null, `查看已自动合并的改动（${changes.length} 处）`),
-          autoList,
-        ])
-      );
+      if (changes.length > 60) {
+        list.appendChild(
+          h('li', { class: 'merge-change-item merge-more' }, `……其余 ${changes.length - 60} 处`)
+        );
+      }
+      content.appendChild(list);
     }
 
-    content.appendChild(
-      h(
-        'p',
-        { class: 'dialog-hint merge-footnote' },
-        '写回时会保留本地项目包中同 ID 的嵌入素材（图片 / 视频 / 音频）字节。写回前会自动保留一份可撤销的备份；草稿本身仍只保存文字和结构。'
-      )
-    );
     content.appendChild(hint);
 
-    const chosen = await dialog.open<'cancel' | 'merge' | 'overwrite'>({
+    const action = await dialog.open<'cancel' | 'merge' | 'overwrite'>({
       title: '本地项目与草稿不一致',
-      className: 'dialog-merge',
       wide: true,
       content,
       actions: [
         { label: '取消', value: 'cancel' },
+        { label: '用草稿覆盖本地', value: 'overwrite', danger: true },
         { label: '合并并写回本地', value: 'merge', primary: true },
-        { label: '用草稿完全覆盖本地', value: 'overwrite', danger: true },
       ],
       dismissValue: 'cancel',
       onOpen: (box) => {
         mergeBtn = box.querySelector<HTMLButtonElement>('.btn-primary');
         refreshButtons();
       },
-      onAction: (actionValue) => {
-        if (actionValue === 'merge') {
-          const n = unresolvedCount();
-          if (n > 0) {
-            hint.textContent = `还有 ${n} 项冲突没有选择，请为每一项选择「本地」或「草稿」，或使用上方批量选择。`;
-            hint.className = 'merge-warning is-visible';
-            for (const c of conflicts) {
-              if (!hasOwn(choices, c.id)) {
-                const entry = conflictCards.get(c.id);
-                entry?.localRadio.focus();
-                break;
-              }
-            }
-            return false;
-          }
-          return true;
-        }
-        if (actionValue === 'overwrite') {
-          return dialog.confirm({
-            title: '完全覆盖本地项目？',
-            message:
-              `将用草稿内容完全覆盖本地文件${info.name ? `「${info.name}」` : ''}。` +
-              '本地有而草稿里没有的修改会被覆盖掉；写回前会自动保留一份可撤销的备份。确定继续吗？',
-            okLabel: '覆盖本地',
-            cancelLabel: '再想想',
-            danger: true,
-          });
+      onAction: (val) => {
+        if (val === 'merge' && unresolvedCount() > 0) {
+          hint.textContent = `还有 ${unresolvedCount()} 项冲突没有选择，请先逐项决定或点击上方批量按钮。`;
+          hint.classList.add('is-visible');
+          return false;
         }
         return true;
       },
     });
 
-    if (chosen === 'merge' || chosen === 'overwrite') {
-      return { action: chosen, choices };
-    }
+    if (action === 'merge') return { action: 'merge', choices };
+    if (action === 'overwrite') return { action: 'overwrite', choices };
     return null;
   }
 
   async function prepare(
     record: DraftRecord,
-    overrideHandle?: FileSystemFileHandle | null
+    overrideHandle?: DirectoryHandleLike | null
   ): Promise<DraftPrepareResult | null> {
     const draftProject = parseProject(record.json);
     if (!draftProject) {
       return { record, mode: 'draft' };
     }
-
     const handle = overrideHandle ?? record.fileHandle;
     if (!handle) {
       return { record, mode: 'draft' };
@@ -683,12 +575,12 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       }
       if (choice === 'reselect') {
         try {
-          const nextHandle = await chooseLocalFile();
+          const nextHandle = await chooseLocalDirectory();
           if (!nextHandle) return null;
           return await prepare(record, nextHandle);
         } catch (err) {
           if (!isAbortError(err)) {
-            toast.show(`选择本地文件失败：${errorMessage(err)}`, { kind: 'warn' });
+            toast.show(`选择本地项目文件夹失败：${errorMessage(err)}`, { kind: 'warn' });
           }
           return null;
         }
@@ -720,7 +612,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
         record: same,
         mode: 'same',
         handle,
-        entries: info.entries,
+        assetBytes: info.assetBytes,
         restoreAssets: true,
         clean: true,
         savedKind: 'file',
@@ -739,19 +631,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     const merged: Project = mergedResult.project;
     const finalWarnings = mergedResult.warnings;
 
-    // 从本地原包（优先）或运行时素材缓存中取回嵌入素材字节，写回时一并带上
-    const extraBytes = collectExtraEmbedBytes(merged, localProject, info.entries, runtimeAssets);
-
-    let packed: DraftPackResult;
-    try {
-      packed = await fsio.packProject(merged, extraBytes);
-    } catch (err) {
-      toast.show(`写回本地失败：${errorMessage(err)}；本地文件未被修改`, { kind: 'warn' });
-      return null;
-    }
-
-    lastSkipped = packed.skipped ?? 0;
-    lastWarnings = finalWarnings;
+    const extraBytes = collectExtraEmbedBytes(merged, info.assetBytes, runtimeAssets);
     const at = nowIso();
     const prev: DraftRecord = { ...record };
     const resolvedFileName = info.name || handle.name || record.fileName;
@@ -761,39 +641,29 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       at,
       fileName: resolvedFileName,
       handle,
-      bytes: info.bytes,
+      json: info.jsonText,
       previousRecord: prev,
       previousKey: slotKey,
     });
     if (!backupOk) {
       await dialog.alert({
         title: '备份失败，已中止写回',
-        message: '无法在浏览器本地保存写回前备份，已中止写回以保护本地文件未被覆盖。请清理浏览器存储空间或检查权限后重试。',
+        message:
+          '无法保存写回前备份，已中止写回以保护本地项目文件夹未被覆盖。请检查磁盘或浏览器存储空间后重试。',
       });
       return null;
     }
 
+    let writeRes: DraftWriteResult;
     try {
-      await fsio.writeHandle(handle, packed.bytes, JSON.stringify(merged));
+      writeRes = await fsio.writeProjectToDirectory(handle, merged, extraBytes);
     } catch (err) {
-      toast.show(`写回本地失败：${errorMessage(err)}；本地文件未被修改`, { kind: 'warn' });
+      toast.show(`写回本地失败：${errorMessage(err)}；本地项目未被修改`, { kind: 'warn' });
       return null;
     }
 
-    let finalEntries: DraftZipEntry[] = info.entries;
-    try {
-      finalEntries = await readZip(packed.bytes);
-    } catch {
-      finalEntries = info.entries.slice();
-      for (const id of Object.keys(merged.assets)) {
-        if (!hasOwn(merged.assets, id)) continue;
-        const asset = merged.assets[id];
-        if (!asset || asset.mode !== 'embed' || !asset.file) continue;
-        if (hasOwn(extraBytes, id)) {
-          finalEntries.push({ name: asset.file, bytes: extraBytes[id]! });
-        }
-      }
-    }
+    lastSkipped = writeRes.skipped ?? 0;
+    lastWarnings = finalWarnings;
 
     const updated: DraftRecord = {
       ...record,
@@ -815,7 +685,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       record: updated,
       mode: 'written',
       handle,
-      entries: finalEntries,
+      assetBytes: extraBytes,
       restoreAssets: true,
       clean: true,
       savedKind: 'file',
@@ -829,7 +699,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     const name = record.fileName || '本地项目';
     let msg = `已恢复草稿并写回本地「${name}」`;
     if (lastSkipped > 0) {
-      msg += `；有 ${lastSkipped} 个嵌入素材在本地原包里没有内容，未能写入`;
+      msg += `；有 ${lastSkipped} 个嵌入素材在本地项目中没有内容，未能写入`;
     }
     if (lastWarnings.length > 0) {
       msg += `；${lastWarnings.join('；')}`;
@@ -881,11 +751,12 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
 
       let wrote = false;
       const handle = backup.handle;
-      if (handle && typeof handle.createWritable === 'function') {
-        const permitted = await ensurePermission(handle, 'readwrite');
+      if (handle && typeof handle.getFileHandle === 'function') {
+        const permitted = await ensureDirPermission(handle, 'readwrite');
         if (permitted) {
           try {
-            await fsio.writeHandle(handle, backup.bytes);
+            const bytes = new TextEncoder().encode(backup.json);
+            await writeFileAtRelPath(handle, PROJECT_FILE_NAME, bytes);
             wrote = true;
           } catch {
             wrote = false;
@@ -894,28 +765,15 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       }
 
       if (!wrote) {
-        fsio.downloadBytes(backup.bytes, backup.fileName || '写回前备份.zip');
-        toast.show('原本地文件已无法访问，已下载写回前备份；草稿记录未改动', {
+        const bytes = new TextEncoder().encode(backup.json);
+        fsio.downloadBytes(bytes, PROJECT_FILE_NAME, 'application/json;charset=utf-8');
+        toast.show('原本地项目文件夹已无法访问，已下载写回前 timeline.json 备份；草稿记录未改动', {
           kind: 'warn',
         });
         return false;
       }
 
       const prev = backup.previousRecord;
-      let restoredEntries: DraftZipEntry[] | undefined;
-      let restoredBaseJson = '';
-      try {
-        restoredEntries = await readZip(backup.bytes);
-        const main = restoredEntries.find(
-          (e) => e.name === 'project.json' || /(^|\/)project\.json$/.test(e.name)
-        );
-        if (main) {
-          restoredBaseJson = new TextDecoder('utf-8').decode(main.bytes);
-        }
-      } catch {
-        // 解包失败时不阻塞草稿记录还原
-      }
-
       if (prev) {
         await db.put(prev);
       }
@@ -923,12 +781,10 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
       if (prev && onApplyRecord) {
         onApplyRecord(prev, {
           handle: backup.handle ?? undefined,
-          baseJson: restoredBaseJson || prev.baseJson || prev.json,
-          entries: restoredEntries,
-          restoreAssets: Boolean(restoredEntries),
+          baseJson: backup.json || prev.baseJson || prev.json,
         });
       }
-      toast.show('已恢复写回前的本地文件与草稿记录');
+      toast.show('已恢复写回前的本地 timeline.json 与草稿记录');
       return true;
     } catch (err) {
       toast.show(`恢复写回前备份失败：${errorMessage(err)}`, { kind: 'warn' });

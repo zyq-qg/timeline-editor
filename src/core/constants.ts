@@ -107,3 +107,11 @@ export type MediaKind = 'image' | 'video' | 'audio' | 'other';
 
 export const PICKER_ID_PROJECT = 'timeline-edit-project';
 export const PICKER_ID_WORKSPACE = 'timeline-edit-workspace';
+
+export const PROJECT_FILE_NAME = 'timeline.json' as const;
+export const PROJECTS_REGISTRY_FILE = 'projects.json' as const;
+
+export const ASSET_STORAGE_POLICIES = ['threshold', 'ask', 'copy', 'link'] as const;
+export type AssetStoragePolicy = (typeof ASSET_STORAGE_POLICIES)[number];
+export const DEFAULT_ASSET_STORAGE_POLICY: AssetStoragePolicy = 'threshold';
+export const DEFAULT_ASSET_THRESHOLD_MB = 50;

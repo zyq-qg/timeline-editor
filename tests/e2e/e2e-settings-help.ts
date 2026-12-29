@@ -1245,17 +1245,23 @@ try {
         setSelect('[data-setting="default-view"]', 'horizontal');
         setSelect('[data-setting="default-connector"]', 'orthogonal');
         setSelect('[data-setting="default-theme"]', 'ocean');
+        setSelect('[data-setting="asset-storage-policy"]', 'ask');
+        const threshEl = document.querySelector('[data-setting="asset-threshold-mb"]');
+        threshEl.value = '120';
+        threshEl.dispatchEvent(new Event('change', { bubbles: true }));
         return true;
       `);
       await helper.waitFor(
-        'TL.workspace.getSettings().preferences.defaultView === "horizontal" && TL.workspace.getSettings().preferences.defaultConnector === "orthogonal" && TL.workspace.getSettings().preferences.defaultTheme === "ocean"',
-        '默认视图偏好写入内存与 settings.json',
+        'TL.workspace.getSettings().preferences.defaultView === "horizontal" && TL.workspace.getSettings().preferences.defaultConnector === "orthogonal" && TL.workspace.getSettings().preferences.defaultTheme === "ocean" && TL.workspace.getSettings().preferences.assetStoragePolicy === "ask" && TL.workspace.getSettings().preferences.assetThresholdMb === 120',
+        '默认视图偏好与素材策略写入内存与 settings.json',
       );
 
       const diskPrefs = await page.evaluate<{
         defaultView: string;
         defaultConnector: string;
         defaultTheme: string;
+        assetStoragePolicy: string;
+        assetThresholdMb: number;
       }>(`
         const parsed = JSON.parse(window.__generalDir.__readText('settings.json') || '{}');
         return parsed.preferences;
@@ -1263,6 +1269,8 @@ try {
       assert.strictEqual(diskPrefs.defaultView, 'horizontal');
       assert.strictEqual(diskPrefs.defaultConnector, 'orthogonal');
       assert.strictEqual(diskPrefs.defaultTheme, 'ocean');
+      assert.strictEqual(diskPrefs.assetStoragePolicy, 'ask');
+      assert.strictEqual(diskPrefs.assetThresholdMb, 120);
 
       await page.evaluate('TL.store.reset(); return true;');
       const resetView = await page.evaluate<{
@@ -1294,7 +1302,10 @@ try {
         return true;
       `);
       await helper.waitFor('TL.workspace.getSettings().preferences.autoSave === false', '关闭自动保存');
+      await sleep(100);
       await page.evaluate(`
+        TL.drafts.cancelPending();
+        await TL.draftDb.clearAll();
         const ax = TL.store.activePage().axes[0].id;
         const n = TL.store.addNodeToAxis(ax);
         TL.store.setField(n, 'title', '关闭自动保存测试');

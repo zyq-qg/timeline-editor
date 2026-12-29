@@ -1,4 +1,12 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { PROJECT_FILE_NAME, hasOwn } from '../core/index.ts';
+import {
+  ensureDirPermission,
+  isSafeRelativePath,
+  readFileAtRelPath,
+  writeFileAtRelPath,
+  type DirectoryHandleLike,
+} from './fsio.ts';
 
 export type DraftSavedKind = 'draft' | 'file' | '';
 
@@ -13,7 +21,7 @@ export interface DraftRecord {
   savedKind: DraftSavedKind;
   manual: boolean;
   dirty: boolean;
-  fileHandle: FileSystemFileHandle | null;
+  fileHandle: DirectoryHandleLike | null;
   baseJson: string;
   baseAt: string;
 }
@@ -29,7 +37,7 @@ export interface DraftRecordInput {
   savedKind?: DraftSavedKind;
   manual?: boolean;
   dirty?: boolean;
-  fileHandle?: FileSystemFileHandle | null;
+  fileHandle?: DirectoryHandleLike | null;
   baseJson?: string;
   baseAt?: string;
 }
@@ -38,7 +46,10 @@ export interface DraftBackupRecord {
   key: string;
   at: string;
   fileName: string;
-  handle: FileSystemFileHandle | null;
+  handle: DirectoryHandleLike | null;
+  /** 写回前原项目 timeline.json 文本快照 */
+  json: string;
+  /** 兼容测试或旧字段：原项目 JSON 字节 */
   bytes: Uint8Array;
   previousRecord: DraftRecord | null;
   previousKey: string;
@@ -47,10 +58,16 @@ export interface DraftBackupRecord {
 export interface DraftBackupInput {
   at?: string;
   fileName?: string;
-  handle?: FileSystemFileHandle | null;
+  handle?: DirectoryHandleLike | null;
+  json?: string;
   bytes?: Uint8Array | ArrayBuffer | ArrayBufferView | null;
   previousRecord?: DraftRecordInput | DraftRecord | null;
   previousKey?: string;
+}
+
+export interface DraftDbOptions {
+  /** 绑定应用根目录后，草稿同步落盘到 <应用根目录>/drafts/<safeKey>/ */
+  getRootDir?: () => DirectoryHandleLike | null;
 }
 
 export interface DraftDbApi {
@@ -66,6 +83,8 @@ export interface DraftDbApi {
   putBackup(entry: DraftBackupInput): Promise<boolean>;
   getBackup(key?: string): Promise<DraftBackupRecord | null>;
   clearBackup(key?: string): Promise<boolean>;
+  putDraftAssets?(key: string, assets: Readonly<Record<string, Uint8Array>>): Promise<boolean>;
+  getDraftAssets?(key: string): Promise<Record<string, Uint8Array>>;
 }
 
 interface DraftDbSchema extends DBSchema {
@@ -86,12 +105,14 @@ const DB_NAME = 'timeline-edit';
 const DB_VERSION = 1;
 const DRAFT_STORE = 'drafts';
 
-/* 写回本地前的备份单独放一个库：不改变草稿库的版本，与旧版 v1 保持兼容 */
 const BACKUP_DB_NAME = 'timeline-edit-backups';
 const BACKUP_DB_VERSION = 1;
 const BACKUP_STORE = 'backups';
 const BACKUP_KEY = 'latest' as const;
 
+const DRAFTS_DIR_NAME = 'drafts';
+const BACKUP_DIR_NAME = '_backup';
+const DRAFT_META_FILE = 'draft-meta.json';
 const MUTE_KEY = 'timeline-edit.draft.muted';
 
 function isIndexedDbAvailable(): boolean {
@@ -111,10 +132,11 @@ function toUint8Array(input: unknown): Uint8Array {
   return new Uint8Array(0);
 }
 
-/**
- * 把库里的记录整理成 v4 当前格式。
- * 旧版记录（以文件名 / 标题为键、没有 manual 字段）按「临时自动草稿」对待，确保升级不丢内容。
- */
+function safeDraftFolder(key: string): string {
+  const clean = key.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return clean || 'draft';
+}
+
 export function normalizeDraftRecord(raw: unknown): DraftRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -140,7 +162,7 @@ export function normalizeDraftRecord(raw: unknown): DraftRecord | null {
     savedKind,
     manual,
     dirty: typeof r.dirty === 'boolean' ? r.dirty : true,
-    fileHandle: (r.fileHandle as FileSystemFileHandle | null | undefined) ?? null,
+    fileHandle: (r.fileHandle as DirectoryHandleLike | null | undefined) ?? null,
     baseJson: typeof r.baseJson === 'string' ? r.baseJson : '',
     baseAt: typeof r.baseAt === 'string' ? r.baseAt : '',
   };
@@ -149,31 +171,49 @@ export function normalizeDraftRecord(raw: unknown): DraftRecord | null {
 function normalizeBackupRecord(raw: unknown): DraftBackupRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
+  const bytes = toUint8Array(r.bytes);
+  const json =
+    typeof r.json === 'string' && r.json
+      ? r.json
+      : bytes.byteLength > 0
+        ? new TextDecoder('utf-8').decode(bytes)
+        : '';
   return {
     key: typeof r.key === 'string' && r.key ? r.key : BACKUP_KEY,
     at: typeof r.at === 'string' && r.at ? r.at : new Date(0).toISOString(),
     fileName: typeof r.fileName === 'string' ? r.fileName : '',
-    handle: (r.handle as FileSystemFileHandle | null | undefined) ?? null,
-    bytes: toUint8Array(r.bytes),
+    handle: (r.handle as DirectoryHandleLike | null | undefined) ?? null,
+    json,
+    bytes: bytes.byteLength > 0 ? bytes : new TextEncoder().encode(json),
     previousRecord: normalizeDraftRecord(r.previousRecord),
     previousKey: typeof r.previousKey === 'string' ? r.previousKey : '',
   };
 }
 
-/** 创建稳定草稿 ID（不再由标题或文件名派生） */
 export function newDraftKey(): string {
   return `dr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /**
- * 创建基于 IndexedDB（idb）的草稿与写回前备份存储实例。
- * IndexedDB 不可用或抛错时静默降级：仅首次 console.warn，读返 null / []，写返 false。
+ * 双层草稿与写回前备份存储：
+ * - 应用根目录已授权时同步落盘到 `<应用根目录>/drafts/<safeKey>/`（timeline.json + draft-meta.json + assets/）；
+ * - 未绑定应用根目录或授权待恢复时，无缝读写 IndexedDB 兜底并在授权后合并两处列表。
  */
-export function createDraftDb(): DraftDbApi {
+export function createDraftDb(opts?: DraftDbOptions): DraftDbApi {
+  const getRootDir = opts?.getRootDir ?? (() => null);
+
   let warned = false;
   let mutedMemory = false;
+  const memDrafts = new Map<string, DraftRecord>();
+  const memBackups = new Map<string, DraftBackupRecord>();
   let draftDbPromise: Promise<IDBPDatabase<DraftDbSchema>> | null = null;
   let backupDbPromise: Promise<IDBPDatabase<BackupDbSchema>> | null = null;
+
+  function isCloneError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+    return name === 'DataCloneError';
+  }
 
   function warnOnce(err: unknown): void {
     if (warned) return;
@@ -207,9 +247,6 @@ export function createDraftDb(): DraftDbApi {
           if (!db.objectStoreNames.contains(DRAFT_STORE)) {
             db.createObjectStore(DRAFT_STORE, { keyPath: 'key' });
           }
-        },
-        blocked() {
-          // 让外层 catch 走静默降级
         },
         blocking() {
           draftDbPromise?.then((db) => db.close()).catch(() => {});
@@ -251,144 +288,418 @@ export function createDraftDb(): DraftDbApi {
     return backupDbPromise;
   }
 
-  async function put(record: DraftRecordInput | DraftRecord): Promise<boolean> {
-    if (!isIndexedDbAvailable()) return false;
-    const clean = normalizeDraftRecord(record);
-    if (!clean) return false;
+  async function getWritableDraftsRoot(): Promise<DirectoryHandleLike | null> {
+    const root = getRootDir();
+    if (!root) return null;
+    const ok = await ensureDirPermission(root, 'readwrite');
+    if (!ok) return null;
     try {
-      const db = await getDraftDb();
-      await db.put(DRAFT_STORE, clean);
-      return true;
-    } catch (err) {
-      warnOnce(err);
-      return false;
-    }
-  }
-
-  async function get(key: string): Promise<DraftRecord | null> {
-    if (!isIndexedDbAvailable() || !key) return null;
-    try {
-      const db = await getDraftDb();
-      const raw = await db.get(DRAFT_STORE, key);
-      return normalizeDraftRecord(raw);
-    } catch (err) {
-      warnOnce(err);
+      return await root.getDirectoryHandle(DRAFTS_DIR_NAME, { create: true });
+    } catch {
       return null;
     }
   }
 
-  async function list(): Promise<DraftRecord[]> {
-    if (!isIndexedDbAvailable()) return [];
+  async function getReadableDraftsRoot(): Promise<DirectoryHandleLike | null> {
+    const root = getRootDir();
+    if (!root) return null;
+    const ok = await ensureDirPermission(root, 'read');
+    if (!ok) return null;
     try {
-      const db = await getDraftDb();
-      const rawList = await db.getAll(DRAFT_STORE);
-      const out: DraftRecord[] = [];
-      for (const item of rawList) {
-        const clean = normalizeDraftRecord(item);
-        if (clean) out.push(clean);
-      }
-      out.sort((a, b) => {
-        const byTime = b.updatedAt.localeCompare(a.updatedAt);
-        if (byTime !== 0) return byTime;
-        return b.createdAt.localeCompare(a.createdAt);
-      });
-      return out;
-    } catch (err) {
-      warnOnce(err);
-      return [];
+      return await root.getDirectoryHandle(DRAFTS_DIR_NAME, { create: false });
+    } catch {
+      return null;
     }
+  }
+
+  async function writeDraftToFs(record: DraftRecord): Promise<boolean> {
+    const draftsRoot = await getWritableDraftsRoot();
+    if (!draftsRoot) return false;
+    try {
+      const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(record.key), {
+        create: true,
+      });
+      const enc = new TextEncoder();
+      const meta = {
+        key: record.key,
+        title: record.title,
+        fileName: record.fileName,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        savedAt: record.savedAt,
+        savedKind: record.savedKind,
+        manual: record.manual,
+        dirty: record.dirty,
+        baseJson: record.baseJson,
+        baseAt: record.baseAt,
+      };
+      await writeFileAtRelPath(subDir, DRAFT_META_FILE, enc.encode(JSON.stringify(meta, null, 2)));
+      await writeFileAtRelPath(subDir, PROJECT_FILE_NAME, enc.encode(record.json));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function readDraftFromFsDir(subDir: DirectoryHandleLike): Promise<DraftRecord | null> {
+    try {
+      const metaBytes = await readFileAtRelPath(subDir, DRAFT_META_FILE);
+      const meta = JSON.parse(new TextDecoder('utf-8').decode(metaBytes)) as Record<string, unknown>;
+      const jsonBytes = await readFileAtRelPath(subDir, PROJECT_FILE_NAME);
+      const jsonText = new TextDecoder('utf-8').decode(jsonBytes);
+      return normalizeDraftRecord({ ...meta, json: jsonText });
+    } catch {
+      return null;
+    }
+  }
+
+  async function removeDraftFromFs(key: string): Promise<void> {
+    const draftsRoot = await getWritableDraftsRoot();
+    if (!draftsRoot || typeof draftsRoot.removeEntry !== 'function') return;
+    try {
+      await draftsRoot.removeEntry(safeDraftFolder(key), { recursive: true });
+    } catch {
+      /* 不存在时忽略 */
+    }
+  }
+
+  async function put(record: DraftRecordInput | DraftRecord): Promise<boolean> {
+    const clean = normalizeDraftRecord(record);
+    if (!clean) return false;
+    memDrafts.set(clean.key, clean);
+    let wroteIdb = false;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getDraftDb();
+        try {
+          await db.put(DRAFT_STORE, clean);
+        } catch (err) {
+          if (!isCloneError(err)) throw err;
+          await db.put(DRAFT_STORE, { ...clean, fileHandle: null });
+        }
+        wroteIdb = true;
+      } catch (err) {
+        warnOnce(err);
+      }
+    }
+    const wroteFs = await writeDraftToFs(clean);
+    return wroteIdb || wroteFs;
+  }
+
+  async function get(key: string): Promise<DraftRecord | null> {
+    if (!key) return null;
+    let best: DraftRecord | null = memDrafts.get(key) ?? null;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getDraftDb();
+        const idbRec = normalizeDraftRecord(await db.get(DRAFT_STORE, key));
+        if (idbRec) {
+          if (!best || idbRec.updatedAt >= best.updatedAt) {
+            best = { ...idbRec, fileHandle: best?.fileHandle ?? idbRec.fileHandle };
+          }
+        }
+      } catch (err) {
+        warnOnce(err);
+      }
+    }
+    const draftsRoot = await getReadableDraftsRoot();
+    if (draftsRoot) {
+      try {
+        const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(key), { create: false });
+        const fsRec = await readDraftFromFsDir(subDir);
+        if (fsRec) {
+          if (!best || fsRec.updatedAt >= best.updatedAt) {
+            best = { ...fsRec, fileHandle: best?.fileHandle ?? fsRec.fileHandle };
+          }
+        }
+      } catch {
+        /* 仅存于 IDB/内存 */
+      }
+    }
+    return best;
+  }
+
+  async function list(): Promise<DraftRecord[]> {
+    const map = new Map<string, DraftRecord>();
+    for (const [k, rec] of memDrafts) {
+      map.set(k, rec);
+    }
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getDraftDb();
+        const rawList = await db.getAll(DRAFT_STORE);
+        for (const item of rawList) {
+          const clean = normalizeDraftRecord(item);
+          if (!clean) continue;
+          const prev = map.get(clean.key);
+          if (!prev || clean.updatedAt >= prev.updatedAt) {
+            map.set(clean.key, { ...clean, fileHandle: prev?.fileHandle ?? clean.fileHandle });
+          }
+        }
+      } catch (err) {
+        warnOnce(err);
+      }
+    }
+    const draftsRoot = await getReadableDraftsRoot();
+    if (draftsRoot && typeof draftsRoot.entries === 'function') {
+      try {
+        for await (const [name, entry] of draftsRoot.entries()) {
+          if (name === BACKUP_DIR_NAME || name.startsWith('_')) continue;
+          if (!entry || (entry as DirectoryHandleLike).kind === undefined && typeof (entry as DirectoryHandleLike).getFileHandle !== 'function') {
+            continue;
+          }
+          if (typeof (entry as DirectoryHandleLike).getFileHandle !== 'function') continue;
+          const fsRec = await readDraftFromFsDir(entry as DirectoryHandleLike);
+          if (!fsRec) continue;
+          const prev = map.get(fsRec.key);
+          if (!prev || fsRec.updatedAt >= prev.updatedAt) {
+            map.set(fsRec.key, { ...fsRec, fileHandle: prev?.fileHandle ?? fsRec.fileHandle });
+          }
+        }
+      } catch {
+        /* 忽略目录扫描异常 */
+      }
+    }
+    const out = Array.from(map.values());
+    out.sort((a, b) => {
+      const byTime = b.updatedAt.localeCompare(a.updatedAt);
+      if (byTime !== 0) return byTime;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+    return out;
   }
 
   async function remove(key: string): Promise<boolean> {
-    if (!isIndexedDbAvailable() || !key) return false;
-    try {
-      const db = await getDraftDb();
-      await db.delete(DRAFT_STORE, key);
-      return true;
-    } catch (err) {
-      warnOnce(err);
-      return false;
+    if (!key) return false;
+    memDrafts.delete(key);
+    let ok = false;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getDraftDb();
+        await db.delete(DRAFT_STORE, key);
+        ok = true;
+      } catch (err) {
+        warnOnce(err);
+      }
     }
+    await removeDraftFromFs(key);
+    return ok || getRootDir() !== null;
   }
 
   async function clearAll(): Promise<boolean> {
-    if (!isIndexedDbAvailable()) return false;
-    try {
-      const db = await getDraftDb();
-      await db.clear(DRAFT_STORE);
-      return true;
-    } catch (err) {
-      warnOnce(err);
-      return false;
+    memDrafts.clear();
+    let ok = false;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getDraftDb();
+        await db.clear(DRAFT_STORE);
+        ok = true;
+      } catch (err) {
+        warnOnce(err);
+      }
     }
+    const draftsRoot = await getWritableDraftsRoot();
+    if (draftsRoot && typeof draftsRoot.entries === 'function' && typeof draftsRoot.removeEntry === 'function') {
+      try {
+        const names: string[] = [];
+        for await (const [name] of draftsRoot.entries()) {
+          if (name !== BACKUP_DIR_NAME) names.push(name);
+        }
+        for (const name of names) {
+          await draftsRoot.removeEntry(name, { recursive: true }).catch(() => {});
+        }
+        ok = true;
+      } catch {
+        /* 忽略 */
+      }
+    }
+    return ok;
   }
 
   async function putBackup(entry: DraftBackupInput): Promise<boolean> {
-    if (!isIndexedDbAvailable() || !entry) return false;
+    if (!entry) return false;
     const slotKey =
       typeof entry.previousKey === 'string' && entry.previousKey.trim()
         ? entry.previousKey.trim()
         : BACKUP_KEY;
+    const rawBytes = toUint8Array(entry.bytes);
+    const json =
+      typeof entry.json === 'string' && entry.json
+        ? entry.json
+        : rawBytes.byteLength > 0
+          ? new TextDecoder('utf-8').decode(rawBytes)
+          : '';
     const clean: DraftBackupRecord = {
       key: slotKey,
       at: typeof entry.at === 'string' && entry.at ? entry.at : new Date().toISOString(),
       fileName: typeof entry.fileName === 'string' ? entry.fileName : '',
       handle: entry.handle ?? null,
-      bytes: toUint8Array(entry.bytes),
+      json,
+      bytes: rawBytes.byteLength > 0 ? rawBytes : new TextEncoder().encode(json),
       previousRecord: normalizeDraftRecord(entry.previousRecord),
       previousKey: typeof entry.previousKey === 'string' ? entry.previousKey : '',
     };
-    try {
-      const db = await getBackupDb();
-      await db.put(BACKUP_STORE, clean);
-      return true;
-    } catch (err) {
-      warnOnce(err);
-      return false;
+
+    memBackups.set(slotKey, clean);
+    let ok = true;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getBackupDb();
+        try {
+          await db.put(BACKUP_STORE, clean);
+        } catch (err) {
+          if (!isCloneError(err)) throw err;
+          await db.put(BACKUP_STORE, {
+            ...clean,
+            handle: null,
+            previousRecord: clean.previousRecord
+              ? { ...clean.previousRecord, fileHandle: null }
+              : null,
+          });
+        }
+        ok = true;
+      } catch (err) {
+        warnOnce(err);
+      }
     }
+
+    const draftsRoot = await getWritableDraftsRoot();
+    if (draftsRoot) {
+      try {
+        const bkDir = await draftsRoot.getDirectoryHandle(BACKUP_DIR_NAME, { create: true });
+        const enc = new TextEncoder();
+        const meta = {
+          key: clean.key,
+          at: clean.at,
+          fileName: clean.fileName,
+          previousRecord: clean.previousRecord,
+          previousKey: clean.previousKey,
+        };
+        await writeFileAtRelPath(bkDir, `${safeDraftFolder(slotKey)}.meta.json`, enc.encode(JSON.stringify(meta, null, 2)));
+        await writeFileAtRelPath(bkDir, `${safeDraftFolder(slotKey)}.timeline.json`, enc.encode(clean.json));
+        ok = true;
+      } catch {
+        /* 仅存于 IDB */
+      }
+    }
+    return ok;
   }
 
   async function getBackup(key?: string): Promise<DraftBackupRecord | null> {
-    if (!isIndexedDbAvailable()) return null;
-    try {
-      const db = await getBackupDb();
-      if (key) {
-        const raw = await db.get(BACKUP_STORE, key);
-        return normalizeBackupRecord(raw);
+    if (key) {
+      const mem = memBackups.get(key) ?? null;
+      if (isIndexedDbAvailable()) {
+        try {
+          const db = await getBackupDb();
+          const raw = await db.get(BACKUP_STORE, key);
+          const idbRec = normalizeBackupRecord(raw);
+          if (idbRec && (!mem || idbRec.at >= mem.at)) {
+            return { ...idbRec, handle: mem?.handle ?? idbRec.handle };
+          }
+        } catch (err) {
+          warnOnce(err);
+        }
       }
-      const all = await db.getAll(BACKUP_STORE);
-      const out: DraftBackupRecord[] = [];
-      for (const item of all) {
-        const clean = normalizeBackupRecord(item);
-        if (clean) out.push(clean);
-      }
-      if (out.length === 0) return null;
-      out.sort((a, b) => b.at.localeCompare(a.at));
-      return out[0] ?? null;
-    } catch (err) {
-      warnOnce(err);
-      return null;
+      return mem;
     }
+
+    const map = new Map<string, DraftBackupRecord>();
+    for (const [k, rec] of memBackups) map.set(k, rec);
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getBackupDb();
+        const all = await db.getAll(BACKUP_STORE);
+        for (const item of all) {
+          const clean = normalizeBackupRecord(item);
+          if (!clean) continue;
+          const prev = map.get(clean.key);
+          if (!prev || clean.at >= prev.at) {
+            map.set(clean.key, { ...clean, handle: prev?.handle ?? clean.handle });
+          }
+        }
+      } catch (err) {
+        warnOnce(err);
+      }
+    }
+    const out = Array.from(map.values());
+    if (out.length === 0) return null;
+    out.sort((a, b) => b.at.localeCompare(a.at));
+    return out[0] ?? null;
   }
 
   async function clearBackup(key?: string): Promise<boolean> {
-    if (!isIndexedDbAvailable()) return false;
+    if (key) memBackups.delete(key);
+    else memBackups.clear();
+    let ok = false;
+    if (isIndexedDbAvailable()) {
+      try {
+        const db = await getBackupDb();
+        if (key) await db.delete(BACKUP_STORE, key);
+        else await db.clear(BACKUP_STORE);
+        ok = true;
+      } catch (err) {
+        warnOnce(err);
+      }
+    }
+    const draftsRoot = await getWritableDraftsRoot();
+    if (draftsRoot && typeof draftsRoot.removeEntry === 'function') {
+      try {
+        if (!key) {
+          await draftsRoot.removeEntry(BACKUP_DIR_NAME, { recursive: true });
+        } else {
+          const bkDir = await draftsRoot.getDirectoryHandle(BACKUP_DIR_NAME, { create: false });
+          await bkDir.removeEntry?.(`${safeDraftFolder(key)}.meta.json`).catch(() => {});
+          await bkDir.removeEntry?.(`${safeDraftFolder(key)}.timeline.json`).catch(() => {});
+        }
+      } catch {
+        /* 忽略 */
+      }
+    }
+    return ok;
+  }
+
+  async function putDraftAssets(
+    key: string,
+    assetsMap: Readonly<Record<string, Uint8Array>>
+  ): Promise<boolean> {
+    const draftsRoot = await getWritableDraftsRoot();
+    if (!draftsRoot) return false;
     try {
-      const db = await getBackupDb();
-      if (key) {
-        await db.delete(BACKUP_STORE, key);
-      } else {
-        await db.clear(BACKUP_STORE);
+      const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(key), { create: true });
+      for (const rel of Object.keys(assetsMap)) {
+        if (!hasOwn(assetsMap, rel) || !isSafeRelativePath(rel)) continue;
+        const bytes = assetsMap[rel];
+        if (bytes) {
+          await writeFileAtRelPath(subDir, rel, bytes);
+        }
       }
       return true;
-    } catch (err) {
-      warnOnce(err);
+    } catch {
       return false;
     }
   }
 
+  async function getDraftAssets(key: string): Promise<Record<string, Uint8Array>> {
+    const out: Record<string, Uint8Array> = {};
+    const draftsRoot = await getReadableDraftsRoot();
+    if (!draftsRoot) return out;
+    try {
+      const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(key), { create: false });
+      const assetsDir = await subDir.getDirectoryHandle('assets', { create: false });
+      if (typeof assetsDir.entries !== 'function') return out;
+      for await (const [name, entry] of assetsDir.entries()) {
+        if (typeof (entry as { getFile?: unknown }).getFile !== 'function') continue;
+        const file = await (entry as { getFile(): Promise<File> }).getFile();
+        out[`assets/${name}`] = new Uint8Array(await file.arrayBuffer());
+      }
+    } catch {
+      /* 无 assets 目录 */
+    }
+    return out;
+  }
+
   return {
-    available: isIndexedDbAvailable,
+    available: () => isIndexedDbAvailable() || getRootDir() !== null,
     get muted(): boolean {
       return isMuted();
     },
@@ -402,6 +713,8 @@ export function createDraftDb(): DraftDbApi {
     putBackup,
     getBackup,
     clearBackup,
+    putDraftAssets,
+    getDraftAssets,
   };
 }
 

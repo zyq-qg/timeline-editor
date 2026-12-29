@@ -4,7 +4,10 @@ import type { Asset, Axis, LinkRef, Page, Project, TimelineNode } from '../model
 import type { TimelineStore } from '../store/store.ts';
 import { ext, guessMime, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
-import type { ZipOutputEntry } from '../zip/zip.ts';
+export interface MarkdownFileEntry {
+  name: string;
+  bytes: Uint8Array;
+}
 import {
   LINK_LABEL_RE,
   baseName,
@@ -184,8 +187,8 @@ function shouldIgnoreEntry(name: string): boolean {
  * - `'project'`：根目录恰好一个项目文件夹 / 页面文件夹 / `.md`（+ 各页可选 `assets/`）
  * 畸形混合结构抛出明确的中文 `Error`。
  */
-export function inspectMarkdownZipEntries(
-  entries: readonly ZipOutputEntry[]
+export function inspectMarkdownFolderEntries(
+  entries: readonly MarkdownFileEntry[]
 ): MarkdownArchiveSource {
   const list: Array<{ name: string; bytes: Uint8Array }> = [];
   const seenPaths = new Set<string>();
@@ -201,7 +204,7 @@ export function inspectMarkdownZipEntries(
     list.push({ name, bytes: entry.bytes });
   }
   if (list.length === 0) {
-    throw new Error('这个 zip 是空的');
+    throw new Error('这个文件夹或归档是空的');
   }
 
   const decoder = new TextDecoder('utf-8');
@@ -338,10 +341,13 @@ export function inspectMarkdownZipEntries(
   }
 
   throw new Error(
-    '无法识别的 Markdown zip 结构：需要时间轴级（根目录一个 md，可带 assets/）、' +
+    '无法识别的 Markdown 目录结构：需要时间轴级（根目录一个 md，可带 assets/）、' +
       '页面级（一个页面文件夹，里面是 md）或项目级（项目文件夹 / 页面文件夹 / md）'
   );
 }
+
+/** @deprecated 请使用 inspectMarkdownFolderEntries */
+export const inspectMarkdownZipEntries = inspectMarkdownFolderEntries;
 
 /* ------------------------------------------------------------------ */
 /* Markdown 解析（基于 marked.lexer + 行级结构化区块解析）               */

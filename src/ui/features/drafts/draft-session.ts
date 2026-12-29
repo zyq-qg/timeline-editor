@@ -83,9 +83,9 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
   function applyRecord(record: DraftRecord, applyOpts?: DraftApplyOptions): void {
     cancelPending();
     const parsed = JSON.parse(record.json);
-    if (applyOpts?.restoreAssets && applyOpts.entries) {
+    if (applyOpts?.restoreAssets && applyOpts.assetBytes) {
       assets.clear();
-      restoreEmbeddedAssets(assets, parsed, applyOpts.entries);
+      restoreEmbeddedAssets(assets, parsed, applyOpts.assetBytes);
     }
     store.load(parsed, {
       unsaved: applyOpts?.clean ? false : record.dirty === true || !record.manual,
@@ -93,7 +93,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       savedKind: applyOpts?.savedKind ?? record.savedKind ?? '',
     });
     if (applyOpts?.handle) {
-      fsio.adoptHandle(
+      fsio.adoptDirectory(
         applyOpts.handle,
         record.fileName,
         applyOpts.baseJson ?? (record.baseJson || record.json)
@@ -428,7 +428,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
       const rec = prep.record || record;
       applyRecord(rec, {
         handle: prep.handle,
-        entries: prep.entries,
+        assetBytes: prep.assetBytes,
         restoreAssets: prep.restoreAssets,
         clean: prep.clean,
         savedKind: prep.savedKind,

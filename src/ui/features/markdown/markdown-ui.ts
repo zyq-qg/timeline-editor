@@ -4,24 +4,29 @@ import {
   exportMarkdown,
   formatTargetLocation,
   guessMime,
-  inspectMarkdownZipEntries,
+  inspectMarkdownFolderEntries,
   precheckMarkdownExport,
   prepareMarkdownImport,
-  readZip,
   type CollectedMediaRef,
   type EmbeddedAssetPayload,
   type ImportMediaFileInput,
   type ImportMediaStrategy,
   type MarkdownArchiveSource,
   type MarkdownExportLinkWarning,
+  type MarkdownFileEntry,
   type PackedMarkdownExportResult,
   type PreparedMarkdownImport,
   type TimelineStore,
 } from '../../../core/index.ts';
+import {
+  ensureDirPermission,
+  writeFileAtRelPath,
+  type DirectoryHandleLike,
+} from '../../../platform/fsio.ts';
 import { h, type DomChild } from '../../dom.ts';
 import type { AssetRuntimeProvider, DialogApi, ToastApi } from '../../types.ts';
 
-const IMPORT_ACCEPT = '.md,.markdown,.zip,text/markdown,application/zip';
+const IMPORT_ACCEPT = '.md,.markdown,text/markdown';
 const MAX_PRECHECK_ROUNDS = 300;
 
 export interface ExportSelectionState {
@@ -56,6 +61,8 @@ export interface MarkdownUiApi {
   openEntryModal(): Promise<void>;
   openExportModal(initial?: ExportSelectionState): Promise<MarkdownExportOutcome | null>;
   openImportFlow(): Promise<Array<MarkdownImportOutcome | null> | null>;
+  openImportDirectoryFlow(): Promise<MarkdownImportOutcome | null>;
+  importDirectory(dirHandle: DirectoryHandleLike): Promise<MarkdownImportOutcome | null>;
   importFiles(files: readonly File[]): Promise<Array<MarkdownImportOutcome | null> | null>;
 }
 
@@ -588,20 +595,42 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
       return null;
     }
 
+    let outputLabel = '';
     try {
-      if (result.kind === 'zip') {
-        downloadBytes(result.bytes, result.fileName, 'application/zip');
+      if (result.kind === 'folder') {
+        const win = globalThis as unknown as {
+          showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<DirectoryHandleLike>;
+        };
+        if (typeof win.showDirectoryPicker === 'function') {
+          const pickedDir = await win.showDirectoryPicker({ mode: 'readwrite' });
+          for (const entry of result.entries) {
+            await writeFileAtRelPath(pickedDir, entry.name, entry.bytes);
+          }
+          outputLabel = `已导出到文件夹 ${pickedDir.name}/${result.folderName}`;
+        } else {
+          // 回退：逐个下载 Markdown 文件
+          const mdEntries = result.entries.filter((e) => /\.md$/i.test(e.name));
+          for (const entry of mdEntries) {
+            const base = entry.name.split('/').pop() || entry.name;
+            downloadBytes(entry.bytes, base, 'text/markdown;charset=utf-8');
+          }
+          outputLabel = `当前浏览器不支持文件夹导出，已逐个下载 ${mdEntries.length} 个 .md 文件`;
+        }
       } else {
         const mdBytes = new TextEncoder().encode(result.text);
         downloadBytes(mdBytes, result.fileName, 'text/markdown;charset=utf-8');
+        outputLabel = `已导出 ${result.fileName}`;
       }
     } catch (err) {
+      if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
+        return null;
+      }
       await dialog.alert({ title: '导出失败', message: errorMessage(err) });
       return null;
     }
 
     const lines: string[] = [
-      `已下载 ${result.fileName}（${result.stats.pages} 个页面 / ${result.stats.axes} 条时间轴 / ${result.stats.nodes} 个节点）`,
+      `${outputLabel}（${result.stats.pages} 个页面 / ${result.stats.axes} 条时间轴 / ${result.stats.nodes} 个节点）`,
       ...result.notes,
       ...result.warnings.filter((w): w is string => typeof w === 'string'),
     ];
@@ -612,11 +641,12 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
       });
     } else {
       toast.show(
-        `已导出 ${result.fileName}（${result.stats.axes} 条时间轴，${result.stats.nodes} 个节点）`
+        `${outputLabel}（${result.stats.axes} 条时间轴，${result.stats.nodes} 个节点）`
       );
     }
 
-    return { result, fileName: result.fileName };
+    const resultName = result.kind === 'folder' ? result.folderName : result.fileName;
+    return { result, fileName: resultName };
   }
 
   async function openExportModal(
@@ -1011,36 +1041,41 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     if (files.length === 0) return null;
 
     const mdFiles: File[] = [];
-    const zipFiles: File[] = [];
+    const relEntries: MarkdownFileEntry[] = [];
     for (const file of files) {
+      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      if (rel && rel.includes('/')) {
+        try {
+          relEntries.push({ name: rel, bytes: await readBytesFile(file) });
+        } catch {
+          /* 忽略单文件读取失败 */
+        }
+        continue;
+      }
       const lower = file.name.toLowerCase();
       if (/\.(md|markdown)$/.test(lower)) {
         mdFiles.push(file);
-      } else if (/\.zip$/.test(lower)) {
-        zipFiles.push(file);
       }
     }
 
-    if (mdFiles.length === 0 && zipFiles.length === 0) {
+    if (mdFiles.length === 0 && relEntries.length === 0) {
       await dialog.alert({
         title: '导入 Markdown',
-        message: '请选择 .md 或 .zip 文件',
+        message: '请选择 .md / .markdown 文件，或包含 Markdown 的文件夹',
       });
       return null;
     }
 
     const results: Array<MarkdownImportOutcome | null> = [];
 
-    for (const zipFile of zipFiles) {
+    if (relEntries.length > 0) {
       try {
-        const bytes = await readBytesFile(zipFile);
-        const entries = await readZip(bytes);
-        const source = inspectMarkdownZipEntries(entries);
+        const source = inspectMarkdownFolderEntries(relEntries);
         results.push(await handleArchive(source));
       } catch (err) {
         await dialog.alert({
           title: '导入 Markdown 失败',
-          message: `「${zipFile.name}」：${errorMessage(err)}`,
+          message: errorMessage(err),
         });
       }
     }
@@ -1075,6 +1110,62 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     return results;
   }
 
+  async function collectDirectoryEntries(
+    dir: DirectoryHandleLike,
+    prefix = ''
+  ): Promise<MarkdownFileEntry[]> {
+    const out: MarkdownFileEntry[] = [];
+    if (typeof dir.entries !== 'function') return out;
+    for await (const [name, entry] of dir.entries()) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const asDir = entry as DirectoryHandleLike;
+      const asFile = entry as { getFile?: () => Promise<File> };
+      if (typeof asFile.getFile === 'function') {
+        const file = await asFile.getFile();
+        out.push({ name: rel, bytes: new Uint8Array(await file.arrayBuffer()) });
+      } else if (typeof asDir.entries === 'function') {
+        out.push(...(await collectDirectoryEntries(asDir, rel)));
+      }
+    }
+    return out;
+  }
+
+  async function importDirectory(
+    dirHandle: DirectoryHandleLike
+  ): Promise<MarkdownImportOutcome | null> {
+    const ok = await ensureDirPermission(dirHandle, 'read');
+    if (!ok) {
+      await dialog.alert({ title: '导入 Markdown 失败', message: '未获得文件夹读取权限' });
+      return null;
+    }
+    const entries = await collectDirectoryEntries(dirHandle, dirHandle.name || '');
+    const source = inspectMarkdownFolderEntries(entries);
+    return await handleArchive(source);
+  }
+
+  async function openImportDirectoryFlow(): Promise<MarkdownImportOutcome | null> {
+    const win = globalThis as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<DirectoryHandleLike>;
+    };
+    if (typeof win.showDirectoryPicker !== 'function') {
+      await dialog.alert({
+        title: '导入 Markdown 文件夹',
+        message: '当前浏览器不支持选择文件夹，请使用 Chrome 或 Edge 打开。',
+      });
+      return null;
+    }
+    try {
+      const dir = await win.showDirectoryPicker({ mode: 'read' });
+      return await importDirectory(dir);
+    } catch (err) {
+      if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
+        return null;
+      }
+      await dialog.alert({ title: '导入 Markdown 失败', message: errorMessage(err) });
+      return null;
+    }
+  }
+
   async function openImportFlow(): Promise<Array<MarkdownImportOutcome | null> | null> {
     const files = await chooseImportFiles();
     if (files.length === 0) return null;
@@ -1085,6 +1176,8 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     openEntryModal,
     openExportModal,
     openImportFlow,
+    openImportDirectoryFlow,
+    importDirectory,
     importFiles,
   };
 }

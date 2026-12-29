@@ -66,6 +66,8 @@
     "autoSave": true,
     "defaultView": "vertical",
     "defaultConnector": "curve",
-    "defaultTheme": "default"
+    "defaultTheme": "default",
+    "assetStoragePolicy": "threshold",
+    "assetThresholdMb": 50
   }
 }

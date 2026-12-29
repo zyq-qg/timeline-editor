@@ -11,7 +11,6 @@ export * from './ops/nodes.ts';
 export * from './ops/pages-axes.ts';
 export * from './ops/clipboard.ts';
 export * from './store/store.ts';
-export * from './zip/zip.ts';
 export * from './search/search.ts';
 export * from './paste/parse-paste.ts';
 export * from './merge/merge.ts';

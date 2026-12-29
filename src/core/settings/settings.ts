@@ -1,8 +1,11 @@
 import * as v from 'valibot';
 import {
+  DEFAULT_ASSET_STORAGE_POLICY,
+  DEFAULT_ASSET_THRESHOLD_MB,
   DEFAULT_CONNECTOR,
   DEFAULT_NODE_THEME,
   DEFAULT_VIEW_ORIENTATION,
+  type AssetStoragePolicy,
   type ConnectorStyleId,
   type NodeThemeId,
   type ViewOrientation,
@@ -86,6 +89,8 @@ export interface PreferencesSettings {
   defaultView: ViewOrientation;
   defaultConnector: ConnectorStyleId;
   defaultTheme: NodeThemeId;
+  assetStoragePolicy: AssetStoragePolicy;
+  assetThresholdMb: number;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
@@ -93,6 +98,8 @@ export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
   defaultView: DEFAULT_VIEW_ORIENTATION,
   defaultConnector: DEFAULT_CONNECTOR,
   defaultTheme: DEFAULT_NODE_THEME,
+  assetStoragePolicy: DEFAULT_ASSET_STORAGE_POLICY,
+  assetThresholdMb: DEFAULT_ASSET_THRESHOLD_MB,
 };
 
 export interface AppSettings {
@@ -323,6 +330,14 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
       defaultView: viewOrientation(rawPref.defaultView),
       defaultConnector: connectorStyle(rawPref.defaultConnector),
       defaultTheme: nodeThemeId(rawPref.defaultTheme),
+      assetStoragePolicy:
+        rawPref.assetStoragePolicy === 'threshold' ||
+        rawPref.assetStoragePolicy === 'ask' ||
+        rawPref.assetStoragePolicy === 'copy' ||
+        rawPref.assetStoragePolicy === 'link'
+          ? rawPref.assetStoragePolicy
+          : DEFAULT_PREFERENCES.assetStoragePolicy,
+      assetThresholdMb: Math.round(clampNumber(rawPref.assetThresholdMb, 1, 2048, DEFAULT_PREFERENCES.assetThresholdMb)),
     },
   };
 }

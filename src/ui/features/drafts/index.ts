@@ -6,12 +6,11 @@ export {
   createDraftMergeModal,
   restoreEmbeddedAssets,
   type DraftFsioBridge,
-  type DraftLocalFileInfo,
+  type DraftLocalFolderInfo,
   type DraftMergeController,
   type DraftMergeModalOptions,
-  type DraftPackResult,
   type DraftPrepareResult,
-  type DraftZipEntry,
+  type DraftWriteResult,
 } from './draft-merge-modal.ts';
 export {
   createDraftSession,

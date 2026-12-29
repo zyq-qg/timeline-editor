@@ -1,19 +1,20 @@
-import {
-  PICKER_ID_PROJECT,
-  type AppSettings,
-  type Project,
-} from '../../core/index.ts';
+import { type AppSettings } from '../../core/index.ts';
 import {
   createDraftDb,
   type DraftDbApi,
 } from '../../platform/draft-db.ts';
 import {
-  PROJECT_PICKER_TYPES,
   createProjectFsio,
+  ensureDirPermission,
+  type DirectoryHandleLike,
   type LoadProjectResult,
   type ProjectFsio,
   type SaveProjectResult,
 } from '../../platform/fsio.ts';
+import {
+  createProjectRegistry,
+  type ProjectRegistryApi,
+} from '../../platform/project-registry.ts';
 import type { AppController } from '../controller/app-controller.ts';
 import {
   createDraftListModal,
@@ -42,6 +43,10 @@ import {
   type PrintFeatureApi,
 } from './print/index.ts';
 import {
+  createProjectListModal,
+  type ProjectListModalApi,
+} from './projects/index.ts';
+import {
   createFontsRuntime,
   createHelpModal,
   createSettingsModal,
@@ -59,6 +64,8 @@ export interface PngExportApi {
 
 export interface InstalledFeatures {
   readonly fsio: ProjectFsio;
+  readonly projectRegistry: ProjectRegistryApi;
+  readonly projectList: ProjectListModalApi;
   readonly importer: MediaImporter;
   readonly player: MediaPlayer;
   readonly draftDb: DraftDbApi;
@@ -73,16 +80,9 @@ export interface InstalledFeatures {
   readonly settingsModal: SettingsModalApi;
   readonly helpModal: HelpModalApi;
   readonly readyPromise: Promise<void>;
-  openFileFlow(file: File): Promise<LoadProjectResult | null>;
+  openDirectoryFlow(dirHandle: DirectoryHandleLike): Promise<LoadProjectResult | null>;
+  browseAndOpenProject(): Promise<LoadProjectResult | null>;
   destroy(): void;
-}
-
-interface PickerWindowLike {
-  showOpenFilePicker?: (opts: {
-    id?: string;
-    types?: typeof PROJECT_PICKER_TYPES;
-    multiple?: boolean;
-  }) => Promise<FileSystemFileHandle[]>;
 }
 
 function isCancelError(err: unknown): boolean {
@@ -100,37 +100,25 @@ function createDraftFsioBridge(fsio: ProjectFsio): DraftFsioBridge {
     get fileName(): string {
       return fsio.fileName;
     },
-    get handle(): FileSystemFileHandle | null {
-      return fsio.handle as FileSystemFileHandle | null;
+    get handle(): DirectoryHandleLike | null {
+      return fsio.handle;
     },
     get baseJson(): string {
       return fsio.baseJson;
     },
-    readHandle: (handle) => fsio.readHandle(handle),
-    packProject: (project: Project, extraBytes?: Record<string, Uint8Array>) =>
-      fsio.packProject(project, extraBytes),
-    writeHandle: (handle, bytes, baseJson) => fsio.writeHandle(handle, bytes, baseJson),
-    loadFromBytes: (bytes, name) => fsio.loadFromBytes(bytes, name),
+    readDirectory: (handle) => fsio.readDirectory(handle),
+    writeProjectToDirectory: (handle, project, extraBytes) =>
+      fsio.writeProjectToDirectory(handle, project, extraBytes),
+    adoptDirectory: (handle, name, baseJson) => fsio.adoptDirectory(handle, name, baseJson),
     adoptFileName: (name) => fsio.adoptFileName(name),
-    adoptHandle: (handle, name, baseJson) => fsio.adoptHandle(handle, name, baseJson),
     setBase: (json) => fsio.setBase(json),
-    downloadBytes: (bytes, name) => fsio.downloadBytes(bytes, name),
-    pickZipHandle: async () => {
-      if (!fsio.supportsHandles()) return null;
-      const win = (typeof window !== 'undefined' ? window : globalThis) as unknown as PickerWindowLike;
-      if (typeof win.showOpenFilePicker !== 'function') return null;
-      const handles = await win.showOpenFilePicker({
-        id: PICKER_ID_PROJECT,
-        types: PROJECT_PICKER_TYPES,
-        multiple: false,
-      });
-      return handles[0] ?? null;
-    },
+    downloadBytes: (bytes, name, mime) => fsio.downloadBytes(bytes, name, mime),
+    pickProjectDirectory: () => fsio.pickProjectDirectory(),
   };
 }
 
 /**
- * 装配并接入第 4 阶段全部五大功能模块（媒体 / 草稿 / Markdown / 打印与 PNG / 设置与帮助）。
+ * 装配并接入全部功能模块（文件夹项目存储 / 项目列表 / 媒体策略 / 草稿 / Markdown / 打印与 PNG / 设置与帮助）。
  */
 export function installFeatures(controller: AppController): InstalledFeatures {
   const { store, assets, dialog, toast } = controller;
@@ -168,22 +156,18 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }, AUTO_SAVE_FILE_DEBOUNCE_MS);
   }
 
-  async function queryHandleWriteGranted(handle: FileSystemFileHandle | null): Promise<boolean> {
-    if (!handle) return false;
-    const permHandle = handle as FileSystemFileHandle & {
-      queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
-    };
-    if (typeof permHandle.queryPermission !== 'function') return true;
-    try {
-      return (await permHandle.queryPermission({ mode: 'readwrite' })) === 'granted';
-    } catch {
-      return false;
-    }
-  }
-
   async function runAutoSaveFile(): Promise<void> {
     if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
-    const granted = await queryHandleWriteGranted(fsio.handle as FileSystemFileHandle | null);
+    const targetHandle = fsio.handle;
+    if (!targetHandle) return;
+    let granted = true;
+    if (typeof targetHandle.queryPermission === 'function') {
+      try {
+        granted = (await targetHandle.queryPermission({ mode: 'readwrite' })) === 'granted';
+      } catch {
+        granted = false;
+      }
+    }
     if (!granted) {
       drafts.schedule();
       return;
@@ -192,6 +176,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     try {
       const res = await fsio.save();
       store.markSaved('file', undefined, res.savedRev);
+      await projectRegistry.upsert(store.project, res.dirHandle, { id: fsio.projectId || undefined });
       await drafts.afterFileSave(res.savedRev);
     } catch {
       drafts.schedule();
@@ -213,7 +198,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       return;
     }
     pendingDraftToastReminder = false;
-    toast.show('当前项目尚未保存为本地文件，已自动保存至「草稿列表」');
+    toast.show('当前项目尚未保存为项目文件夹，已自动保存至「草稿列表」');
   }
 
   function reportError(title: string, err: unknown): Promise<void> {
@@ -240,25 +225,39 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   }
 
   function announceSave(result: SaveProjectResult): void {
-    let message =
-      result.mode === 'handle'
-        ? `已保存到 ${result.name}`
-        : `已下载 ${result.name}（当前浏览器不支持直接写回原文件）`;
+    let message = `已保存到项目文件夹「${result.name}」`;
     if (result.skipped > 0) {
-      message += `；有 ${result.skipped} 个嵌入素材本次会话里没有内容，未写入`;
+      message += `；有 ${result.skipped} 个待复制素材本次会话里没有内容，未写入`;
     }
     toast.show(message, result.skipped > 0 ? { kind: 'warn' } : undefined);
   }
 
-  // 1. 项目文件读写
+  let workspace!: WorkspaceManager;
+
+  const getRootDir = (): DirectoryHandleLike | null =>
+    workspace && workspace.status === 'ready'
+      ? (workspace.getHandle() as DirectoryHandleLike | null)
+      : null;
+
+  // 1. 项目文件夹读写与项目注册表
   const fsio = createProjectFsio({
     store,
     assets,
     confirmOverwriteDirty: () => controller.actions.confirmDiscard('打开别的项目'),
+    confirmOverwriteProject: (folderName) =>
+      dialog.confirm({
+        title: '覆盖已有项目？',
+        message: `文件夹「${folderName}」中已存在 timeline.json，保存将覆盖该文件夹中的项目内容。确定继续吗？`,
+        okLabel: '覆盖保存',
+        cancelLabel: '取消',
+        danger: true,
+      }),
   });
 
-  // 2. 草稿数据库、合并控制器、会话与列表弹窗
-  const draftDb = createDraftDb();
+  const projectRegistry = createProjectRegistry({ getRootDir });
+
+  // 2. 草稿存储（同步落盘到 <应用根目录>/drafts/，无根目录时回退 IndexedDB）
+  const draftDb = createDraftDb({ getRootDir });
   const draftFsio = createDraftFsioBridge(fsio);
 
   let drafts!: DraftSession;
@@ -285,7 +284,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     isAutoSaveEnabled: () => isAutoSaveOn(),
     onAutoDraftWritten: (_record, firstInSession) => {
       controller.topbarStatus.render();
-      if (!fsio.fileName && !fsio.hasHandle && isAutoSaveOn() && (firstInSession || pendingDraftToastReminder)) {
+      if (
+        !fsio.fileName &&
+        !fsio.hasHandle &&
+        isAutoSaveOn() &&
+        (firstInSession || pendingDraftToastReminder)
+      ) {
         maybeShowUnsavedDraftReminder(firstInSession);
       }
     },
@@ -303,10 +307,40 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }
   });
 
-  // 3. 项目打开 / 保存 / 另存为流程
+  // 3. 项目打开 / 列表弹窗 / 保存 / 另存为流程
   let isOpening = false;
 
-  async function openProjectFlow(): Promise<LoadProjectResult | null> {
+  async function openDirectoryFlow(dirHandle: DirectoryHandleLike): Promise<LoadProjectResult | null> {
+    if (isOpening) return null;
+    isOpening = true;
+    try {
+      if (store.isDirty()) {
+        const ok = await controller.actions.confirmDiscard('打开别的项目');
+        if (!ok) return null;
+      }
+      const permitted = await ensureDirPermission(dirHandle, 'readwrite');
+      if (!permitted) {
+        await ensureDirPermission(dirHandle, 'read');
+      }
+      const result = await fsio.openDirectory(dirHandle);
+      await projectRegistry.upsert(result.project, dirHandle, {
+        id: fsio.projectId || undefined,
+      });
+      await drafts.abandonCurrent();
+      controller.actions.refresh();
+      announceLoad(result);
+      return result;
+    } catch (err) {
+      if (!isCancelError(err)) {
+        await reportError('打开失败', err);
+      }
+      return null;
+    } finally {
+      isOpening = false;
+    }
+  }
+
+  async function browseAndOpenProject(): Promise<LoadProjectResult | null> {
     if (isOpening) return null;
     isOpening = true;
     try {
@@ -315,7 +349,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         if (!ok) return null;
       }
       const result = await fsio.open();
-      if (!result) return null;
+      if (!result || !result.dirHandle) return null;
+      await projectRegistry.upsert(result.project, result.dirHandle, {
+        id: fsio.projectId || undefined,
+      });
       await drafts.abandonCurrent();
       controller.actions.refresh();
       announceLoad(result);
@@ -330,33 +367,27 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }
   }
 
-  async function openFileFlow(file: File): Promise<LoadProjectResult | null> {
-    if (isOpening) return null;
-    isOpening = true;
-    try {
-      if (store.isDirty()) {
-        const ok = await controller.actions.confirmDiscard('打开别的项目');
-        if (!ok) return null;
-      }
-      const result = await fsio.openFile(file);
-      await drafts.abandonCurrent();
-      controller.actions.refresh();
-      announceLoad(result);
-      return result;
-    } catch (err) {
-      if (!isCancelError(err)) {
-        await reportError('打开失败', err);
-      }
-      return null;
-    } finally {
-      isOpening = false;
-    }
+  const projectList = createProjectListModal({
+    registry: projectRegistry,
+    dialog,
+    toast,
+    getCurrentFolderName: () => fsio.fileName,
+    onOpenDirectory: async (handle) => (await openDirectoryFlow(handle)) !== null,
+    onBrowseLocal: async () => (await browseAndOpenProject()) !== null,
+    onNewProject: () => controller.actions.newProject(),
+  });
+
+  async function openProjectFlow(): Promise<void> {
+    await projectList.open();
   }
 
   async function saveProjectFlow(): Promise<SaveProjectResult | null> {
     try {
       const result = await fsio.save();
       store.markSaved('file', undefined, result.savedRev);
+      await projectRegistry.upsert(store.project, result.dirHandle, {
+        id: fsio.projectId || undefined,
+      });
       await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;
@@ -374,13 +405,20 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     let converted = false;
     let wasDirty = false;
     try {
-      const handle = fsio.supportsHandles() ? await fsio.pickSaveHandle() : null;
+      const pickedDir = await fsio.pickDirectoryForSave();
+      if (!pickedDir) return null;
       if (decision.mode === 'embed' && decision.assetIds.length > 0) {
         wasDirty = store.isDirty();
         converted = store.embedPathAssets(decision.assetIds) > 0;
       }
-      const result = await fsio.saveToHandle(handle);
+      const result = await fsio.saveToDirectory(pickedDir, {
+        ensureSubfolderIfNonEmpty: true,
+        forceAllAssets: true,
+      });
       store.markSaved('file', undefined, result.savedRev);
+      await projectRegistry.upsert(store.project, result.dirHandle, {
+        id: fsio.projectId || undefined,
+      });
       await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;
@@ -406,8 +444,18 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     fsio,
     dialog,
     toast,
-    onOpenZipFile: async (file) => {
-      await openFileFlow(file);
+    getStoragePolicy: () => {
+      const pref = workspace.getSettings().preferences;
+      return {
+        policy: pref.assetStoragePolicy,
+        thresholdMb: pref.assetThresholdMb,
+      };
+    },
+    onRememberPolicy: async (policy) => {
+      if (workspace.status !== 'ready') return false;
+      return await workspace.saveSettings((draft) => {
+        draft.preferences.assetStoragePolicy = policy;
+      });
     },
     onRefresh: () => {
       controller.actions.refresh();
@@ -422,8 +470,6 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     toast,
     confirmDiscard: (what) => controller.actions.confirmDiscard(what),
     onProjectReplaced: () => {
-      // markdown-ui 在调用此回调前已完成 assets.clear() 与 adoptEmbeddedAssets()，
-      // 因此这里只重置文件句柄与文件名绑定（不能调用 fsio.reset()，否则会清空刚导入的嵌入素材）
       fsio.adoptFileName('');
       void drafts.abandonCurrent();
       controller.actions.refresh();
@@ -472,7 +518,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     helpModal.maybeAutoShow();
   }
 
-  const workspace = createWorkspaceManager({
+  workspace = createWorkspaceManager({
     toast,
     onSettingsChange: (settings) => {
       syncSettingsUi(settings);
@@ -534,11 +580,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   unsubWorkspace = workspace.subscribe((state) => {
     if (state.status === 'ready') {
+      void projectRegistry.syncFromRoot();
       maybeShowOnboardingHelp();
     }
   });
 
-  // 8. 注册全部第 4 阶段可插拔特性
+  // 8. 注册全部特性
   controller.registerFeatures({
     openProject: openProjectFlow,
     saveProject: saveProjectFlow,
@@ -585,8 +632,6 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     },
   });
 
-  // 9. 启动异步初始化序列：
-  //    先初始化工作空间（读缓存并核对权限）-> 应用排版与字体 -> 协调首次帮助弹窗与草稿恢复
   function scheduleStartupRecovery(): void {
     const runCheck = (): void => {
       if (dialog.openCount > 0 || helpModal.isOpen) return;
@@ -623,7 +668,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       if (!ok) return;
       controller.topbarStatus.render();
       if (nextOn && !fsio.hasHandle && !fsio.fileName) {
-        toast.show('已开启自动保存：未保存为本地文件前，修改将自动存入「草稿列表」');
+        toast.show('已开启自动保存：未保存为项目文件夹前，修改将自动存入「草稿列表」');
       } else if (!nextOn) {
         toast.show('已关闭自动保存，请记得手动按 Ctrl+S 保存');
       }
@@ -634,6 +679,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   const readyPromise = (async () => {
     try {
       await workspace.init();
+      if (workspace.status === 'ready') {
+        await projectRegistry.syncFromRoot();
+      }
       const pref = workspace.getSettings().preferences;
       store.setViewDefaults({
         view: pref.defaultView,
@@ -676,6 +724,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   return {
     fsio,
+    projectRegistry,
+    projectList,
     importer,
     player,
     draftDb,
@@ -693,7 +743,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     settingsModal,
     helpModal,
     readyPromise,
-    openFileFlow,
+    openDirectoryFlow,
+    browseAndOpenProject,
     destroy,
   };
 }

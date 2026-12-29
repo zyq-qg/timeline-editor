@@ -1,8 +1,14 @@
 node_modules/
 settings.json
 fonts/
+projects.json
+drafts/
+knowledge/
 dist/settings.json
 dist/fonts/
+dist/projects.json
+dist/drafts/
+dist/knowledge/
 tests/logs/
 tests/shots/
 tests/downloads/

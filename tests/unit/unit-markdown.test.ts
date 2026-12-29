@@ -2,7 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../../src/core/store/store.ts';
 import { normalizeProject } from '../../src/core/model/schema.ts';
-import { readZip, toBytes } from '../../src/core/zip/zip.ts';
+
+function toBytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
 import {
   applyMarkdownImportToStore,
   buildMarkdownExport,
@@ -48,7 +51,7 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
     assert.equal(unescapeMarkdownBody(escaped), trickyBody);
   });
 
-  it('四种导出形态（单轴无媒体 .md、单轴有媒体 .zip、页面级 .zip、项目级 .zip）与第 7 层降级', async () => {
+  it('四种导出形态（单轴无媒体 .md、单轴有媒体文件夹、页面级文件夹、项目级文件夹）与第 7 层降级', async () => {
     const s = createStore();
     s.setProjectTitle('史诗项目');
     const p1 = s.activePage().id;
@@ -90,30 +93,28 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
     const singleWithMedia = await exportMarkdown(s.project, [ax1], (id) =>
       id === assetId ? fakePng : null
     );
-    assert.equal(singleWithMedia.kind, 'zip');
-    if (singleWithMedia.kind === 'zip') {
-      assert.equal(singleWithMedia.fileName, '主线.zip');
-      const unzipped = await readZip(singleWithMedia.bytes);
-      assert.ok(unzipped.some((e) => e.name === '主线.md'));
-      assert.ok(unzipped.some((e) => e.name.startsWith('assets/')));
-      assert.equal(inspectMarkdownZipEntries(unzipped).level, 'axis');
+    assert.equal(singleWithMedia.kind, 'folder');
+    if (singleWithMedia.kind === 'folder') {
+      assert.equal(singleWithMedia.folderName, '主线');
+      assert.ok(singleWithMedia.entries.some((e) => e.name === '主线.md'));
+      assert.ok(singleWithMedia.entries.some((e) => e.name.startsWith('assets/')));
+      assert.equal(inspectMarkdownZipEntries(singleWithMedia.entries).level, 'axis');
     }
 
-    // 3. 同页加第二条时间轴 -> 页面级 zip
+    // 3. 同页加第二条时间轴 -> 页面级目录
     const ax2 = s.addAxis(p1, '支线')!;
     const nAx2 = s.addNodeToAxis(ax2)!;
     s.setField(nAx2, 'title', '支线起点');
     const pageExport = await exportMarkdown(s.project, [ax1, ax2], (id) =>
       id === assetId ? fakePng : null
     );
-    assert.equal(pageExport.kind, 'zip');
-    if (pageExport.kind === 'zip') {
-      assert.equal(pageExport.fileName, '第一卷.zip');
-      const unzipped = await readZip(pageExport.bytes);
-      assert.equal(inspectMarkdownZipEntries(unzipped).level, 'page');
+    assert.equal(pageExport.kind, 'folder');
+    if (pageExport.kind === 'folder') {
+      assert.equal(pageExport.folderName, '第一卷');
+      assert.equal(inspectMarkdownZipEntries(pageExport.entries).level, 'page');
     }
 
-    // 4. 新增第二页并跨页导出 -> 项目级 zip
+    // 4. 新增第二页并跨页导出 -> 项目级目录
     const p2 = s.addPage('第二卷');
     const ax3 = s.findPage(p2)!.axes[0]!.id;
     s.setAxisTitle(ax3, '终章');
@@ -141,10 +142,9 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
     const projExport = await exportMarkdown(s.project, [ax1, ax3], (id) =>
       id === assetId ? fakePng : null
     );
-    assert.equal(projExport.kind, 'zip');
-    if (projExport.kind === 'zip') {
-      const entries = await readZip(projExport.bytes);
-      const source = inspectMarkdownZipEntries(entries);
+    assert.equal(projExport.kind, 'folder');
+    if (projExport.kind === 'folder') {
+      const source = inspectMarkdownZipEntries(projExport.entries);
       assert.equal(source.level, 'project');
       const prepared = prepareMarkdownImport(source);
 

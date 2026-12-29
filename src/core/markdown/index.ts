@@ -59,7 +59,6 @@ export {
   buildMarkdownExport,
   expandExportSelectionForLinks,
   exportMarkdown,
-  packMarkdownExportZip,
   precheckMarkdownExport,
   type AssetBytesGetter,
   type ExpandExportResult,
@@ -72,14 +71,15 @@ export {
   type MarkdownExportStats,
   type MarkdownExportWarning,
   type MarkdownExportWarningKind,
+  type MarkdownFolderExport,
   type MarkdownSingleFileExport,
-  type MarkdownZipExport,
   type PackedMarkdownExportResult,
 } from './export.ts';
 
 export {
   applyMarkdownImportToStore,
   collectMediaRefs,
+  inspectMarkdownFolderEntries,
   inspectMarkdownZipEntries,
   parseMarkdown,
   prepareMarkdownImport,
@@ -94,6 +94,7 @@ export {
   type MarkdownArchiveLevel,
   type MarkdownArchivePage,
   type MarkdownArchiveSource,
+  type MarkdownFileEntry,
   type MarkdownImportStats,
   type ParseMarkdownOptions,
   type ParsedMarkdownNode,

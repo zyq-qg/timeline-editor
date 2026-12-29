@@ -327,7 +327,27 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       defaultView: 'vertical',
       defaultConnector: 'curve',
       defaultTheme: 'default',
+      assetStoragePolicy: 'threshold',
+      assetThresholdMb: 50,
     });
+
+    const prefCustom = normalizeAppSettings({
+      preferences: {
+        assetStoragePolicy: 'ask',
+        assetThresholdMb: 9999,
+      },
+    }).preferences;
+    assert.equal(prefCustom.assetStoragePolicy, 'ask');
+    assert.equal(prefCustom.assetThresholdMb, 2048);
+
+    const prefAssetFallback = normalizeAppSettings({
+      preferences: {
+        assetStoragePolicy: 'bogus',
+        assetThresholdMb: -5,
+      },
+    }).preferences;
+    assert.equal(prefAssetFallback.assetStoragePolicy, 'threshold');
+    assert.equal(prefAssetFallback.assetThresholdMb, 1);
 
     const prefNorm = normalizeAppSettings({
       preferences: {
@@ -342,6 +362,8 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       defaultView: 'fishbone',
       defaultConnector: 'orthogonal',
       defaultTheme: 'ocean',
+      assetStoragePolicy: 'threshold',
+      assetThresholdMb: 50,
     });
 
     const prefFallback = normalizeAppSettings({

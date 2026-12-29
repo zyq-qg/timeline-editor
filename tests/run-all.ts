@@ -52,13 +52,6 @@ const SUITES: readonly SuiteDefinition[] = [
     ],
   },
   {
-    id: 'unit-zip',
-    kind: 'unit',
-    label: 'ZIP64 流式读写单元测试（纯 Node）',
-    coverage: 'ZIP64 流式读写与 Worker CRC32 校验',
-    files: ['tests/unit/unit-zip.test.ts'],
-  },
-  {
     id: 'unit-markdown',
     kind: 'unit',
     label: 'Markdown 双向映射单元测试（纯 Node）',

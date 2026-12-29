@@ -1,30 +1,19 @@
 import {
   PICKER_ID_PROJECT,
+  PROJECT_FILE_NAME,
   ext,
   guessMime,
   hasOwn,
   normalizeProject,
-  openZipArchive,
-  readZip,
   safeFileName,
-  writeZip,
-  writeZipBlob,
-  writeZipToStream,
-  type LazyZipEntry,
   type Project,
   type TimelineStore,
-  type ZipInputEntry,
-  type ZipOutputEntry,
 } from '../core/index.ts';
 import type { AssetRuntimeProvider } from '../ui/types.ts';
-
-export interface PickerFileType {
-  description: string;
-  accept: Record<string, string[]>;
-}
+import { getAssetHandle } from './asset-handle-db.ts';
 
 export interface FileWritableLike {
-  write(data: Uint8Array | Blob | ArrayBuffer): Promise<void>;
+  write(data: Uint8Array | Blob | ArrayBuffer | string): Promise<void>;
   close(): Promise<void>;
   abort?(reason?: unknown): Promise<void>;
 }
@@ -37,24 +26,23 @@ export interface FileHandleLike {
   requestPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<string>;
 }
 
-interface PickerWindow {
-  showOpenFilePicker?: (opts: {
-    id?: string;
-    types?: PickerFileType[];
-    multiple?: boolean;
-  }) => Promise<FileHandleLike[]>;
-  showSaveFilePicker?: (opts: {
-    id?: string;
-    suggestedName?: string;
-    types?: PickerFileType[];
-  }) => Promise<FileHandleLike>;
+/** 兼容原生 FileSystemDirectoryHandle 与内存 Mock 的目录句柄接口 */
+export interface DirectoryHandleLike {
+  readonly name: string;
+  readonly kind?: 'directory';
+  getFileHandle(name: string, opts?: { create?: boolean }): Promise<FileHandleLike>;
+  getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<DirectoryHandleLike>;
+  removeEntry?(name: string, opts?: { recursive?: boolean }): Promise<void>;
+  entries?(): AsyncIterableIterator<[string, FileHandleLike | DirectoryHandleLike]>;
+  queryPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<string>;
+  requestPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<string>;
 }
 
-export interface PackedProject {
-  bytes: Uint8Array;
-  skipped: number;
-  json?: string;
-  rev?: number;
+interface PickerWindow {
+  showDirectoryPicker?: (opts?: {
+    id?: string;
+    mode?: 'read' | 'readwrite';
+  }) => Promise<DirectoryHandleLike>;
 }
 
 export interface LoadProjectResult {
@@ -62,28 +50,33 @@ export interface LoadProjectResult {
   restored: number;
   missing: number;
   name: string;
+  dirHandle: DirectoryHandleLike | null;
+  project: Project;
 }
 
-export interface ReadHandleResult {
-  bytes: Uint8Array;
-  entries: ZipOutputEntry[];
+export interface ReadDirectoryResult {
+  jsonText: string;
   raw: unknown;
   project: Project;
   warnings: string[];
   name: string;
+  assetBytes: Record<string, Uint8Array>;
 }
 
 export interface SaveProjectResult {
-  mode: 'handle' | 'download';
+  mode: 'handle';
   name: string;
   skipped: number;
   savedRev: number;
   baseJson: string;
+  dirHandle: DirectoryHandleLike;
+  writtenAssets: number;
 }
 
-export interface WriteHandleResult {
+export interface WriteDirectoryResult {
   mode: 'handle';
   name: string;
+  writtenAssets: number;
 }
 
 export interface RelinkResult {
@@ -103,53 +96,51 @@ export interface CreateProjectFsioOptions {
   store: TimelineStore;
   assets: AssetRuntimeProvider;
   confirmOverwriteDirty?: () => Promise<boolean>;
+  confirmOverwriteProject?: (folderName: string) => Promise<boolean>;
 }
 
 export interface ProjectFsio {
   open(): Promise<LoadProjectResult | null>;
-  openFile(file: File): Promise<LoadProjectResult>;
-  loadFromBytes(
-    input: unknown,
-    name?: string,
-    opts?: { expectedRev?: number }
-  ): Promise<LoadProjectResult>;
-  readHandle(handle: FileHandleLike | null | undefined): Promise<ReadHandleResult>;
+  openDirectory(dirHandle: DirectoryHandleLike): Promise<LoadProjectResult>;
+  readDirectory(dirHandle: DirectoryHandleLike | null | undefined): Promise<ReadDirectoryResult>;
   save(): Promise<SaveProjectResult>;
-  saveAs(prepacked?: PackedProject): Promise<SaveProjectResult>;
-  pickSaveHandle(): Promise<FileHandleLike | null>;
-  saveToHandle(
-    handle: FileHandleLike | null,
-    prepacked?: PackedProject
+  saveAs(): Promise<SaveProjectResult>;
+  pickProjectDirectory(): Promise<DirectoryHandleLike | null>;
+  pickDirectoryForSave(): Promise<DirectoryHandleLike | null>;
+  saveToDirectory(
+    dirHandle: DirectoryHandleLike,
+    opts?: { ensureSubfolderIfNonEmpty?: boolean; forceAllAssets?: boolean }
   ): Promise<SaveProjectResult>;
-  pack(): Promise<PackedProject>;
-  packProject(
+  writeProjectToDirectory(
+    dirHandle: DirectoryHandleLike,
     project: Project,
     extraBytes?: Readonly<Record<string, Uint8Array>> | null
-  ): Promise<PackedProject>;
-  writeHandle(
-    handle: FileHandleLike | null | undefined,
-    bytes: Uint8Array,
-    baseJson?: string
-  ): Promise<WriteHandleResult>;
+  ): Promise<WriteDirectoryResult>;
   relink(files: readonly File[]): Promise<RelinkResult>;
   reset(): void;
+  adoptDirectory(
+    dirHandle: DirectoryHandleLike | null | undefined,
+    name?: string,
+    baseJson?: string
+  ): void;
   adoptFileName(name?: string): void;
-  adoptHandle(handle: FileHandleLike | null | undefined, name?: string, baseJson?: string): void;
   setBase(json?: string): void;
+  invalidateWrittenAssets(): void;
   downloadBytes(bytes: Uint8Array, name: string, mime?: string): void;
   supportsHandles(): boolean;
   readonly fileName: string;
   readonly hasHandle: boolean;
-  readonly handle: FileHandleLike | null;
+  readonly handle: DirectoryHandleLike | null;
   readonly baseJson: string;
+  readonly projectId: string;
 }
 
-export const PROJECT_PICKER_TYPES: PickerFileType[] = [
-  {
-    description: '时间轴项目（.zip）',
-    accept: { 'application/zip': ['.zip'] },
-  },
-];
+function getErrorName(err: unknown): string {
+  if (err && typeof err === 'object' && 'name' in err) {
+    return String((err as { name?: unknown }).name ?? '');
+  }
+  return '';
+}
 
 function toBlobPart(bytes: Uint8Array): BlobPart {
   if (bytes.buffer instanceof ArrayBuffer) {
@@ -158,48 +149,27 @@ function toBlobPart(bytes: Uint8Array): BlobPart {
   return bytes.slice();
 }
 
-function isNativeWritableStream(
-  writable: FileWritableLike | WritableStream<Uint8Array>
-): writable is WritableStream<Uint8Array> {
-  return (
-    typeof WritableStream !== 'undefined' &&
-    writable instanceof WritableStream &&
-    typeof writable.getWriter === 'function'
-  );
-}
-
-function findProjectJsonEntry<T extends { name: string }>(entries: readonly T[]): T | null {
-  let main: T | null = null;
-  for (const entry of entries) {
-    if (entry.name === 'project.json' || /(^|\/)project\.json$/.test(entry.name)) {
-      main = entry;
-    }
+/** 校验相对项目目录路径安全性（拦截 ../、绝对路径、盘符、控制字符与反斜杠） */
+export function isSafeRelativePath(relPath: string): boolean {
+  if (typeof relPath !== 'string' || !relPath) return false;
+  if (/[\x00-\x1f]/.test(relPath) || relPath.includes('\\')) return false;
+  if (relPath.startsWith('/') || /^[a-zA-Z]:/.test(relPath)) return false;
+  const parts = relPath.split('/');
+  for (const seg of parts) {
+    if (!seg || seg === '.' || seg === '..') return false;
   }
-  return main;
+  return true;
 }
 
-function parseProjectJson(bytes: Uint8Array): unknown {
+function parseProjectJson(text: string): unknown {
   try {
-    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    return JSON.parse(text);
   } catch {
-    throw new Error('project.json 已损坏，无法解析');
+    throw new Error(`${PROJECT_FILE_NAME} 已损坏，无法解析`);
   }
 }
 
-function triggerBlobDownload(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 2000);
-}
-
-async function writeRawBytesToWritable(
+async function writeBytesToWritable(
   writable: FileWritableLike | WritableStream<Uint8Array>,
   bytes: Uint8Array
 ): Promise<void> {
@@ -219,33 +189,92 @@ async function writeRawBytesToWritable(
     await writer.write(bytes);
     await writer.close();
   } catch (err) {
-    await writer.abort(err).catch(() => {});
+    await writer.abort?.(err)?.catch(() => {});
     throw err;
   }
 }
 
-async function ensureHandlePermission(
-  handle: FileHandleLike,
+export async function ensureDirPermission(
+  handle: DirectoryHandleLike | null | undefined,
   mode: 'read' | 'readwrite'
-): Promise<void> {
-  if (typeof handle.queryPermission !== 'function' && typeof handle.requestPermission !== 'function') {
-    return;
+): Promise<boolean> {
+  if (!handle) return false;
+  if (typeof handle.queryPermission !== 'function') return true;
+  try {
+    const current = await handle.queryPermission({ mode });
+    if (current === 'granted') return true;
+    if (typeof handle.requestPermission !== 'function') return false;
+    return (await handle.requestPermission({ mode })) === 'granted';
+  } catch {
+    return false;
   }
-  if (typeof handle.queryPermission === 'function') {
-    const state = await handle.queryPermission({ mode });
-    if (state === 'granted') return;
-  }
-  if (typeof handle.requestPermission === 'function') {
-    const next = await handle.requestPermission({ mode });
-    if (next === 'granted') return;
-  }
-  throw new DOMException('未授予文件读写权限', 'NotAllowedError');
 }
 
-/**
- * 通过 FileReader 读取用户选中的本地文件。
- * 坏对象或伪造文件会返回 rejected Promise，供上层统一提示失败。
- */
+export async function readFileAtRelPath(
+  rootDir: DirectoryHandleLike,
+  relPath: string
+): Promise<Uint8Array> {
+  if (!isSafeRelativePath(relPath)) {
+    throw new Error(`不安全的文件路径：${relPath}`);
+  }
+  const parts = relPath.split('/');
+  let dir: DirectoryHandleLike = rootDir;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i]!, { create: false });
+  }
+  const fh = await dir.getFileHandle(parts[parts.length - 1]!, { create: false });
+  const file = await fh.getFile();
+  return new Uint8Array(await file.arrayBuffer());
+}
+
+export async function writeFileAtRelPath(
+  rootDir: DirectoryHandleLike,
+  relPath: string,
+  bytes: Uint8Array
+): Promise<void> {
+  if (!isSafeRelativePath(relPath)) {
+    throw new Error(`不安全的文件路径：${relPath}`);
+  }
+  const parts = relPath.split('/');
+  let dir: DirectoryHandleLike = rootDir;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i]!, { create: true });
+  }
+  const fh = await dir.getFileHandle(parts[parts.length - 1]!, { create: true });
+  const writable = await fh.createWritable();
+  await writeBytesToWritable(writable, bytes);
+}
+
+async function hasAnyEntry(dir: DirectoryHandleLike): Promise<boolean> {
+  if (typeof dir.entries !== 'function') return false;
+  for await (const _entry of dir.entries()) {
+    return true;
+  }
+  return false;
+}
+
+async function hasTimelineJson(dir: DirectoryHandleLike): Promise<boolean> {
+  try {
+    await dir.getFileHandle(PROJECT_FILE_NAME, { create: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function triggerBlobDownload(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 2000);
+}
+
 export function readLocalFile(file: File): Promise<LocalFileData> {
   return new Promise<LocalFileData>((resolve, reject) => {
     const reader = new FileReader();
@@ -270,19 +299,27 @@ export function readLocalFile(file: File): Promise<LocalFileData> {
   });
 }
 
+function stableProjectIdFromDir(dirName: string): string {
+  const safe = safeFileName(dirName || 'project');
+  return `prj_${safe}`;
+}
+
 /**
- * 创建项目文件读写控制器：
- * - 支持 File System Access API 句柄读写与跨会话目录记忆（共享 PICKER_ID_PROJECT）；
- * - 真实 WritableStream 流式写出 ZIP64，兼容测试 mock 的 { write, close } 对象；
- * - 浏览器不支持句柄时自动降级为 <input type="file"> 与 <a download>。
+ * 项目文件夹读写控制器（timeline.json + assets/）：
+ * - 纯本地文件夹直接读写，彻底移除 .zip；
+ * - 保存时维护 writtenAssets 签名集合，已落盘的媒体文件不重复写入，仅覆盖几十 KB 的 timeline.json；
+ * - 打开外部引用（mode: 'path'）素材时自动尝试从 IndexedDB 恢复已授权文件句柄。
  */
 export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
-  const { store, assets, confirmOverwriteDirty } = opts;
+  const { store, assets, confirmOverwriteDirty, confirmOverwriteProject } = opts;
 
-  let fileHandle: FileHandleLike | null = null;
-  let fileName = '';
+  let dirHandle: DirectoryHandleLike | null = null;
+  let folderName = '';
   let localBaseJson = '';
+  let projectId = '';
   let sessionEpoch = 0;
+  // 已成功写入当前 dirHandle 的内嵌素材签名（assetId:file:byteLength）
+  const writtenAssets = new Set<string>();
 
   function getPickerWindow(): PickerWindow {
     return (typeof window !== 'undefined' ? window : globalThis) as unknown as PickerWindow;
@@ -290,25 +327,196 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
 
   function supportsHandles(): boolean {
     const win = getPickerWindow();
-    return (
-      typeof win.showOpenFilePicker === 'function' &&
-      typeof win.showSaveFilePicker === 'function'
-    );
+    return typeof win.showDirectoryPicker === 'function';
   }
 
-  function suggestedName(): string {
-    return `${safeFileName(store.project.meta.title)}.zip`;
+  function assetSignature(id: string, file: string, byteLength: number): string {
+    return `${id}\0${file}\0${byteLength}`;
   }
 
-  function buildZipEntries(
-    data: Project,
+  async function readDirectory(
+    target: DirectoryHandleLike | null | undefined
+  ): Promise<ReadDirectoryResult> {
+    if (!target) {
+      throw new Error('没有可读取的项目文件夹句柄');
+    }
+    const readable = await ensureDirPermission(target, 'read');
+    if (!readable) {
+      throw new DOMException('未获得项目文件夹读取权限', 'NotAllowedError');
+    }
+
+    let rawBytes: Uint8Array;
+    try {
+      rawBytes = await readFileAtRelPath(target, PROJECT_FILE_NAME);
+    } catch (err) {
+      if (getErrorName(err) === 'NotFoundError') {
+        throw new Error(`所选文件夹中没有 ${PROJECT_FILE_NAME}，不是时间轴项目文件夹`);
+      }
+      throw err;
+    }
+
+    const jsonText = new TextDecoder('utf-8').decode(rawBytes);
+    const raw = parseProjectJson(jsonText);
+    const checked = normalizeProject(raw);
+
+    const assetBytes: Record<string, Uint8Array> = {};
+    for (const id of Object.keys(checked.project.assets)) {
+      if (!hasOwn(checked.project.assets, id)) continue;
+      const asset = checked.project.assets[id];
+      if (!asset || asset.mode !== 'embed' || !asset.file) continue;
+      if (!isSafeRelativePath(asset.file)) continue;
+      try {
+        assetBytes[id] = await readFileAtRelPath(target, asset.file);
+      } catch {
+        // 单个素材缺失不阻断项目打开，打开后会提示重新关联
+      }
+    }
+
+    return {
+      jsonText,
+      raw,
+      project: checked.project,
+      warnings: checked.warnings,
+      name: target.name || '',
+      assetBytes,
+    };
+  }
+
+  async function restorePathAssetsFromHandles(project: Project): Promise<void> {
+    const ids = Object.keys(project.assets);
+    for (const id of ids) {
+      if (!hasOwn(project.assets, id)) continue;
+      const asset = project.assets[id];
+      if (!asset || asset.mode !== 'path' || assets.has(id)) continue;
+      const fh = await getAssetHandle(id);
+      if (!fh) continue;
+      const permHandle = fh as FileSystemFileHandle & {
+        queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
+      };
+      if (typeof permHandle.queryPermission === 'function') {
+        try {
+          if ((await permHandle.queryPermission({ mode: 'read' })) !== 'granted') continue;
+        } catch {
+          continue;
+        }
+      }
+      try {
+        const file = await fh.getFile();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        assets.adopt(id, bytes, file.type || asset.mime || guessMime(asset.name));
+      } catch {
+        // 原文件已移动或删除，留给用户手动重新关联
+      }
+    }
+  }
+
+  async function openDirectory(target: DirectoryHandleLike): Promise<LoadProjectResult> {
+    const startRev = store.rev;
+    const result = await readDirectory(target);
+
+    if (store.rev !== startRev && store.isDirty()) {
+      if (confirmOverwriteDirty) {
+        const ok = await confirmOverwriteDirty();
+        if (!ok) {
+          throw new DOMException('用户取消覆盖未保存修改', 'AbortError');
+        }
+      } else {
+        throw new Error('打开项目期间检测到新的未保存修改，已中止载入以保护当前内容');
+      }
+    }
+
+    // 保留当前会话中已加载字节的 path 素材（若 path 和 name 一致）
+    const previous = new Map<string, { name: string; path: string; bytes: Uint8Array }>();
+    for (const id of Object.keys(store.project.assets)) {
+      if (!hasOwn(store.project.assets, id)) continue;
+      const prevAsset = store.project.assets[id];
+      const prevBytes = assets.bytesOf(id);
+      if (prevAsset && prevBytes) {
+        previous.set(id, { name: prevAsset.name, path: prevAsset.path, bytes: prevBytes });
+      }
+    }
+
+    sessionEpoch++;
+    assets.clear();
+    writtenAssets.clear();
+
+    let restored = 0;
+    for (const id of Object.keys(result.project.assets)) {
+      if (!hasOwn(result.project.assets, id)) continue;
+      const asset = result.project.assets[id];
+      if (!asset) continue;
+      const bytes = hasOwn(result.assetBytes, id) ? result.assetBytes[id] : undefined;
+      if (asset.mode === 'embed' && bytes) {
+        assets.adopt(id, bytes, asset.mime);
+        const fileRel = asset.file || `assets/${id}.${ext(asset.name) || 'bin'}`;
+        writtenAssets.add(assetSignature(id, fileRel, bytes.byteLength));
+        restored++;
+      } else if (asset.mode === 'path') {
+        const old = previous.get(id);
+        if (old && old.name === asset.name && old.path === asset.path) {
+          assets.adopt(id, old.bytes, asset.mime);
+          restored++;
+        }
+      }
+    }
+
+    await restorePathAssetsFromHandles(result.project);
+
+    dirHandle = target;
+    folderName = target.name || '';
+    projectId = stableProjectIdFromDir(folderName);
+
+    const savedAt = new Date().toISOString();
+    store.load(result.project, {
+      unsaved: false,
+      savedAt,
+      savedKind: 'file',
+    });
+    localBaseJson = store.serialize();
+
+    const missing = assets.missingIds(result.project).length;
+    return {
+      warnings: result.warnings,
+      restored,
+      missing,
+      name: folderName,
+      dirHandle: target,
+      project: result.project,
+    };
+  }
+
+  async function pickProjectDirectory(): Promise<DirectoryHandleLike | null> {
+    const win = getPickerWindow();
+    if (typeof win.showDirectoryPicker !== 'function') {
+      throw new Error('当前浏览器不支持直接读写本地文件夹，请使用 Chrome 或 Edge 打开');
+    }
+    return await win.showDirectoryPicker({
+      id: PICKER_ID_PROJECT,
+      mode: 'readwrite',
+    });
+  }
+
+  async function pickDirectoryForSave(): Promise<DirectoryHandleLike | null> {
+    return await pickProjectDirectory();
+  }
+
+  async function open(): Promise<LoadProjectResult | null> {
+    const picked = await pickProjectDirectory();
+    if (!picked) return null;
+    return await openDirectory(picked);
+  }
+
+  async function writeProjectAssetsAndJson(
+    target: DirectoryHandleLike,
+    project: Project,
     jsonText: string,
-    extraBytes?: Readonly<Record<string, Uint8Array>> | null
-  ): { files: ZipInputEntry[]; skipped: number } {
-    const files: ZipInputEntry[] = [{ name: 'project.json', bytes: jsonText }];
+    extraBytes?: Readonly<Record<string, Uint8Array>> | null,
+    useIncrementalCache = false
+  ): Promise<{ skipped: number; writtenCount: number }> {
     let skipped = 0;
+    let writtenCount = 0;
+    const projectAssets = project.assets || {};
 
-    const projectAssets = data.assets || {};
     for (const id of Object.keys(projectAssets)) {
       if (!hasOwn(projectAssets, id)) continue;
       const asset = projectAssets[id];
@@ -319,436 +527,261 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
         skipped++;
         continue;
       }
-      // 兜底：条目名不能为空，否则素材会写进无名条目导致下次打开找不回来
-      const entryName = asset.file || `assets/${id}.${ext(asset.name) || 'bin'}`;
-      files.push({ name: entryName, bytes });
+      const relPath = asset.file || `assets/${id}.${ext(asset.name) || 'bin'}`;
+      if (!isSafeRelativePath(relPath)) {
+        skipped++;
+        continue;
+      }
+      const sig = assetSignature(id, relPath, bytes.byteLength);
+      if (useIncrementalCache && writtenAssets.has(sig)) {
+        continue;
+      }
+      await writeFileAtRelPath(target, relPath, bytes);
+      if (useIncrementalCache) {
+        writtenAssets.add(sig);
+      }
+      writtenCount++;
     }
 
-    return { files, skipped };
+    const encoded = new TextEncoder().encode(jsonText);
+    await writeFileAtRelPath(target, PROJECT_FILE_NAME, encoded);
+    return { skipped, writtenCount };
   }
 
-  async function pack(): Promise<PackedProject> {
-    const rev = store.rev;
-    const text = store.serialize();
-    const data = JSON.parse(text) as Project;
-    const { files, skipped } = buildZipEntries(data, text);
-    const bytes = await writeZip(files);
-    return { bytes, skipped, json: text, rev };
-  }
+  async function resolveSaveTarget(
+    picked: DirectoryHandleLike,
+    ensureSubfolderIfNonEmpty: boolean
+  ): Promise<DirectoryHandleLike> {
+    if (!ensureSubfolderIfNonEmpty) return picked;
 
-  async function packProject(
-    project: Project,
-    extraBytes?: Readonly<Record<string, Uint8Array>> | null
-  ): Promise<PackedProject> {
-    const data = JSON.parse(JSON.stringify(project)) as Project;
-    const text = JSON.stringify(data, null, 2);
-    const { files, skipped } = buildZipEntries(data, text, extraBytes);
-    const bytes = await writeZip(files);
-    return { bytes, skipped, json: text };
-  }
-
-  async function loadFromBytes(
-    input: unknown,
-    name?: string,
-    loadOpts?: { expectedRev?: number }
-  ): Promise<LoadProjectResult> {
-    const startRev = loadOpts?.expectedRev ?? store.rev;
-    const archive = await openZipArchive(input);
-    try {
-      const main = findProjectJsonEntry(archive.entries);
-      if (!main) {
-        throw new Error('这个 zip 里没有 project.json，不是时间轴项目');
-      }
-
-      const rawBytes = await main.readBytes();
-      const raw = parseProjectJson(rawBytes);
-
-      // 先校验结构：通过前绝不触碰当前 store 与 assets
-      const checked = normalizeProject(raw);
-
-      // 先读取包内所有嵌入素材字节（若任意条目 CRC 损坏，仍不会清空当前会话）
-      const entryByName = new Map<string, LazyZipEntry>();
-      for (const entry of archive.entries) {
-        entryByName.set(entry.name, entry);
-      }
-
-      const restoredEntries: Array<{ id: string; bytes: Uint8Array; mime: string }> = [];
-      for (const id of Object.keys(checked.project.assets)) {
-        if (!hasOwn(checked.project.assets, id)) continue;
-        const asset = checked.project.assets[id];
-        if (!asset || asset.mode !== 'embed' || !asset.file) continue;
-        const entry = entryByName.get(asset.file);
-        if (!entry) continue;
-        const bytes = await entry.readBytes();
-        restoredEntries.push({ id, bytes, mime: asset.mime });
-      }
-
-      // 在覆盖当前编辑区之前检查打开期间是否产生了新的未保存修改
-      if (store.rev !== startRev && store.isDirty()) {
-        if (confirmOverwriteDirty) {
-          const ok = await confirmOverwriteDirty();
-          if (!ok) {
-            throw new DOMException('用户取消覆盖未保存修改', 'AbortError');
-          }
-        } else {
-          throw new Error('打开项目期间检测到新的未保存修改，已中止载入以保护当前内容');
+    const alreadyProject = await hasTimelineJson(picked);
+    if (alreadyProject) {
+      if (picked !== dirHandle && confirmOverwriteProject) {
+        const ok = await confirmOverwriteProject(picked.name || '该文件夹');
+        if (!ok) {
+          throw new DOMException('用户取消覆盖已有项目', 'AbortError');
         }
       }
-
-      // 记住当前会话已加载字节的素材，重新打开同一项目时仅在 path 与 name 均一致时复用
-      const previous = new Map<string, { name: string; path: string; bytes: Uint8Array }>();
-      for (const id of Object.keys(store.project.assets)) {
-        if (!hasOwn(store.project.assets, id)) continue;
-        const prevAsset = store.project.assets[id];
-        const prevBytes = assets.bytesOf(id);
-        if (prevAsset && prevBytes) {
-          previous.set(id, { name: prevAsset.name, path: prevAsset.path, bytes: prevBytes });
-        }
-      }
-
-      sessionEpoch++;
-      assets.clear();
-
-      // 所有嵌入素材与复用 path 素材必须在 store.load 之前就位，确保首次重绘立即可见
-      for (const item of restoredEntries) {
-        assets.adopt(item.id, item.bytes, item.mime);
-      }
-      for (const id of Object.keys(checked.project.assets)) {
-        if (!hasOwn(checked.project.assets, id)) continue;
-        const asset = checked.project.assets[id];
-        if (!asset || asset.mode !== 'path' || assets.has(id)) continue;
-        const old = previous.get(id);
-        if (old && asset.path && old.path === asset.path && old.name === asset.name) {
-          assets.adopt(id, old.bytes, asset.mime);
-        }
-      }
-
-      const warnings = store.load(raw);
-
-      const lost = assets.missingIds(store.project).filter((id) => {
-        const asset = store.project.assets[id];
-        return Boolean(asset && asset.mode === 'embed');
-      });
-      if (lost.length > 0) {
-        warnings.push(`有 ${lost.length} 个嵌入素材在包里找不到，可能已损坏`);
-      }
-
-      fileHandle = null;
-      fileName = name || 'project.zip';
-      localBaseJson = '';
-
-      return {
-        warnings,
-        restored: restoredEntries.length,
-        missing: assets.missingIds(store.project).length,
-        name: fileName,
-      };
-    } finally {
-      await archive.close();
-    }
-  }
-
-  async function readHandle(handle: FileHandleLike | null | undefined): Promise<ReadHandleResult> {
-    if (!handle || typeof handle.getFile !== 'function') {
-      throw new Error('没有可用的本地文件句柄');
-    }
-    const file = await handle.getFile();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const entries = await readZip(bytes);
-    const main = findProjectJsonEntry(entries);
-    if (!main) {
-      throw new Error('这个 zip 里没有 project.json，不是时间轴项目');
-    }
-    const raw = parseProjectJson(main.bytes);
-    const checked = normalizeProject(raw);
-    return {
-      bytes,
-      entries,
-      raw,
-      project: checked.project,
-      warnings: checked.warnings,
-      name: handle.name || 'project.zip',
-    };
-  }
-
-  async function open(): Promise<LoadProjectResult | null> {
-    if (supportsHandles()) {
-      const showOpen = getPickerWindow().showOpenFilePicker!;
-      const handles = await showOpen({
-        id: PICKER_ID_PROJECT,
-        types: PROJECT_PICKER_TYPES,
-        multiple: false,
-      });
-      const handle = handles[0];
-      if (!handle) return null;
-      const expectedRev = store.rev;
-      const file = await handle.getFile();
-      const result = await loadFromBytes(file, file.name, { expectedRev });
-      const loadedEpoch = sessionEpoch;
-      if (sessionEpoch === loadedEpoch) {
-        fileHandle = handle;
-        localBaseJson = store.serialize();
-      }
-      result.name = file.name;
-      return result;
+      return picked;
     }
 
-    return new Promise<LoadProjectResult | null>((resolve, reject) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = '.zip,application/zip';
-      input.style.display = 'none';
-      document.body.appendChild(input);
+    const nonEmpty = await hasAnyEntry(picked);
+    if (!nonEmpty) return picked;
 
-      let settled = false;
-      const cleanup = () => {
-        if (input.parentNode) input.parentNode.removeChild(input);
-      };
-
-      input.addEventListener('cancel', () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(null);
-      });
-
-      input.addEventListener('change', () => {
-        if (settled) return;
-        settled = true;
-        const file = input.files?.[0];
-        cleanup();
-        if (!file) {
-          resolve(null);
-          return;
-        }
-        loadFromBytes(file, file.name).then(resolve, reject);
-      });
-
-      input.click();
-    });
+    // 防止直接把桌面/文档等非空目录变成项目文件夹：自动在其下新建项目同名子文件夹
+    const baseName = safeFileName(store.project.meta.title || '未命名项目');
+    return await picked.getDirectoryHandle(baseName, { create: true });
   }
 
-  async function openFile(file: File): Promise<LoadProjectResult> {
-    const expectedRev = store.rev;
-    const result = await loadFromBytes(file, file.name, { expectedRev });
-    result.name = file.name;
-    return result;
-  }
-
-  function downloadBytes(bytes: Uint8Array, name: string, mime = 'application/zip'): void {
-    const blob = new Blob([toBlobPart(bytes)], { type: mime });
-    triggerBlobDownload(blob, name);
-  }
-
-  async function saveToTarget(
-    handle: FileHandleLike | null,
-    targetName: string,
-    prepacked?: PackedProject
+  async function saveToDirectory(
+    target: DirectoryHandleLike,
+    saveOpts?: { ensureSubfolderIfNonEmpty?: boolean; forceAllAssets?: boolean }
   ): Promise<SaveProjectResult> {
-    const myEpoch = sessionEpoch;
-    const snapRev = prepacked?.rev ?? store.rev;
-    const snapJson = prepacked?.json ?? store.serialize();
-
-    if (handle) {
-      await ensureHandlePermission(handle, 'readwrite');
-      let skipped = 0;
-      const writable = await handle.createWritable();
-      if (prepacked) {
-        skipped = prepacked.skipped;
-        await writeRawBytesToWritable(writable, prepacked.bytes);
-      } else {
-        const data = JSON.parse(snapJson) as Project;
-        const built = buildZipEntries(data, snapJson);
-        skipped = built.skipped;
-        if (isNativeWritableStream(writable)) {
-          await writeZipToStream(writable, built.files);
-        } else {
-          const bytes = await writeZip(built.files);
-          await writeRawBytesToWritable(writable, bytes);
-        }
-      }
-      const resolvedName = targetName || fileName;
-      if (myEpoch === sessionEpoch) {
-        fileHandle = handle;
-        fileName = resolvedName;
-        localBaseJson = snapJson;
-      }
-      return {
-        mode: 'handle',
-        name: resolvedName,
-        skipped,
-        savedRev: snapRev,
-        baseJson: snapJson,
-      };
+    const writable = await ensureDirPermission(target, 'readwrite');
+    if (!writable) {
+      throw new DOMException('未获得项目文件夹写入权限', 'NotAllowedError');
     }
 
-    let skipped = 0;
-    const downloadName = targetName || fileName || suggestedName();
-    if (prepacked) {
-      skipped = prepacked.skipped;
-      downloadBytes(prepacked.bytes, downloadName);
-    } else {
-      const data = JSON.parse(snapJson) as Project;
-      const built = buildZipEntries(data, snapJson);
-      skipped = built.skipped;
-      const blob = await writeZipBlob(built.files);
-      triggerBlobDownload(blob, downloadName);
+    const resolvedDir = await resolveSaveTarget(
+      target,
+      saveOpts?.ensureSubfolderIfNonEmpty === true
+    );
+
+    if (resolvedDir !== dirHandle || saveOpts?.forceAllAssets) {
+      writtenAssets.clear();
     }
-    if (myEpoch === sessionEpoch) {
-      fileHandle = null;
-      fileName = downloadName;
-      localBaseJson = '';
-    }
+
+    const rev = store.rev;
+    const jsonText = store.serialize();
+    const project = JSON.parse(jsonText) as Project;
+    const { skipped, writtenCount } = await writeProjectAssetsAndJson(
+      resolvedDir,
+      project,
+      jsonText,
+      null,
+      true
+    );
+
+    dirHandle = resolvedDir;
+    folderName = resolvedDir.name || safeFileName(project.meta.title);
+    projectId = projectId || stableProjectIdFromDir(folderName);
+    localBaseJson = jsonText;
+
     return {
-      mode: 'download',
-      name: downloadName,
+      mode: 'handle',
+      name: folderName,
       skipped,
-      savedRev: snapRev,
-      baseJson: '',
+      savedRev: rev,
+      baseJson: jsonText,
+      dirHandle: resolvedDir,
+      writtenAssets: writtenCount,
     };
-  }
-
-  async function writeHandle(
-    handle: FileHandleLike | null | undefined,
-    bytes: Uint8Array,
-    baseJson?: string
-  ): Promise<WriteHandleResult> {
-    if (!handle) {
-      throw new Error('没有可用的本地文件句柄');
-    }
-    const myEpoch = sessionEpoch;
-    await ensureHandlePermission(handle, 'readwrite');
-    const writable = await handle.createWritable();
-    await writeRawBytesToWritable(writable, bytes);
-    const resolvedName = handle.name || fileName;
-    if (myEpoch === sessionEpoch) {
-      fileHandle = handle;
-      fileName = resolvedName;
-      localBaseJson = baseJson || '';
-    }
-    return { mode: 'handle', name: resolvedName };
   }
 
   async function save(): Promise<SaveProjectResult> {
-    if (fileHandle) {
-      return saveToTarget(fileHandle, fileName);
+    if (!dirHandle) {
+      return await saveAs();
     }
-    return saveAs();
+    return await saveToDirectory(dirHandle, { ensureSubfolderIfNonEmpty: false });
   }
 
-  async function pickSaveHandle(): Promise<FileHandleLike | null> {
-    if (!supportsHandles()) return null;
-    const showSave = getPickerWindow().showSaveFilePicker!;
-    return showSave({
-      id: PICKER_ID_PROJECT,
-      suggestedName: suggestedName(),
-      types: PROJECT_PICKER_TYPES,
+  async function saveAs(): Promise<SaveProjectResult> {
+    const picked = await pickDirectoryForSave();
+    if (!picked) {
+      throw new DOMException('用户取消选择文件夹', 'AbortError');
+    }
+    projectId = '';
+    return await saveToDirectory(picked, {
+      ensureSubfolderIfNonEmpty: true,
+      forceAllAssets: true,
     });
   }
 
-  async function saveToHandle(
-    handle: FileHandleLike | null,
-    prepacked?: PackedProject
-  ): Promise<SaveProjectResult> {
-    return saveToTarget(handle, handle ? handle.name : suggestedName(), prepacked);
-  }
-
-  async function saveAs(prepacked?: PackedProject): Promise<SaveProjectResult> {
-    const handle = await pickSaveHandle();
-    return saveToHandle(handle, prepacked);
+  async function writeProjectToDirectory(
+    target: DirectoryHandleLike,
+    project: Project,
+    extraBytes?: Readonly<Record<string, Uint8Array>> | null
+  ): Promise<WriteDirectoryResult> {
+    const writable = await ensureDirPermission(target, 'readwrite');
+    if (!writable) {
+      throw new DOMException('未获得项目文件夹写入权限', 'NotAllowedError');
+    }
+    const jsonText = JSON.stringify(project, null, 2);
+    const { writtenCount } = await writeProjectAssetsAndJson(
+      target,
+      project,
+      jsonText,
+      extraBytes,
+      false
+    );
+    return {
+      mode: 'handle',
+      name: target.name || '',
+      writtenAssets: writtenCount,
+    };
   }
 
   async function relink(files: readonly File[]): Promise<RelinkResult> {
-    const project = store.project;
-    const pending = assets.missingIds(project);
-    if (pending.length === 0) {
-      return { matched: 0, stillMissing: 0 };
-    }
-
+    const startEpoch = sessionEpoch;
     const loaded = await Promise.all(
       files.map((file) => readLocalFile(file).catch(() => null))
     );
-
-    let matched = 0;
-    for (const item of loaded) {
-      if (!item) continue;
-      const id = pending.find((pid) => {
-        if (!hasOwn(project.assets, pid) || assets.has(pid)) return false;
-        const asset = project.assets[pid];
-        if (!asset) return false;
-        if (item.path && asset.path && item.path === asset.path) return true;
-        return item.name === asset.name;
-      });
-      if (!id) continue;
-      const targetAsset = project.assets[id];
-      if (!targetAsset) continue;
-      assets.adopt(id, item.bytes, targetAsset.mime);
-      matched++;
+    if (sessionEpoch !== startEpoch) {
+      return { matched: 0, stillMissing: assets.missingIds(store.project).length };
     }
 
-    return { matched, stillMissing: assets.missingIds(project).length };
+    const byName = new Map<string, LocalFileData>();
+    const byPath = new Map<string, LocalFileData>();
+    for (const item of loaded) {
+      if (!item) continue;
+      if (item.name && !byName.has(item.name.toLowerCase())) {
+        byName.set(item.name.toLowerCase(), item);
+      }
+      if (item.path && !byPath.has(item.path.toLowerCase())) {
+        byPath.set(item.path.toLowerCase(), item);
+      }
+    }
+
+    let matched = 0;
+    const projectAssets = store.project.assets;
+    for (const id of Object.keys(projectAssets)) {
+      if (!hasOwn(projectAssets, id) || assets.has(id)) continue;
+      const asset = projectAssets[id];
+      if (!asset) continue;
+      const candidate =
+        (asset.path ? byPath.get(asset.path.toLowerCase()) : undefined) ??
+        (asset.name ? byName.get(asset.name.toLowerCase()) : undefined);
+      if (candidate) {
+        assets.adopt(id, candidate.bytes, candidate.type || asset.mime || guessMime(asset.name));
+        matched++;
+      }
+    }
+
+    return {
+      matched,
+      stillMissing: assets.missingIds(store.project).length,
+    };
   }
 
   function reset(): void {
     sessionEpoch++;
-    fileHandle = null;
-    fileName = '';
+    dirHandle = null;
+    folderName = '';
     localBaseJson = '';
+    projectId = '';
+    writtenAssets.clear();
     assets.clear();
   }
 
-  function adoptFileName(name?: string): void {
-    sessionEpoch++;
-    fileHandle = null;
-    fileName = name || '';
-    localBaseJson = '';
-  }
-
-  function adoptHandle(
-    handle: FileHandleLike | null | undefined,
+  function adoptDirectory(
+    handle: DirectoryHandleLike | null | undefined,
     name?: string,
     baseJson?: string
   ): void {
-    sessionEpoch++;
-    fileHandle = handle || null;
-    fileName = name || (handle ? handle.name : '') || '';
-    localBaseJson = baseJson || '';
+    dirHandle = handle ?? null;
+    folderName = name ?? handle?.name ?? '';
+    projectId = folderName ? stableProjectIdFromDir(folderName) : '';
+    if (typeof baseJson === 'string') {
+      localBaseJson = baseJson;
+    }
+    writtenAssets.clear();
+  }
+
+  function adoptFileName(name?: string): void {
+    folderName = name ?? '';
+    if (!folderName) {
+      dirHandle = null;
+      projectId = '';
+      localBaseJson = '';
+      writtenAssets.clear();
+    }
   }
 
   function setBase(json?: string): void {
-    localBaseJson = json || '';
+    localBaseJson = typeof json === 'string' ? json : '';
+  }
+
+  function invalidateWrittenAssets(): void {
+    writtenAssets.clear();
+  }
+
+  function downloadBytes(bytes: Uint8Array, name: string, mime = 'application/octet-stream'): void {
+    const blob = new Blob([toBlobPart(bytes)], { type: mime });
+    triggerBlobDownload(blob, name);
   }
 
   return {
     open,
-    openFile,
-    loadFromBytes,
-    readHandle,
+    openDirectory,
+    readDirectory,
     save,
     saveAs,
-    pickSaveHandle,
-    saveToHandle,
-    pack,
-    packProject,
-    writeHandle,
+    pickProjectDirectory,
+    pickDirectoryForSave,
+    saveToDirectory,
+    writeProjectToDirectory,
     relink,
     reset,
+    adoptDirectory,
     adoptFileName,
-    adoptHandle,
     setBase,
+    invalidateWrittenAssets,
     downloadBytes,
     supportsHandles,
     get fileName(): string {
-      return fileName;
+      return folderName;
     },
     get hasHandle(): boolean {
-      return Boolean(fileHandle);
+      return dirHandle !== null;
     },
-    get handle(): FileHandleLike | null {
-      return fileHandle;
+    get handle(): DirectoryHandleLike | null {
+      return dirHandle;
     },
     get baseJson(): string {
       return localBaseJson;
+    },
+    get projectId(): string {
+      return projectId;
     },
   };
 }

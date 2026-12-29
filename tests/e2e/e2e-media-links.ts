@@ -81,6 +81,29 @@ try {
     await suite.check('导入模式弹窗初始未选中主按钮禁用；选嵌入与只存路径分别登记并渲染缩略图', async () => {
       const ids = await resetWithTwoNodes(page);
 
+      // 先测试默认 threshold 策略（50MB）：小图片免弹窗直接复制到项目 assets/
+      await page.evaluate(`
+        const smallFile = new File([new Uint8Array(${JSON.stringify(pngBytesC)})], 'auto-copy.png', { type: 'image/png' });
+        await TL.importer.importMediaFiles(${JSON.stringify(ids.b)}, [smallFile]);
+        return true;
+      `);
+      const autoMode = await page.evaluate<string>(`
+        const n = TL.store.findNode(${JSON.stringify(ids.b)});
+        return TL.store.project.assets[n.media[0].asset].mode;
+      `);
+      assert.strictEqual(autoMode, 'embed', 'threshold 策略下小图片应免弹窗自动复制（embed）');
+
+      // 切换为 ask 策略以测试交互式导入弹窗
+      await page.evaluate(`
+        const origGet = TL.workspace.getSettings.bind(TL.workspace);
+        window.__origGetSettings = origGet;
+        TL.workspace.getSettings = () => {
+          const s = origGet();
+          return { ...s, preferences: { ...s.preferences, assetStoragePolicy: 'ask' } };
+        };
+        return true;
+      `);
+
       // 先导入 embed 模式
       await page.evaluate(`
         const file = new File([new Uint8Array(${JSON.stringify(pngBytesA)})], 'embed-pic.png', { type: 'image/png' });
@@ -209,7 +232,7 @@ try {
       await hlp.waitFor('!!document.querySelector(".overlay .choice[data-mode=\\"embed\\"]")', '超限文件导入弹窗');
       await hlp.click('.overlay .choice[data-mode="embed"]');
       await hlp.click('.overlay .dialog .btn-primary');
-      await hlp.waitFor('/项目文件会很大/.test(document.getElementById("toast")?.textContent ?? "")', '超限提示文案');
+      await hlp.waitFor('/建议改为引用模式/.test(document.getElementById("toast")?.textContent ?? "")', '超限提示文案');
 
       const res = await page.evaluate<{
         toastText: string;
@@ -227,7 +250,7 @@ try {
           thumbCount: document.querySelectorAll('li.node[data-node-id="' + ${JSON.stringify(ids.a)} + '"] .thumb-zoom img').length,
         };
       `);
-      assert.ok(/项目文件会很大/.test(res.toastText), `应提示体积偏大，实际：${res.toastText}`);
+      assert.ok(/建议改为引用模式/.test(res.toastText), `应提示体积偏大，实际：${res.toastText}`);
       assert.strictEqual(res.toastWarn, true);
       assert.strictEqual(res.mediaCount, 1);
       assert.strictEqual(res.assetCount, 1);
@@ -271,6 +294,8 @@ try {
 
       // 通过界面「重新关联缺失素材」按钮触发 importer.relinkFlow，批量传入同名文件
       await page.evaluate(`
+        const origOpenPicker = window.showOpenFilePicker;
+        window.showOpenFilePicker = undefined;
         const origClick = HTMLInputElement.prototype.click;
         HTMLInputElement.prototype.click = function () {
           if (this.type === 'file') {
@@ -281,6 +306,7 @@ try {
             this.files = dt.files;
             this.dispatchEvent(new Event('change'));
             HTMLInputElement.prototype.click = origClick;
+            window.showOpenFilePicker = origOpenPicker;
             return;
           }
           return origClick.apply(this, arguments);
@@ -348,7 +374,7 @@ try {
         card.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
         return true;
       `);
-      await hlp.waitFor('/只支持图片、视频、音频/.test(document.getElementById("toast")?.textContent ?? "")', '不支持类型提示');
+      await hlp.waitFor('/只支持拖入图片、视频、音频/.test(document.getElementById("toast")?.textContent ?? "")', '不支持类型提示');
 
       // 3) 伪造坏文件（无法被 FileReader 读取）
       await page.evaluate(`

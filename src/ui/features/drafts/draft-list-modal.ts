@@ -34,7 +34,7 @@ function renderBackupBar(
         class: 'btn btn-small',
         type: 'button',
         'data-action': 'restore-backup',
-        title: '把本地 zip 还原为上次写回前的内容，并恢复当时的草稿记录',
+        title: '把本地 timeline.json 还原为上次写回前的内容，并恢复当时的草稿记录',
         onclick: onRestoreBackup,
       },
       '恢复备份'
@@ -157,7 +157,7 @@ export function createDraftListModal(session: DraftSession): DraftListModalContr
       h(
         'p',
         { class: 'dialog-hint drafts-foot' },
-        '草稿只存文字和结构（不含图片 / 视频 / 音频本身），只保存在这个浏览器里；恢复后缺失的素材需要重新关联。'
+        '草稿只存文字和结构，优先保存在应用根目录 drafts/ 文件夹（未绑定根目录时暂存浏览器）；恢复后缺失的素材需要重新关联。'
       )
     );
     if (backup) {
@@ -231,7 +231,7 @@ export function createDraftListModal(session: DraftSession): DraftListModalContr
         h(
           'p',
           { class: 'dialog-hint drafts-lead' },
-          '草稿存在这个浏览器里，不生成 zip 文件。同一项目只保留一份草稿；主动保存后它会一直留着，直到你删除它。'
+          '草稿优先保存在应用根目录 drafts/ 文件夹中（未绑定根目录时暂存浏览器），不生成 zip 文件。主动保存后它会一直留着，直到你删除它。'
         ),
         h(
           'button',

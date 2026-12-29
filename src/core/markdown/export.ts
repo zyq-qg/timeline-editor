@@ -1,6 +1,6 @@
 import type { Axis, LinkRef, Page, Project, TimelineNode } from '../model/types.ts';
 import { ext, guessMime, hasOwn, mediaKind } from '../utils/format.ts';
-import { writeZip, type ZipOutputEntry, type ZipWriteOptions } from '../zip/zip.ts';
+import type { MarkdownFileEntry } from './import.ts';
 import {
   LINK_LABEL,
   MEDIA_LABEL,
@@ -99,17 +99,15 @@ export interface MarkdownSingleFileExport extends MarkdownExportMeta {
   text: string;
 }
 
-export interface MarkdownZipExport extends MarkdownExportMeta {
-  kind: 'zip';
-  fileName: string;
-  entries: ZipOutputEntry[];
+export interface MarkdownFolderExport extends MarkdownExportMeta {
+  kind: 'folder';
+  folderName: string;
+  entries: MarkdownFileEntry[];
 }
 
-export type MarkdownExportResult = MarkdownSingleFileExport | MarkdownZipExport;
+export type MarkdownExportResult = MarkdownSingleFileExport | MarkdownFolderExport;
 
-export type PackedMarkdownExportResult =
-  | MarkdownSingleFileExport
-  | (MarkdownZipExport & { bytes: Uint8Array });
+export type PackedMarkdownExportResult = MarkdownExportResult;
 
 /* ------------------------------------------------------------------ */
 /* 内部结构                                                             */
@@ -651,7 +649,7 @@ function renderLink(
 
 interface PageExportContext {
   usedAssetNames: Set<string>;
-  assets: ZipOutputEntry[];
+  assets: MarkdownFileEntry[];
   assetPrefix: string;
 }
 
@@ -883,7 +881,7 @@ export function buildMarkdownExport(
 ): MarkdownExportResult {
   const prepared = prepareExport(project, selectedAxisIds, opts);
   const encoder = new TextEncoder();
-  const entries: ZipOutputEntry[] = [];
+  const entries: MarkdownFileEntry[] = [];
   const warnings: MarkdownExportWarning[] = [...prepared.warnings];
   const notes: string[] = [];
   let nodeCount = 0;
@@ -955,16 +953,16 @@ export function buildMarkdownExport(
     };
   }
 
-  const zipFileName =
+  const folderName =
     prepared.level === 'timeline'
-      ? `${prepared.pages[0]!.axes[0]!.base}.zip`
+      ? prepared.pages[0]!.axes[0]!.base
       : prepared.level === 'page'
-        ? `${prepared.pages[0]!.folder}.zip`
-        : `${prepared.projectFolder}.zip`;
+        ? prepared.pages[0]!.folder
+        : prepared.projectFolder;
 
   return {
-    kind: 'zip',
-    fileName: zipFileName,
+    kind: 'folder',
+    folderName,
     entries,
     level: prepared.level,
     warnings,
@@ -973,26 +971,12 @@ export function buildMarkdownExport(
   };
 }
 
-/** 将 zip 形态导出结果直接通过 `writeZip` 打包为 `Uint8Array` */
-export async function packMarkdownExportZip(
-  exported: MarkdownZipExport,
-  zipOpts?: ZipWriteOptions
-): Promise<Uint8Array> {
-  return await writeZip(exported.entries, zipOpts);
-}
-
-/** 构建并打包 Markdown 导出的异步便捷函数（zip 形态自动调用 `writeZip`） */
+/** 构建 Markdown 导出结果（单轴无媒体为 .md，其余为目录条目结构） */
 export async function exportMarkdown(
   project: Project,
   selectedAxisIds: readonly string[],
   getAssetBytes?: AssetBytesGetter,
-  opts?: MarkdownExportOptions,
-  zipOpts?: ZipWriteOptions
+  opts?: MarkdownExportOptions
 ): Promise<PackedMarkdownExportResult> {
-  const result = buildMarkdownExport(project, selectedAxisIds, getAssetBytes, opts);
-  if (result.kind === 'md') {
-    return result;
-  }
-  const bytes = await writeZip(result.entries, zipOpts);
-  return { ...result, bytes };
+  return buildMarkdownExport(project, selectedAxisIds, getAssetBytes, opts);
 }

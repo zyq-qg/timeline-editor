@@ -871,59 +871,54 @@ if (needBrowser) {
         await hlp.waitFor('document.querySelector(".thumb-zoom img")?.naturalWidth === 24', '安全图片渲染完成');
 
         const outcomes = await page.evaluate<Array<{ label: string; rejected: boolean; message: string }>>(`
-          const buildBadVersionZip = async (ver) => {
-            const payload = {
-              format: 'timeline-edit',
-              version: ver,
-              meta: { title: '非法版本', createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z' },
-              viewState: { view: 'vertical', activePage: 'pg_x', connector: 'curve', collapsed: {} },
-              assets: {},
-              pages: [{ id: 'pg_x', title: '页', axes: [{ id: 'ax_x', title: '轴', nodes: [] }], unfiled: [] }],
-              nodes: {},
+          const makeMemDir = (name, files) => {
+            const map = new Map(Object.entries(files));
+            const mkFile = (fname) => ({
+              name: fname,
+              async getFile() {
+                const raw = map.get(fname);
+                if (raw === undefined) throw new DOMException('Not found', 'NotFoundError');
+                return new File([raw], fname);
+              },
+              async createWritable() {
+                return { async write() {}, async close() {} };
+              },
+            });
+            return {
+              name,
+              kind: 'directory',
+              async getFileHandle(fname) {
+                if (!map.has(fname)) throw new DOMException('Not found', 'NotFoundError');
+                return mkFile(fname);
+              },
+              async getDirectoryHandle() {
+                throw new DOMException('Not found', 'NotFoundError');
+              },
             };
-            return TL.core.writeZip([{ name: 'project.json', bytes: JSON.stringify(payload) }]);
           };
 
-          const buildCorruptCrcZip = async () => {
-            const tmp = TL.core.createStore();
-            const ax = tmp.activePage().axes[0].id;
-            const tn = tmp.addNodeToAxis(ax);
-            tmp.setField(tn, 'title', '坏 CRC');
-            const marker = new TextEncoder().encode('STRESS-CRC-FLIP-MARKER-PAYLOAD-999');
-            tmp.addAsset({ id: 'as_crc', name: 'crc.bin', mime: 'application/octet-stream', mode: 'embed', size: marker.length }, tn);
-            const zipBytes = await TL.core.writeZip([
-              { name: 'project.json', bytes: tmp.serialize() },
-              { name: 'assets/as_crc.bin', bytes: marker },
-            ]);
-            const needle = new TextEncoder().encode('STRESS-CRC-FLIP-MARKER');
-            let hit = -1;
-            outer: for (let i = 0; i <= zipBytes.length - needle.length; i++) {
-              for (let j = 0; j < needle.length; j++) {
-                if (zipBytes[i + j] !== needle[j]) continue outer;
-              }
-              hit = i;
-              break;
-            }
-            if (hit < 0) throw new Error('未找到 CRC 篡改锚点');
-            const copy = new Uint8Array(zipBytes);
-            copy[hit] = copy[hit] ^ 0x01; // 精确翻转 1 bit
-            return copy;
-          };
+          const makeBadVersionJson = (ver) => JSON.stringify({
+            format: 'timeline-edit',
+            version: ver,
+            meta: { title: '非法版本', createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z' },
+            viewState: { view: 'vertical', activePage: 'pg_x', connector: 'curve', collapsed: {} },
+            assets: {},
+            pages: [{ id: 'pg_x', title: '页', axes: [{ id: 'ax_x', title: '轴', nodes: [] }], unfiled: [] }],
+            nodes: {},
+          });
 
-          const validSample = await buildBadVersionZip(4);
           const cases = [
-            { label: 'empty-bytes', bytes: new Uint8Array(0) },
-            { label: 'non-zip-text', bytes: new TextEncoder().encode('this is plain text, not a zip!') },
-            { label: 'truncated-zip', bytes: validSample.slice(0, Math.floor(validSample.length / 2)) },
-            { label: 'crc-flipped-1bit', bytes: await buildCorruptCrcZip() },
-            { label: 'version-3', bytes: await buildBadVersionZip(3) },
-            { label: 'version-99', bytes: await buildBadVersionZip(99) },
+            { label: 'missing-file', dir: makeMemDir('empty-dir', {}) },
+            { label: 'non-json-text', dir: makeMemDir('bad-json', { 'timeline.json': 'this is plain text, not json!' }) },
+            { label: 'truncated-json', dir: makeMemDir('trunc-json', { 'timeline.json': '{"format":"timeline-edit"' }) },
+            { label: 'version-3', dir: makeMemDir('v3-dir', { 'timeline.json': makeBadVersionJson(3) }) },
+            { label: 'version-99', dir: makeMemDir('v99-dir', { 'timeline.json': makeBadVersionJson(99) }) },
           ];
 
           const results = [];
           for (const c of cases) {
             try {
-              await TL.fsio.loadFromBytes(c.bytes, c.label + '.zip');
+              await TL.fsio.openDirectory(c.dir);
               results.push({ label: c.label, rejected: false, message: '' });
             } catch (err) {
               results.push({
@@ -941,7 +936,8 @@ if (needBrowser) {
           assert.ok(/[\u4e00-\u9fa5]/.test(r.message), `${r.label} 错误说明必须是中文，实际：${r.message}`);
         }
         const byLabel = new Map(outcomes.map((o) => [o.label, o.message]));
-        assert.ok(/CRC|损坏|校验/.test(byLabel.get('crc-flipped-1bit') ?? ''), `CRC 篡改提示异常：${byLabel.get('crc-flipped-1bit')}`);
+        assert.ok(/timeline\.json/.test(byLabel.get('missing-file') ?? ''), `缺失文件提示异常：${byLabel.get('missing-file')}`);
+        assert.ok(/损坏|解析/.test(byLabel.get('truncated-json') ?? ''), `截断 JSON 提示异常：${byLabel.get('truncated-json')}`);
         assert.ok(/旧版|版本/.test(byLabel.get('version-3') ?? ''), `version 3 提示异常：${byLabel.get('version-3')}`);
         assert.ok(/更新版本|升级/.test(byLabel.get('version-99') ?? ''), `version 99 提示异常：${byLabel.get('version-99')}`);
 

@@ -15,6 +15,7 @@ import {
   isRiskyShortcut,
   setOwn,
   validateShortcutBinding,
+  type AssetStoragePolicy,
   type ConnectorStyleId,
   type NodeThemeId,
   type ShortcutActionId,
@@ -999,7 +1000,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       h(
         'p',
         { class: 'dialog-hint settings-lead' },
-        '字体库属于整个应用：字体文件保存在应用根目录 fonts/，清单与排版设置写入 settings.json，不进入任何项目 zip；换机或分享项目时缺字体则回退默认系统字体。'
+        '字体库属于整个应用：字体文件保存在应用根目录 fonts/，清单与排版设置写入 settings.json，不进入任何项目文件夹；换机或分享项目时缺字体则回退默认系统字体。'
       ),
       h('section', { class: 'font-section' }, [
         h('div', { class: 'font-section-head' }, [
@@ -1063,6 +1064,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       defaultView: ViewOrientation;
       defaultConnector: ConnectorStyleId;
       defaultTheme: NodeThemeId;
+      assetStoragePolicy: AssetStoragePolicy;
+      assetThresholdMb: number;
     }) => void,
     successText: string
   ): Promise<boolean> {
@@ -1191,6 +1194,72 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       });
     });
 
+    const assetPolicySelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'asset-storage-policy',
+      },
+      [
+        h('option', { value: 'threshold' }, '按大小阈值自动分流（推荐）'),
+        h('option', { value: 'ask' }, '每次导入时询问'),
+        h('option', { value: 'copy' }, '始终复制到项目 assets/'),
+        h('option', { value: 'link' }, '始终仅引用外部原文件'),
+      ]
+    ) as HTMLSelectElement;
+    assetPolicySelect.value = prefs.assetStoragePolicy;
+
+    const thresholdInput = h('input', {
+      class: 'input general-threshold-input',
+      type: 'number',
+      min: 1,
+      max: 2048,
+      step: 1,
+      value: String(prefs.assetThresholdMb),
+      disabled: prefs.assetStoragePolicy !== 'threshold',
+      'data-setting': 'asset-threshold-mb',
+      'aria-label': '素材复制与引用分流阈值（MB）',
+    }) as HTMLInputElement;
+
+    const assetHintEl = h(
+      'p',
+      { class: 'general-hint' },
+      '按阈值分流时：小于阈值的文件自动复制到项目 assets/（防丢图），大于等于阈值的大文件自动仅引用原文件（省磁盘空间、秒导入）。'
+    );
+
+    assetPolicySelect.addEventListener('change', () => {
+      const nextPolicy = assetPolicySelect.value as AssetStoragePolicy;
+      thresholdInput.disabled = nextPolicy !== 'threshold';
+      void savePreferenceChange(
+        (p) => {
+          p.assetStoragePolicy = nextPolicy;
+        },
+        '已保存媒体素材存储方式'
+      ).then((ok) => {
+        if (!ok) {
+          const cur = workspace.getSettings().preferences.assetStoragePolicy;
+          assetPolicySelect.value = cur;
+          thresholdInput.disabled = cur !== 'threshold';
+        }
+      });
+    });
+
+    thresholdInput.addEventListener('change', () => {
+      const raw = Math.round(Number(thresholdInput.value));
+      const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(2048, raw)) : 50;
+      thresholdInput.value = String(clamped);
+      void savePreferenceChange(
+        (p) => {
+          p.assetThresholdMb = clamped;
+        },
+        `已保存分流阈值：${clamped} MB`
+      ).then((ok) => {
+        if (!ok) {
+          thresholdInput.value = String(workspace.getSettings().preferences.assetThresholdMb);
+        }
+      });
+    });
+
     generalTabEl = h('div', { class: 'settings-tab-body general-tab', 'data-tab': 'general' }, [
       h(
         'p',
@@ -1206,8 +1275,22 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         h(
           'p',
           { class: 'general-hint' },
-          '已打开本地项目文件且已授权写入时，改动会在停顿约 1.5 秒后自动写回原文件；尚未保存为本地文件时，修改会自动存入「草稿列表」，避免意外丢失。'
+          '已打开本地项目文件夹且已授权写入时，改动会在停顿约 1.5 秒后自动写回 timeline.json；尚未保存为项目文件夹时，修改会自动存入「草稿列表」。'
         ),
+      ]),
+      h('section', { class: 'general-section' }, [
+        h('h3', { class: 'general-section-title' }, '媒体素材存储策略'),
+        h('div', { class: 'general-grid' }, [
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '默认存储方式'),
+            assetPolicySelect,
+          ]),
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '分流阈值（MB）'),
+            thresholdInput,
+          ]),
+        ]),
+        assetHintEl,
       ]),
       h('section', { class: 'general-section' }, [
         h('h3', { class: 'general-section-title' }, '新建项目默认视图'),
