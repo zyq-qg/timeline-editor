@@ -1032,6 +1032,26 @@ body.is-resizing-unfiled {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  cursor: pointer;
+}
+.collab-url-row.is-active {
+  border-color: var(--select);
+  background: rgba(37, 99, 235, 0.06);
+}
+.collab-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.collab-token-badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1px;
 }
 .collab-url-text {
   flex: 1;

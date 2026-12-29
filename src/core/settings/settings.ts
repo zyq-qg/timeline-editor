@@ -2,12 +2,16 @@ import * as v from 'valibot';
 import {
   DEFAULT_ASSET_STORAGE_POLICY,
   DEFAULT_ASSET_THRESHOLD_MB,
+  DEFAULT_AUTH_PROMPT_POLICY,
   DEFAULT_CONNECTOR,
   DEFAULT_NODE_THEME,
+  DEFAULT_UI_APPEARANCE,
   DEFAULT_VIEW_ORIENTATION,
   type AssetStoragePolicy,
+  type AuthPromptPolicy,
   type ConnectorStyleId,
   type NodeThemeId,
+  type UiAppearance,
   type ViewOrientation,
 } from '../constants.ts';
 import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
@@ -91,6 +95,9 @@ export interface PreferencesSettings {
   defaultTheme: NodeThemeId;
   assetStoragePolicy: AssetStoragePolicy;
   assetThresholdMb: number;
+  authPromptPolicy: AuthPromptPolicy;
+  appearance: UiAppearance;
+  canvasGrid: boolean;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
@@ -100,6 +107,9 @@ export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
   defaultTheme: DEFAULT_NODE_THEME,
   assetStoragePolicy: DEFAULT_ASSET_STORAGE_POLICY,
   assetThresholdMb: DEFAULT_ASSET_THRESHOLD_MB,
+  authPromptPolicy: DEFAULT_AUTH_PROMPT_POLICY,
+  appearance: DEFAULT_UI_APPEARANCE,
+  canvasGrid: false,
 };
 
 export interface AppSettings {
@@ -338,6 +348,24 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
           ? rawPref.assetStoragePolicy
           : DEFAULT_PREFERENCES.assetStoragePolicy,
       assetThresholdMb: Math.round(clampNumber(rawPref.assetThresholdMb, 1, 2048, DEFAULT_PREFERENCES.assetThresholdMb)),
+      authPromptPolicy:
+        rawPref.authPromptPolicy === 'ondemand' ||
+        rawPref.authPromptPolicy === '24h' ||
+        rawPref.authPromptPolicy === '7d' ||
+        rawPref.authPromptPolicy === '30d' ||
+        rawPref.authPromptPolicy === 'always'
+          ? rawPref.authPromptPolicy
+          : DEFAULT_PREFERENCES.authPromptPolicy,
+      appearance:
+        rawPref.appearance === 'light' ||
+        rawPref.appearance === 'warm' ||
+        rawPref.appearance === 'dark'
+          ? rawPref.appearance
+          : DEFAULT_PREFERENCES.appearance,
+      canvasGrid:
+        typeof rawPref.canvasGrid === 'boolean'
+          ? rawPref.canvasGrid
+          : DEFAULT_PREFERENCES.canvasGrid,
     },
   };
 }

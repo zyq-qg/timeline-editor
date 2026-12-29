@@ -335,8 +335,46 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
   }
 
   async function verifyFromRootOne(font: FontEntry): Promise<void> {
+    if (workspace.status !== 'ready') return;
+    if (workspace.isServerManaged) {
+      try {
+        const res = await fetch(`/api/fonts/${encodeURIComponent(font.file)}`, { credentials: 'include' });
+        if (!res.ok) throw new Error(`服务端找不到字体文件 fonts/${font.file}`);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const actualHash = await hashFontBytes(bytes);
+        if (font.hash && actualHash !== font.hash) {
+          throw new Error(`字体「${font.name}」文件与清单 SHA-256 哈希不符`);
+        }
+        const existing = loaded.get(font.id);
+        if (!existing || existing.hash !== actualHash || existing.face.status !== 'loaded') {
+          if (existing) unload(font.id);
+          const face = await loadFontFace(font.id, bytes);
+          loaded.set(font.id, {
+            face,
+            bytes,
+            hash: font.hash || actualHash,
+            format: font.format,
+            from: 'root',
+          });
+        } else if (existing.from === 'cache') {
+          loaded.set(font.id, { ...existing, bytes, from: 'root' });
+        }
+        missing.delete(font.id);
+        await putCachedFont({
+          id: font.id,
+          bytes,
+          hash: font.hash || actualHash,
+          format: font.format,
+          name: font.name,
+        });
+      } catch (err) {
+        unload(font.id);
+        missing.set(font.id, getErrorMessage(err) || `字体「${font.name}」无法加载`);
+      }
+      return;
+    }
     const dir = workspace.getHandle();
-    if (!dir || workspace.status !== 'ready') return;
+    if (!dir) return;
 
     try {
       const fontsDir = await dir.getDirectoryHandle('fonts', { create: false });
@@ -379,7 +417,7 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
   }
 
   function manifestKey(settings: AppSettings): string {
-    return `${JSON.stringify(settings.fonts)}|${workspace.status}|${workspace.getHandle() ? 'h' : 'n'}`;
+    return `${JSON.stringify(settings.fonts)}|${workspace.status}|${workspace.isServerManaged ? 's' : workspace.getHandle() ? 'h' : 'n'}`;
   }
 
   function refresh(nextSettings?: AppSettings): Promise<void> {
@@ -404,7 +442,7 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
       }
     }
 
-    const isRootReady = workspace.status === 'ready' && workspace.getHandle() !== null;
+    const isRootReady = workspace.status === 'ready' && (workspace.isServerManaged || workspace.getHandle() !== null);
 
     refreshPromise = (async () => {
       // 第一阶段：从 font-cache 快速恢复，保证授权前界面与画布立即显示自定义字体
@@ -480,16 +518,6 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
       throw new Error('未授权访问应用根目录，修改未保存');
     }
 
-    const fontsDir = await workspace.ensureFontsDir();
-    if (!fontsDir) {
-      try {
-        document.fonts.delete(face);
-      } catch {
-        /* 忽略 */
-      }
-      throw new Error('无法访问应用根目录的 fonts/ 文件夹');
-    }
-
     const existingFiles = workspace.getSettings().fonts.map((f) => f.file);
     const fileName = uniqueFileName(sanitizeFontFileName(originalName), existingFiles);
     const entry: FontEntry = {
@@ -502,18 +530,48 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
       createdAt: new Date().toISOString(),
     };
 
-    try {
-      const fh = await fontsDir.getFileHandle(fileName, { create: true });
-      const writable = await fh.createWritable();
-      await writable.write(new Uint8Array(bytes));
-      await writable.close();
-    } catch (err) {
+    let fontsDir: FileSystemDirectoryHandle | null = null;
+    if (workspace.isServerManaged) {
       try {
-        document.fonts.delete(face);
-      } catch {
-        /* 忽略 */
+        const res = await fetch(`/api/fonts?file=${encodeURIComponent(fileName)}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': FONT_MIME_MAP[ext] || 'application/octet-stream' },
+          body: new Uint8Array(bytes),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        try {
+          document.fonts.delete(face);
+        } catch {
+          /* 忽略 */
+        }
+        throw new Error(`上传字体到服务端 fonts/${fileName} 失败：${getErrorMessage(err)}`);
       }
-      throw new Error(`写入 fonts/${fileName} 失败：${getErrorMessage(err)}`);
+    } else {
+      fontsDir = await workspace.ensureFontsDir();
+      if (!fontsDir) {
+        try {
+          document.fonts.delete(face);
+        } catch {
+          /* 忽略 */
+        }
+        throw new Error('无法访问应用根目录的 fonts/ 文件夹');
+      }
+
+      try {
+        const fh = await fontsDir.getFileHandle(fileName, { create: true });
+        const writable = await fh.createWritable();
+        await writable.write(new Uint8Array(bytes));
+        await writable.close();
+      } catch (err) {
+        try {
+          document.fonts.delete(face);
+        } catch {
+          /* 忽略 */
+        }
+        throw new Error(`写入 fonts/${fileName} 失败：${getErrorMessage(err)}`);
+      }
     }
 
     const saved = await workspace.saveSettings((draft) => {
@@ -521,10 +579,17 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
     });
     if (!saved) {
       // settings.json 没写成功：撤回刚写入的字体文件与 FontFace
-      try {
-        await (fontsDir as RemovableDirHandle).removeEntry(fileName);
-      } catch {
-        /* 忽略 */
+      if (workspace.isServerManaged) {
+        await fetch(`/api/fonts/${encodeURIComponent(fileName)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+        }).catch(() => {});
+      } else if (fontsDir) {
+        try {
+          await (fontsDir as RemovableDirHandle).removeEntry(fileName);
+        } catch {
+          /* 忽略 */
+        }
       }
       try {
         document.fonts.delete(face);
@@ -638,13 +703,20 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
     if (!saved) return false;
 
     // 尝试删除 fonts/ 中的物理文件（已不存在时容错继续）
-    const fontsDir = await workspace.ensureFontsDir();
-    if (fontsDir) {
-      try {
-        await (fontsDir as RemovableDirHandle).removeEntry(entry.file);
-      } catch (err) {
-        if (getErrorName(err) !== 'NotFoundError') {
-          console.warn('[fonts] removeEntry failed:', err);
+    if (workspace.isServerManaged) {
+      await fetch(`/api/fonts/${encodeURIComponent(entry.file)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      }).catch(() => {});
+    } else {
+      const fontsDir = await workspace.ensureFontsDir();
+      if (fontsDir) {
+        try {
+          await (fontsDir as RemovableDirHandle).removeEntry(entry.file);
+        } catch (err) {
+          if (getErrorName(err) !== 'NotFoundError') {
+            console.warn('[fonts] removeEntry failed:', err);
+          }
         }
       }
     }

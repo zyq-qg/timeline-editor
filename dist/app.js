@@ -997,6 +997,7 @@ var TimelineApp = (() => {
   var core_exports = {};
   __export(core_exports, {
     ASSET_STORAGE_POLICIES: () => ASSET_STORAGE_POLICIES,
+    AUTH_PROMPT_POLICIES: () => AUTH_PROMPT_POLICIES,
     BRANCH_COLORS: () => BRANCH_COLORS,
     COALESCE_MS: () => COALESCE_MS,
     COLOR_CHOICES: () => COLOR_CHOICES,
@@ -1004,11 +1005,13 @@ var TimelineApp = (() => {
     CONNECTOR_STYLES: () => CONNECTOR_STYLES,
     DEFAULT_ASSET_STORAGE_POLICY: () => DEFAULT_ASSET_STORAGE_POLICY,
     DEFAULT_ASSET_THRESHOLD_MB: () => DEFAULT_ASSET_THRESHOLD_MB,
+    DEFAULT_AUTH_PROMPT_POLICY: () => DEFAULT_AUTH_PROMPT_POLICY,
     DEFAULT_CONNECTOR: () => DEFAULT_CONNECTOR,
     DEFAULT_FONT_STACK: () => DEFAULT_FONT_STACK,
     DEFAULT_NODE_THEME: () => DEFAULT_NODE_THEME,
     DEFAULT_PREFERENCES: () => DEFAULT_PREFERENCES,
     DEFAULT_TYPOGRAPHY: () => DEFAULT_TYPOGRAPHY,
+    DEFAULT_UI_APPEARANCE: () => DEFAULT_UI_APPEARANCE,
     DEFAULT_VIEW_ORIENTATION: () => DEFAULT_VIEW_ORIENTATION,
     DRAFT_DEBOUNCE_MS: () => DRAFT_DEBOUNCE_MS,
     FONT_CSS_FORMAT_MAP: () => FONT_CSS_FORMAT_MAP,
@@ -1043,6 +1046,7 @@ var TimelineApp = (() => {
     TOAST_MS: () => TOAST_MS,
     TYPOGRAPHY_ROLES: () => TYPOGRAPHY_ROLES,
     TYPOGRAPHY_ROLE_LABELS: () => TYPOGRAPHY_ROLE_LABELS,
+    UI_APPEARANCES: () => UI_APPEARANCES,
     UNDO_LIMIT: () => UNDO_LIMIT,
     UNDO_TOAST_MS: () => UNDO_TOAST_MS,
     VERSION: () => VERSION,
@@ -1315,6 +1319,10 @@ var TimelineApp = (() => {
   var ASSET_STORAGE_POLICIES = ["threshold", "ask", "copy", "link"];
   var DEFAULT_ASSET_STORAGE_POLICY = "threshold";
   var DEFAULT_ASSET_THRESHOLD_MB = 50;
+  var AUTH_PROMPT_POLICIES = ["ondemand", "24h", "7d", "30d", "always"];
+  var DEFAULT_AUTH_PROMPT_POLICY = "ondemand";
+  var UI_APPEARANCES = ["light", "warm", "dark"];
+  var DEFAULT_UI_APPEARANCE = "light";
   var GLOBAL_UNFILED_ID = "unfiled:__global__";
 
   // node_modules/nanoid/index.browser.js
@@ -5376,16 +5384,17 @@ var TimelineApp = (() => {
       }
     }
     const fmt = buildFormatBits(1, mask);
-    for (let i = 0; i <= 5; i++) setFunc(8, i, (fmt >>> i & 1) === 1);
-    setFunc(8, 7, (fmt >>> 6 & 1) === 1);
-    setFunc(8, 8, (fmt >>> 7 & 1) === 1);
-    setFunc(7, 8, (fmt >>> 8 & 1) === 1);
-    for (let i = 9; i < 15; i++) setFunc(14 - i, 8, (fmt >>> i & 1) === 1);
-    for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, (fmt >>> i & 1) === 1);
-    for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, (fmt >>> i & 1) === 1);
+    const fmtBit = (bitIndex) => (fmt >>> bitIndex & 1) === 1;
+    for (let i = 0; i <= 5; i++) setFunc(8, i, fmtBit(14 - i));
+    setFunc(8, 7, fmtBit(8));
+    setFunc(8, 8, fmtBit(7));
+    setFunc(7, 8, fmtBit(6));
+    for (let i = 0; i <= 5; i++) setFunc(5 - i, 8, fmtBit(5 - i));
+    for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, fmtBit(14 - i));
+    for (let i = 0; i < 8; i++) setFunc(8, size - 8 + i, fmtBit(7 - i));
     return modules;
   }
-  function renderQrTerminal(text, margin = 2) {
+  function renderQrTerminal(text, margin = 4) {
     const mat = encodeQrMatrix(text);
     const size = mat.length;
     const full = size + margin * 2;
@@ -5410,7 +5419,7 @@ var TimelineApp = (() => {
     }
     return lines.join("\n");
   }
-  function renderQrSvgData(text, margin = 2) {
+  function renderQrSvgData(text, margin = 4) {
     const mat = encodeQrMatrix(text);
     const n = mat.length;
     const parts = [];
@@ -11289,7 +11298,10 @@ ${annotation}` : annotation;
     defaultConnector: DEFAULT_CONNECTOR,
     defaultTheme: DEFAULT_NODE_THEME,
     assetStoragePolicy: DEFAULT_ASSET_STORAGE_POLICY,
-    assetThresholdMb: DEFAULT_ASSET_THRESHOLD_MB
+    assetThresholdMb: DEFAULT_ASSET_THRESHOLD_MB,
+    authPromptPolicy: DEFAULT_AUTH_PROMPT_POLICY,
+    appearance: DEFAULT_UI_APPEARANCE,
+    canvasGrid: false
   };
   var InvalidSettingsError = class extends Error {
     code = "INVALID_SETTINGS";
@@ -11449,7 +11461,10 @@ ${annotation}` : annotation;
         defaultConnector: connectorStyle(rawPref.defaultConnector),
         defaultTheme: nodeThemeId(rawPref.defaultTheme),
         assetStoragePolicy: rawPref.assetStoragePolicy === "threshold" || rawPref.assetStoragePolicy === "ask" || rawPref.assetStoragePolicy === "copy" || rawPref.assetStoragePolicy === "link" ? rawPref.assetStoragePolicy : DEFAULT_PREFERENCES.assetStoragePolicy,
-        assetThresholdMb: Math.round(clampNumber(rawPref.assetThresholdMb, 1, 2048, DEFAULT_PREFERENCES.assetThresholdMb))
+        assetThresholdMb: Math.round(clampNumber(rawPref.assetThresholdMb, 1, 2048, DEFAULT_PREFERENCES.assetThresholdMb)),
+        authPromptPolicy: rawPref.authPromptPolicy === "ondemand" || rawPref.authPromptPolicy === "24h" || rawPref.authPromptPolicy === "7d" || rawPref.authPromptPolicy === "30d" || rawPref.authPromptPolicy === "always" ? rawPref.authPromptPolicy : DEFAULT_PREFERENCES.authPromptPolicy,
+        appearance: rawPref.appearance === "light" || rawPref.appearance === "warm" || rawPref.appearance === "dark" ? rawPref.appearance : DEFAULT_PREFERENCES.appearance,
+        canvasGrid: typeof rawPref.canvasGrid === "boolean" ? rawPref.canvasGrid : DEFAULT_PREFERENCES.canvasGrid
       }
     };
   }
@@ -20726,157 +20741,17 @@ ${annotation}` : annotation;
   }
   var draftDb = createDraftDb();
 
-  // src/platform/knowledge-fs.ts
-  var DB_NAME3 = "timeline-edit-knowledge";
-  var DB_VERSION3 = 1;
-  var STORE_KV = "kv";
-  var KEY_DATA = "knowledgeJson";
-  var memJson = null;
-  var dbPromise2 = null;
-  function hasIndexedDb2() {
-    try {
-      return typeof globalThis.indexedDB !== "undefined" && globalThis.indexedDB !== null;
-    } catch {
-      return false;
-    }
-  }
-  function openDb2() {
-    if (dbPromise2) return dbPromise2;
-    dbPromise2 = new Promise((resolve, reject) => {
-      if (!hasIndexedDb2()) {
-        reject(new Error("IndexedDB 不可用"));
-        return;
-      }
-      const req = indexedDB.open(DB_NAME3, DB_VERSION3);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_KV)) {
-          db.createObjectStore(STORE_KV, { keyPath: "key" });
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        db.onclose = () => {
-          dbPromise2 = null;
-        };
-        resolve(db);
-      };
-      req.onerror = () => {
-        dbPromise2 = null;
-        reject(req.error ?? new Error("打开知识库缓存失败"));
-      };
-    });
-    return dbPromise2;
-  }
-  async function idbGetJson() {
-    if (memJson !== null) return memJson;
-    if (!hasIndexedDb2()) return null;
-    try {
-      const db = await openDb2();
-      const rec = await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_KV, "readonly");
-        const req = tx.objectStore(STORE_KV).get(KEY_DATA);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error ?? new Error("读取知识库缓存失败"));
-      });
-      return typeof rec?.value === "string" ? rec.value : null;
-    } catch {
-      return null;
-    }
-  }
-  async function idbPutJson(json) {
-    memJson = json;
-    if (!hasIndexedDb2()) return;
-    try {
-      const db = await openDb2();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_KV, "readwrite");
-        tx.objectStore(STORE_KV).put({ key: KEY_DATA, value: json });
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error("写入知识库缓存失败"));
-      });
-    } catch {
-    }
-  }
-  function createKnowledgeFs(opts) {
-    const { getRootDir, knowledgeAssets } = opts;
-    const writtenAssets = /* @__PURE__ */ new Set();
-    async function load() {
-      const root = getRootDir();
-      if (root) {
-        const readable = await ensureDirPermission(root, "read");
-        if (readable) {
-          try {
-            const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: false });
-            const bytes = await readFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME);
-            const jsonText = new TextDecoder("utf-8").decode(bytes);
-            const data = normalizeKnowledgeData(JSON.parse(jsonText));
-            await idbPutJson(JSON.stringify(data));
-            for (const aid of Object.keys(data.assets)) {
-              if (!hasOwn(data.assets, aid)) continue;
-              const asset = data.assets[aid];
-              if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
-              try {
-                const ab = await readFileAtRelPath(kDir, asset.file);
-                knowledgeAssets.adopt(aid, ab, asset.mime);
-                writtenAssets.add(`${aid}\0${asset.file}\0${ab.byteLength}`);
-              } catch {
-              }
-            }
-            return data;
-          } catch {
-          }
-        }
-      }
-      const cached = await idbGetJson();
-      if (!cached) {
-        return normalizeKnowledgeData(null);
-      }
-      try {
-        return normalizeKnowledgeData(JSON.parse(cached));
-      } catch {
-        return normalizeKnowledgeData(null);
-      }
-    }
-    async function save(data) {
-      const jsonText = JSON.stringify(data, null, 2);
-      await idbPutJson(jsonText);
-      const root = getRootDir();
-      if (!root) return true;
-      const writable = await ensureDirPermission(root, "readwrite");
-      if (!writable) return false;
-      try {
-        const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: true });
-        for (const aid of Object.keys(data.assets)) {
-          if (!hasOwn(data.assets, aid)) continue;
-          const asset = data.assets[aid];
-          if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
-          const bytes = knowledgeAssets.bytesOf(aid);
-          if (!bytes) continue;
-          const sig = `${aid}\0${asset.file}\0${bytes.byteLength}`;
-          if (writtenAssets.has(sig)) continue;
-          await writeFileAtRelPath(kDir, asset.file, bytes);
-          writtenAssets.add(sig);
-        }
-        await writeFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME, new TextEncoder().encode(jsonText));
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return { load, save };
-  }
-
   // src/platform/lan-client.ts
   function isLanServerMode() {
     if (typeof document === "undefined") return false;
     return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
   }
   function createLanClient(opts) {
-    const { store, onRemoteProject, onPeerCount } = opts;
+    const { store, onRemoteProject, onPeerCount, onAuthRequired } = opts;
     let ws = null;
     let connected = false;
     let destroyed = false;
+    let authRequiredNotified = false;
     let reconnectTimer = null;
     let serverRev = 0;
     let lastSyncedContent = structuredClone(store.content);
@@ -20914,7 +20789,15 @@ ${annotation}` : annotation;
     async function fetchSession() {
       try {
         const res = await fetch("/api/session", { credentials: "include" });
-        if (!res.ok) return;
+        if (res.status === 401) {
+          if (!authRequiredNotified) {
+            authRequiredNotified = true;
+            onAuthRequired?.();
+          }
+          return false;
+        }
+        if (!res.ok) return false;
+        authRequiredNotified = false;
         const data = await res.json();
         sessionInfo = {
           rev: data.rev,
@@ -20925,7 +20808,9 @@ ${annotation}` : annotation;
           token: data.token
         };
         emitInfo();
+        return true;
       } catch {
+        return false;
       }
     }
     function sendJson(payload) {
@@ -21055,7 +20940,46 @@ ${annotation}` : annotation;
         queueMicrotask(pushLocalContentNow);
       }
     });
-    connect();
+    void fetchSession().then((ok) => {
+      if (ok && !destroyed) {
+        connect();
+      }
+    });
+    async function authenticate(token) {
+      try {
+        const res = await fetch("/api/auth", {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: token.trim() })
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          return { ok: false, error: errBody.error || "协作口令不正确" };
+        }
+        authRequiredNotified = false;
+        await fetchSession();
+        reconnect();
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "无法连接到局域网服务端" };
+      }
+    }
+    function reconnect() {
+      if (destroyed) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+        }
+        ws = null;
+      }
+      connect();
+    }
     async function uploadAsset(scope, id, file, name, mime) {
       const q = new URLSearchParams({ scope, id, name, mime });
       const body = file instanceof Uint8Array ? file : await file.arrayBuffer();
@@ -21148,6 +21072,8 @@ ${annotation}` : annotation;
         return sessionInfo?.projectPath ?? null;
       },
       getSessionInfo: () => sessionInfo,
+      authenticate,
+      reconnect,
       uploadAsset,
       openServerProject,
       saveServerProject,
@@ -21163,6 +21089,193 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/platform/knowledge-fs.ts
+  var DB_NAME3 = "timeline-edit-knowledge";
+  var DB_VERSION3 = 1;
+  var STORE_KV = "kv";
+  var KEY_DATA = "knowledgeJson";
+  var memJson = null;
+  var dbPromise2 = null;
+  function hasIndexedDb2() {
+    try {
+      return typeof globalThis.indexedDB !== "undefined" && globalThis.indexedDB !== null;
+    } catch {
+      return false;
+    }
+  }
+  function openDb2() {
+    if (dbPromise2) return dbPromise2;
+    dbPromise2 = new Promise((resolve, reject) => {
+      if (!hasIndexedDb2()) {
+        reject(new Error("IndexedDB 不可用"));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME3, DB_VERSION3);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_KV)) {
+          db.createObjectStore(STORE_KV, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          dbPromise2 = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise2 = null;
+        reject(req.error ?? new Error("打开知识库缓存失败"));
+      };
+    });
+    return dbPromise2;
+  }
+  async function idbGetJson() {
+    if (memJson !== null) return memJson;
+    if (!hasIndexedDb2()) return null;
+    try {
+      const db = await openDb2();
+      const rec = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_KV, "readonly");
+        const req = tx.objectStore(STORE_KV).get(KEY_DATA);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error ?? new Error("读取知识库缓存失败"));
+      });
+      return typeof rec?.value === "string" ? rec.value : null;
+    } catch {
+      return null;
+    }
+  }
+  async function idbPutJson(json) {
+    memJson = json;
+    if (!hasIndexedDb2()) return;
+    try {
+      const db = await openDb2();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_KV, "readwrite");
+        tx.objectStore(STORE_KV).put({ key: KEY_DATA, value: json });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error("写入知识库缓存失败"));
+      });
+    } catch {
+    }
+  }
+  function createKnowledgeFs(opts) {
+    const { getRootDir, knowledgeAssets } = opts;
+    const writtenAssets = /* @__PURE__ */ new Set();
+    async function load() {
+      if (isLanServerMode()) {
+        try {
+          const res = await fetch("/api/knowledge", { credentials: "include" });
+          if (res.ok) {
+            const data = normalizeKnowledgeData(await res.json());
+            await idbPutJson(JSON.stringify(data));
+            return data;
+          }
+        } catch {
+        }
+      }
+      const root = getRootDir();
+      if (root) {
+        const readable = await ensureDirPermission(root, "read");
+        if (readable) {
+          try {
+            const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: false });
+            const bytes = await readFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME);
+            const jsonText = new TextDecoder("utf-8").decode(bytes);
+            const data = normalizeKnowledgeData(JSON.parse(jsonText));
+            await idbPutJson(JSON.stringify(data));
+            for (const aid of Object.keys(data.assets)) {
+              if (!hasOwn(data.assets, aid)) continue;
+              const asset = data.assets[aid];
+              if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
+              try {
+                const ab = await readFileAtRelPath(kDir, asset.file);
+                knowledgeAssets.adopt(aid, ab, asset.mime);
+                writtenAssets.add(`${aid}\0${asset.file}\0${ab.byteLength}`);
+              } catch {
+              }
+            }
+            return data;
+          } catch {
+          }
+        }
+      }
+      const cached = await idbGetJson();
+      if (!cached) {
+        return normalizeKnowledgeData(null);
+      }
+      try {
+        return normalizeKnowledgeData(JSON.parse(cached));
+      } catch {
+        return normalizeKnowledgeData(null);
+      }
+    }
+    async function save(data) {
+      const jsonText = JSON.stringify(data, null, 2);
+      await idbPutJson(jsonText);
+      if (isLanServerMode()) {
+        try {
+          for (const aid of Object.keys(data.assets)) {
+            if (!hasOwn(data.assets, aid)) continue;
+            const asset = data.assets[aid];
+            if (asset.mode !== "embed" || !asset.file) continue;
+            const bytes = knowledgeAssets.bytesOf(aid);
+            if (!bytes) continue;
+            const sig = `lan\0${aid}\0${asset.file}\0${bytes.byteLength}`;
+            if (writtenAssets.has(sig)) continue;
+            const q = new URLSearchParams({
+              scope: "knowledge",
+              id: aid,
+              name: asset.name || `${aid}.bin`,
+              mime: asset.mime || "application/octet-stream"
+            });
+            const up = await fetch(`/api/assets?${q.toString()}`, {
+              method: "POST",
+              credentials: "include",
+              headers: { "content-type": asset.mime || "application/octet-stream" },
+              body: bytes
+            });
+            if (up.ok) writtenAssets.add(sig);
+          }
+          const res = await fetch("/api/knowledge", {
+            method: "PUT",
+            credentials: "include",
+            headers: { "content-type": "application/json" },
+            body: jsonText
+          });
+          return res.ok;
+        } catch {
+          return false;
+        }
+      }
+      const root = getRootDir();
+      if (!root) return true;
+      const writable = await ensureDirPermission(root, "readwrite");
+      if (!writable) return false;
+      try {
+        const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: true });
+        for (const aid of Object.keys(data.assets)) {
+          if (!hasOwn(data.assets, aid)) continue;
+          const asset = data.assets[aid];
+          if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
+          const bytes = knowledgeAssets.bytesOf(aid);
+          if (!bytes) continue;
+          const sig = `${aid}\0${asset.file}\0${bytes.byteLength}`;
+          if (writtenAssets.has(sig)) continue;
+          await writeFileAtRelPath(kDir, asset.file, bytes);
+          writtenAssets.add(sig);
+        }
+        await writeFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME, new TextEncoder().encode(jsonText));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return { load, save };
+  }
+
   // src/ui/features/collab/collab-modal.ts
   function createCollabModal(opts) {
     const { client, dialog, toast } = opts;
@@ -21172,53 +21285,97 @@ ${annotation}` : annotation;
         toast.show("正在连接局域网协作服务…", { kind: "warn" });
         return;
       }
-      const primaryUrl = info.urls[0] || info.localUrl;
-      const qr = renderQrSvgData(primaryUrl, 2);
-      const svg = svgEl(
-        "svg",
-        {
-          class: "collab-qr-svg",
-          viewBox: `0 0 ${qr.size} ${qr.size}`,
-          width: "200",
-          height: "200",
-          role: "img",
-          "aria-label": "局域网扫码连接二维码"
-        },
-        [
-          svgEl("rect", { width: String(qr.size), height: String(qr.size), fill: "#ffffff" }),
-          svgEl("path", { d: qr.pathData, fill: "#111111" })
-        ]
-      );
+      let activeUrl = info.urls[0] || info.localUrl;
+      const qrBox = h("div", { class: "collab-qr-box" });
+      const urlRows = [];
+      const renderQr = (targetUrl) => {
+        activeUrl = targetUrl;
+        clear(qrBox);
+        const qr = renderQrSvgData(targetUrl, 4);
+        const svg = svgEl(
+          "svg",
+          {
+            class: "collab-qr-svg",
+            viewBox: `0 0 ${qr.size} ${qr.size}`,
+            width: "212",
+            height: "212",
+            role: "img",
+            "aria-label": "局域网扫码连接二维码"
+          },
+          [
+            svgEl("rect", { width: String(qr.size), height: String(qr.size), fill: "#ffffff" }),
+            svgEl("path", { d: qr.pathData, fill: "#111111" })
+          ]
+        );
+        qrBox.appendChild(svg);
+        for (const row of urlRows) {
+          row.classList.toggle("is-active", row.dataset.url === activeUrl);
+        }
+      };
       const urlList = h(
         "div",
         { class: "collab-url-list" },
-        info.urls.map(
-          (url) => h("div", { class: "collab-url-row" }, [
-            h("code", { class: "collab-url-text" }, url),
-            h(
-              "button",
-              {
-                class: "btn btn-small",
-                type: "button",
-                onclick: () => {
-                  void navigator.clipboard?.writeText(url).then(() => {
-                    toast.show("已复制局域网访问链接");
-                  });
-                }
-              },
-              "复制"
-            )
-          ])
-        )
+        info.urls.map((url) => {
+          const row = h(
+            "div",
+            {
+              class: `collab-url-row${url === activeUrl ? " is-active" : ""}`,
+              dataset: { url },
+              title: "点击切换为当前二维码地址",
+              onclick: () => renderQr(url)
+            },
+            [
+              h("code", { class: "collab-url-text" }, url),
+              h(
+                "button",
+                {
+                  class: "btn btn-small",
+                  type: "button",
+                  onclick: (ev) => {
+                    ev.stopPropagation();
+                    void navigator.clipboard?.writeText(url).then(() => {
+                      toast.show("已复制局域网访问链接");
+                    });
+                  }
+                },
+                "复制"
+              )
+            ]
+          );
+          urlRows.push(row);
+          return row;
+        })
       );
+      renderQr(activeUrl);
       await dialog.open({
         title: "局域网远程协作",
         content: [
           h("div", { class: "collab-modal-body" }, [
-            h("div", { class: "collab-qr-box" }, [svg]),
+            qrBox,
             h("div", { class: "collab-info" }, [
               h("p", { class: "dialog-text" }, `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`),
-              h("p", { class: "dialog-hint" }, "手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。"),
+              h("div", { class: "collab-token-row" }, [
+                h("span", { class: "dialog-hint" }, "手输协作口令："),
+                h("code", { class: "collab-token-badge" }, info.token),
+                h(
+                  "button",
+                  {
+                    class: "btn btn-small",
+                    type: "button",
+                    onclick: () => {
+                      void navigator.clipboard?.writeText(info.token).then(() => {
+                        toast.show("已复制协作口令");
+                      });
+                    }
+                  },
+                  "复制口令"
+                )
+              ]),
+              h(
+                "p",
+                { class: "dialog-hint" },
+                info.urls.length > 1 ? "手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。" : "手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。"
+              ),
               urlList
             ])
           ])
@@ -21515,6 +21672,53 @@ ${annotation}` : annotation;
       parentDir: currentDir,
       folderName: folderInput.value.trim()
     };
+  }
+  async function openLanAuthModal(opts) {
+    const { client, dialog, toast, onAuthenticated } = opts;
+    const input = h("input", {
+      class: "input",
+      type: "text",
+      placeholder: "请输入电脑终端或协作弹窗中显示的 8 位口令",
+      "aria-label": "局域网协作口令",
+      "data-autofocus": ""
+    });
+    const errEl = h("p", { class: "dialog-hint", style: { color: "var(--danger)" } }, "");
+    let verified = false;
+    await dialog.open({
+      title: "输入局域网协作口令",
+      content: [
+        h(
+          "p",
+          { class: "dialog-text" },
+          "当前通过局域网地址直接访问。请输入电脑终端或「协作」弹窗中的口令（也可直接用手机扫描二维码免输进入）："
+        ),
+        input,
+        errEl
+      ],
+      actions: [
+        { label: "取消", value: null },
+        { label: "验证并进入", value: "submit", primary: true }
+      ],
+      dismissValue: null,
+      onAction: async (val) => {
+        if (val !== "submit") return true;
+        const code = input.value.trim();
+        if (!code) {
+          errEl.textContent = "请输入协作口令";
+          return false;
+        }
+        const res = await client.authenticate(code);
+        if (!res.ok) {
+          errEl.textContent = res.error || "协作口令不正确";
+          return false;
+        }
+        verified = true;
+        toast.show("口令验证成功，已加入局域网协作");
+        await onAuthenticated?.();
+        return true;
+      }
+    });
+    return verified;
   }
 
   // src/ui/features/knowledge/knowledge-ui.ts
@@ -27519,6 +27723,32 @@ ${annotation}` : annotation;
   };
   var DENIED_SAVE_MESSAGE = "未授权访问应用根目录，修改未保存";
   var CORRUPT_SAVE_MESSAGE = "settings.json 格式错误，已保留原文件未覆盖，修改未保存";
+  var AUTH_SNOOZE_STORAGE_KEY = "timeline-edit.workspace.snoozeUntil";
+  function snoozeDurationMs(policy) {
+    if (policy === "24h") return 24 * 60 * 60 * 1e3;
+    if (policy === "7d") return 7 * 24 * 60 * 60 * 1e3;
+    if (policy === "30d") return 30 * 24 * 60 * 60 * 1e3;
+    return 0;
+  }
+  function readSnoozeUntil() {
+    try {
+      const raw = window.localStorage.getItem(AUTH_SNOOZE_STORAGE_KEY);
+      const n = raw ? Number(raw) : 0;
+      return Number.isFinite(n) ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+  function writeSnoozeUntil(ts) {
+    try {
+      if (ts > 0) {
+        window.localStorage.setItem(AUTH_SNOOZE_STORAGE_KEY, String(ts));
+      } else {
+        window.localStorage.removeItem(AUTH_SNOOZE_STORAGE_KEY);
+      }
+    } catch {
+    }
+  }
   function getErrorName2(err) {
     if (err && typeof err === "object" && "name" in err) {
       return String(err.name ?? "");
@@ -27562,20 +27792,26 @@ ${annotation}` : annotation;
   }
   async function validateRoot(dir) {
     if (!dir || typeof dir.getFileHandle !== "function" || typeof dir.getDirectoryHandle !== "function") {
-      throw new WorkspaceError("NOT_APP_ROOT", "请选择包含 index.html 的应用根目录（或 dist 目录）");
+      throw new WorkspaceError("NOT_APP_ROOT", "请选择程序根目录（包含 dist/index.html 或 index.html）");
+    }
+    if (typeof dir.name === "string" && dir.name.trim().toLowerCase() === "dist") {
+      throw new WorkspaceError(
+        "NOT_APP_ROOT",
+        "您选中的是 dist 子目录，请选择上一级程序根目录，以便离线模式与局域网服务共用配置与项目列表"
+      );
     }
     try {
-      await dir.getFileHandle("index.html");
+      const distSub = await dir.getDirectoryHandle("dist");
+      await distSub.getFileHandle("index.html");
       return dir;
     } catch {
       try {
-        const distSub = await dir.getDirectoryHandle("dist");
-        await distSub.getFileHandle("index.html");
+        await dir.getFileHandle("index.html");
         return dir;
       } catch {
         throw new WorkspaceError(
           "NOT_APP_ROOT",
-          "所选目录中未找到 index.html，请选择正确的应用根目录（仓库根目录或 dist/ 目录）"
+          "所选目录中未找到 index.html，请选择正确的程序根目录"
         );
       }
     }
@@ -27590,6 +27826,7 @@ ${annotation}` : annotation;
   }
   function createWorkspaceManager(opts) {
     const { toast, onSettingsChange } = opts;
+    const serverManaged = isLanServerMode() && !opts.showDirectoryPicker;
     let handle = null;
     let settings = defaultAppSettings();
     let status = "unbound";
@@ -27610,16 +27847,16 @@ ${annotation}` : annotation;
       return {
         status,
         error,
-        rootName: handle?.name ?? "",
+        rootName: serverManaged ? "服务端程序根目录" : handle?.name ?? "",
         fromCache,
-        hasHandle: handle !== null,
+        hasHandle: serverManaged || handle !== null,
         invalidSettingsFile,
         settings
       };
     }
     function syncBanner() {
       if (!bannerEl) return;
-      if (status === "ready") {
+      if (serverManaged || status === "ready") {
         bannerEl.hidden = true;
         lastBannerStatus = status;
         return;
@@ -27628,6 +27865,19 @@ ${annotation}` : annotation;
         dismissed = false;
         lastBannerStatus = status;
       }
+      if (status === "pending") {
+        const policy = settings.preferences.authPromptPolicy;
+        if (policy === "ondemand") {
+          bannerEl.hidden = true;
+          return;
+        }
+        if (policy === "24h" || policy === "7d" || policy === "30d") {
+          if (Date.now() < readSnoozeUntil()) {
+            bannerEl.hidden = true;
+            return;
+          }
+        }
+      }
       if (dismissed) {
         bannerEl.hidden = true;
         return;
@@ -27635,15 +27885,21 @@ ${annotation}` : annotation;
       const namePart = handle?.name ? `「${handle.name}」` : "";
       let message = "";
       let actionLabel = "选择应用根目录";
+      let dismissLabel = "稍后";
       switch (status) {
         case "unbound":
           message = "尚未绑定应用根目录：快捷键、字体与排版设置需要保存到根目录的 settings.json。";
           actionLabel = "选择应用根目录";
           break;
-        case "pending":
+        case "pending": {
+          const policy = settings.preferences.authPromptPolicy;
           message = `需要重新授权访问应用根目录${namePart}，以读取并保存最新设置。`;
           actionLabel = "重新授权";
+          if (policy === "24h") dismissLabel = "24小时内不再提示";
+          else if (policy === "7d") dismissLabel = "7天内不再提示";
+          else if (policy === "30d") dismissLabel = "30天内不再提示";
           break;
+        }
         case "denied":
           message = `未授权访问应用根目录${namePart}，修改未保存。`;
           actionLabel = "重新授权";
@@ -27657,6 +27913,7 @@ ${annotation}` : annotation;
       bannerEl.dataset.status = status;
       if (bannerTextEl) bannerTextEl.textContent = message;
       if (bannerActionBtn) bannerActionBtn.textContent = actionLabel;
+      if (bannerDismissBtn) bannerDismissBtn.textContent = dismissLabel;
     }
     function emit() {
       syncBanner();
@@ -27708,7 +27965,34 @@ ${annotation}` : annotation;
       await writable.close();
       return json;
     }
+    async function readFromServer() {
+      const startSeq = mutationSeq;
+      const res = await fetch("/api/settings", { credentials: "include" });
+      if (mutationSeq !== startSeq) return settings;
+      if (res.status === 401) {
+        status = "pending";
+        error = "等待局域网协作口令验证";
+        emit();
+        return settings;
+      }
+      if (!res.ok) {
+        throw new WorkspaceError("IO_ERROR", `从服务端读取 settings.json 失败（HTTP ${res.status}）`);
+      }
+      const raw = await res.json();
+      if (mutationSeq !== startSeq) return settings;
+      const resolved = normalizeAppSettings(raw);
+      await saveWorkspaceSettingsSnapshot(serializeAppSettings(resolved));
+      status = "ready";
+      error = "";
+      invalidSettingsFile = false;
+      fromCache = false;
+      applySettings(resolved, "root");
+      return resolved;
+    }
     async function readFromRoot(readOpts = {}) {
+      if (serverManaged) {
+        return readFromServer();
+      }
       if (!handle) {
         throw new WorkspaceError("NO_WORKSPACE", "尚未绑定应用根目录");
       }
@@ -27788,6 +28072,9 @@ ${annotation}` : annotation;
       return resolved;
     }
     async function bindRoot() {
+      if (serverManaged) {
+        return readFromServer();
+      }
       const picker = opts.showDirectoryPicker ?? getGlobalPicker();
       if (!picker) {
         const msg = "当前浏览器不支持目录授权，请使用 Chrome 或 Edge";
@@ -27843,6 +28130,9 @@ ${annotation}` : annotation;
       }
     }
     async function authorize() {
+      if (serverManaged) {
+        return readFromServer();
+      }
       if (!handle) {
         return bindRoot();
       }
@@ -27867,6 +28157,16 @@ ${annotation}` : annotation;
       }
     }
     async function ensureWritable(writeOpts = {}) {
+      if (serverManaged) {
+        if (status !== "ready") {
+          try {
+            await readFromServer();
+          } catch {
+            return false;
+          }
+        }
+        return status === "ready";
+      }
       const allowRequest = writeOpts.allowRequest ?? true;
       const silent = writeOpts.silent ?? false;
       if (invalidSettingsFile && status === "error") {
@@ -27888,6 +28188,46 @@ ${annotation}` : annotation;
       return true;
     }
     async function performSaveSettings(mutatorOrNext) {
+      if (serverManaged) {
+        let next2;
+        if (typeof mutatorOrNext === "function") {
+          const draft = cloneSettings(settings);
+          let result;
+          try {
+            result = await mutatorOrNext(draft);
+          } catch (err) {
+            toast.show(`保存设置失败：${getErrorMessage(err)}`, { kind: "error" });
+            return false;
+          }
+          if (result === false) return false;
+          next2 = normalizeAppSettings(draft);
+        } else {
+          next2 = normalizeAppSettings(mutatorOrNext);
+        }
+        try {
+          const res = await fetch("/api/settings", {
+            method: "PUT",
+            credentials: "include",
+            headers: { "content-type": "application/json" },
+            body: serializeAppSettings(next2)
+          });
+          if (!res.ok) {
+            toast.show("保存服务端设置失败，请检查协作连接与口令", { kind: "error" });
+            return false;
+          }
+          const savedNorm = normalizeAppSettings(await res.json());
+          await saveWorkspaceSettingsSnapshot(serializeAppSettings(savedNorm));
+          status = "ready";
+          error = "";
+          invalidSettingsFile = false;
+          fromCache = false;
+          applySettings(savedNorm, "write");
+          return true;
+        } catch (err) {
+          toast.show(`保存服务端设置失败：${getErrorMessage(err)}`, { kind: "error" });
+          return false;
+        }
+      }
       if (invalidSettingsFile && status === "error") {
         toast.show(CORRUPT_SAVE_MESSAGE, { kind: "error" });
         return false;
@@ -27990,6 +28330,10 @@ ${annotation}` : annotation;
     }
     function handleBannerDismiss() {
       dismissed = true;
+      const ms = snoozeDurationMs(settings.preferences.authPromptPolicy);
+      if (status === "pending" && ms > 0) {
+        writeSnoozeUntil(Date.now() + ms);
+      }
       syncBanner();
     }
     bannerActionBtn?.addEventListener("click", handleBannerAction);
@@ -27998,6 +28342,16 @@ ${annotation}` : annotation;
       if (initPromise) return initPromise;
       initPromise = (async () => {
         try {
+          if (serverManaged) {
+            try {
+              return await readFromServer();
+            } catch (err) {
+              status = "error";
+              error = getErrorMessage(err);
+              emit();
+              return settings;
+            }
+          }
           const snap = await loadWorkspaceSnapshot();
           let initial = defaultAppSettings();
           if (snap.settingsJson) {
@@ -28078,7 +28432,7 @@ ${annotation}` : annotation;
         return fromCache;
       },
       get rootName() {
-        return handle?.name ?? "";
+        return serverManaged ? "服务端程序根目录" : handle?.name ?? "";
       },
       get invalidSettingsFile() {
         return invalidSettingsFile;
@@ -28088,6 +28442,9 @@ ${annotation}` : annotation;
       },
       get handle() {
         return handle;
+      },
+      get isServerManaged() {
+        return serverManaged;
       }
     };
   }
@@ -28310,8 +28667,46 @@ ${annotation}` : annotation;
       }
     }
     async function verifyFromRootOne(font) {
+      if (workspace.status !== "ready") return;
+      if (workspace.isServerManaged) {
+        try {
+          const res = await fetch(`/api/fonts/${encodeURIComponent(font.file)}`, { credentials: "include" });
+          if (!res.ok) throw new Error(`服务端找不到字体文件 fonts/${font.file}`);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          const actualHash = await hashFontBytes(bytes);
+          if (font.hash && actualHash !== font.hash) {
+            throw new Error(`字体「${font.name}」文件与清单 SHA-256 哈希不符`);
+          }
+          const existing = loaded.get(font.id);
+          if (!existing || existing.hash !== actualHash || existing.face.status !== "loaded") {
+            if (existing) unload(font.id);
+            const face = await loadFontFace(font.id, bytes);
+            loaded.set(font.id, {
+              face,
+              bytes,
+              hash: font.hash || actualHash,
+              format: font.format,
+              from: "root"
+            });
+          } else if (existing.from === "cache") {
+            loaded.set(font.id, { ...existing, bytes, from: "root" });
+          }
+          missing.delete(font.id);
+          await putCachedFont({
+            id: font.id,
+            bytes,
+            hash: font.hash || actualHash,
+            format: font.format,
+            name: font.name
+          });
+        } catch (err) {
+          unload(font.id);
+          missing.set(font.id, getErrorMessage2(err) || `字体「${font.name}」无法加载`);
+        }
+        return;
+      }
       const dir = workspace.getHandle();
-      if (!dir || workspace.status !== "ready") return;
+      if (!dir) return;
       try {
         const fontsDir = await dir.getDirectoryHandle("fonts", { create: false });
         const fh = await fontsDir.getFileHandle(font.file);
@@ -28349,7 +28744,7 @@ ${annotation}` : annotation;
       }
     }
     function manifestKey(settings) {
-      return `${JSON.stringify(settings.fonts)}|${workspace.status}|${workspace.getHandle() ? "h" : "n"}`;
+      return `${JSON.stringify(settings.fonts)}|${workspace.status}|${workspace.isServerManaged ? "s" : workspace.getHandle() ? "h" : "n"}`;
     }
     function refresh(nextSettings) {
       currentSettings = nextSettings ?? currentSettings ?? workspace.getSettings();
@@ -28370,7 +28765,7 @@ ${annotation}` : annotation;
           missing.delete(id);
         }
       }
-      const isRootReady = workspace.status === "ready" && workspace.getHandle() !== null;
+      const isRootReady = workspace.status === "ready" && (workspace.isServerManaged || workspace.getHandle() !== null);
       refreshPromise = (async () => {
         await Promise.all(manifest.map((font) => restoreFromCacheOne(font)));
         if (seq !== refreshSeq) return;
@@ -28430,14 +28825,6 @@ ${annotation}` : annotation;
         }
         throw new Error("未授权访问应用根目录，修改未保存");
       }
-      const fontsDir = await workspace.ensureFontsDir();
-      if (!fontsDir) {
-        try {
-          document.fonts.delete(face);
-        } catch {
-        }
-        throw new Error("无法访问应用根目录的 fonts/ 文件夹");
-      }
       const existingFiles = workspace.getSettings().fonts.map((f) => f.file);
       const fileName = uniqueFileName(sanitizeFontFileName(originalName), existingFiles);
       const entry = {
@@ -28449,25 +28836,60 @@ ${annotation}` : annotation;
         hash,
         createdAt: (/* @__PURE__ */ new Date()).toISOString()
       };
-      try {
-        const fh = await fontsDir.getFileHandle(fileName, { create: true });
-        const writable = await fh.createWritable();
-        await writable.write(new Uint8Array(bytes));
-        await writable.close();
-      } catch (err) {
+      let fontsDir = null;
+      if (workspace.isServerManaged) {
         try {
-          document.fonts.delete(face);
-        } catch {
+          const res = await fetch(`/api/fonts?file=${encodeURIComponent(fileName)}`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "content-type": FONT_MIME_MAP[ext2] || "application/octet-stream" },
+            body: new Uint8Array(bytes)
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        } catch (err) {
+          try {
+            document.fonts.delete(face);
+          } catch {
+          }
+          throw new Error(`上传字体到服务端 fonts/${fileName} 失败：${getErrorMessage2(err)}`);
         }
-        throw new Error(`写入 fonts/${fileName} 失败：${getErrorMessage2(err)}`);
+      } else {
+        fontsDir = await workspace.ensureFontsDir();
+        if (!fontsDir) {
+          try {
+            document.fonts.delete(face);
+          } catch {
+          }
+          throw new Error("无法访问应用根目录的 fonts/ 文件夹");
+        }
+        try {
+          const fh = await fontsDir.getFileHandle(fileName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(new Uint8Array(bytes));
+          await writable.close();
+        } catch (err) {
+          try {
+            document.fonts.delete(face);
+          } catch {
+          }
+          throw new Error(`写入 fonts/${fileName} 失败：${getErrorMessage2(err)}`);
+        }
       }
       const saved = await workspace.saveSettings((draft) => {
         draft.fonts.push(entry);
       });
       if (!saved) {
-        try {
-          await fontsDir.removeEntry(fileName);
-        } catch {
+        if (workspace.isServerManaged) {
+          await fetch(`/api/fonts/${encodeURIComponent(fileName)}`, {
+            method: "DELETE",
+            credentials: "include"
+          }).catch(() => {
+          });
+        } else if (fontsDir) {
+          try {
+            await fontsDir.removeEntry(fileName);
+          } catch {
+          }
         }
         try {
           document.fonts.delete(face);
@@ -28567,13 +28989,21 @@ ${annotation}` : annotation;
         }
       });
       if (!saved) return false;
-      const fontsDir = await workspace.ensureFontsDir();
-      if (fontsDir) {
-        try {
-          await fontsDir.removeEntry(entry.file);
-        } catch (err) {
-          if (getErrorName3(err) !== "NotFoundError") {
-            console.warn("[fonts] removeEntry failed:", err);
+      if (workspace.isServerManaged) {
+        await fetch(`/api/fonts/${encodeURIComponent(entry.file)}`, {
+          method: "DELETE",
+          credentials: "include"
+        }).catch(() => {
+        });
+      } else {
+        const fontsDir = await workspace.ensureFontsDir();
+        if (fontsDir) {
+          try {
+            await fontsDir.removeEntry(entry.file);
+          } catch (err) {
+            if (getErrorName3(err) !== "NotFoundError") {
+              console.warn("[fonts] removeEntry failed:", err);
+            }
           }
         }
       }
@@ -28751,7 +29181,10 @@ ${annotation}` : annotation;
       const rootLabel = workspace.rootName ? `「${workspace.rootName}」` : "";
       let text = "";
       let btn = null;
-      if (st === "ready") {
+      if (workspace.isServerManaged && st === "ready") {
+        text = "已自动连接服务端程序根目录 · 与离线模式共用根目录 settings.json 与 fonts/";
+        workspaceBar.className = "settings-workspace is-ready";
+      } else if (st === "ready") {
         text = `已绑定应用根目录${rootLabel} · 配置保存在根目录 settings.json`;
         workspaceBar.className = "settings-workspace is-ready";
       } else if (st === "unbound") {
@@ -29744,6 +30177,34 @@ ${annotation}` : annotation;
           }
         });
       });
+      const authPromptSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "auth-prompt-policy"
+        },
+        [
+          h("option", { value: "ondemand" }, "按需静默（重开用缓存直启，仅改设置时请求授权，推荐）"),
+          h("option", { value: "24h" }, "24 小时内不再重复提示"),
+          h("option", { value: "7d" }, "7 天内不再重复提示"),
+          h("option", { value: "30d" }, "30 天内不再重复提示"),
+          h("option", { value: "always" }, "每次打开均提醒重新授权")
+        ]
+      );
+      authPromptSelect.value = prefs.authPromptPolicy;
+      authPromptSelect.addEventListener("change", () => {
+        const nextPolicy = authPromptSelect.value;
+        void savePreferenceChange(
+          (p) => {
+            p.authPromptPolicy = nextPolicy;
+          },
+          "已保存根目录授权提醒策略"
+        ).then((ok) => {
+          if (!ok) {
+            authPromptSelect.value = workspace.getSettings().preferences.authPromptPolicy;
+          }
+        });
+      });
       generalTabEl = h("div", { class: "settings-tab-body general-tab", "data-tab": "general" }, [
         h(
           "p",
@@ -29751,7 +30212,7 @@ ${annotation}` : annotation;
           "这些偏好保存在应用根目录的 settings.json，对所有新建项目与当前会话生效。"
         ),
         h("section", { class: "general-section" }, [
-          h("h3", { class: "general-section-title" }, "自动保存"),
+          h("h3", { class: "general-section-title" }, "自动保存与根目录授权"),
           h("label", { class: "check general-check" }, [
             autoSaveCheck,
             h("span", null, "启用自动保存")
@@ -29760,7 +30221,16 @@ ${annotation}` : annotation;
             "p",
             { class: "general-hint" },
             "已打开本地项目文件夹且已授权写入时，改动会在停顿约 1.5 秒后自动写回 timeline.json；尚未保存为项目文件夹时，修改会自动存入「草稿列表」。"
-          )
+          ),
+          !workspace.isServerManaged ? h("div", { class: "general-field", style: { marginTop: "10px" } }, [
+            h("span", { class: "general-field-label" }, "离线模式（file://）根目录授权提醒"),
+            authPromptSelect,
+            h(
+              "p",
+              { class: "general-hint" },
+              "浏览器关闭重开后会自动收回目录实时写入权。设为「按需静默」时，平时重开直接使用缓存配置零打扰，仅在你修改全局设置或上传字体时才请求一次授权。"
+            )
+          ]) : null
         ]),
         h("section", { class: "general-section" }, [
           h("h3", { class: "general-section-title" }, "媒体素材存储策略"),
@@ -30699,11 +31169,29 @@ ${annotation}` : annotation;
             collabBtn.hidden = false;
             collabBtn.textContent = `协作 · ${count}`;
           }
+        },
+        onAuthRequired: () => {
+          if (!lanClient) return;
+          void openLanAuthModal({
+            client: lanClient,
+            dialog,
+            toast,
+            onAuthenticated: async () => {
+              await workspace.readFromRoot();
+              const k = await knowledgeFs.load();
+              knowledgeStore.load(k);
+              controller.unfiledWorkbench?.render();
+              controller.actions.refresh();
+            }
+          });
         }
       });
       const collabModal = createCollabModal({ client: lanClient, dialog, toast });
       assets.setRemoteUrlResolver?.(
         (assetId) => hasOwn(store.project.assets, assetId) ? `/api/assets/project/${encodeURIComponent(assetId)}` : null
+      );
+      knowledgeAssets.setRemoteUrlResolver?.(
+        (assetId) => hasOwn(knowledgeStore.data.assets, assetId) ? `/api/assets/knowledge/${encodeURIComponent(assetId)}` : null
       );
       if (collabBtn) {
         collabBtn.hidden = false;

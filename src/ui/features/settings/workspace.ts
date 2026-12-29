@@ -6,7 +6,9 @@ import {
   parseAppSettingsJson,
   serializeAppSettings,
   type AppSettings,
+  type AuthPromptPolicy,
 } from '../../../core/index.ts';
+import { isLanServerMode } from '../../../platform/lan-client.ts';
 import {
   loadWorkspaceSnapshot,
   saveWorkspaceHandle,
@@ -77,6 +79,7 @@ export interface WorkspaceManager {
   readonly invalidSettingsFile: boolean;
   readonly settings: AppSettings;
   readonly handle: FileSystemDirectoryHandle | null;
+  readonly isServerManaged: boolean;
 }
 
 interface PermissionCapableDirHandle extends FileSystemDirectoryHandle {
@@ -91,6 +94,36 @@ type DirectoryPickerFn = (opts?: {
 
 const DENIED_SAVE_MESSAGE = '未授权访问应用根目录，修改未保存';
 const CORRUPT_SAVE_MESSAGE = 'settings.json 格式错误，已保留原文件未覆盖，修改未保存';
+const AUTH_SNOOZE_STORAGE_KEY = 'timeline-edit.workspace.snoozeUntil';
+
+function snoozeDurationMs(policy: AuthPromptPolicy): number {
+  if (policy === '24h') return 24 * 60 * 60 * 1000;
+  if (policy === '7d') return 7 * 24 * 60 * 60 * 1000;
+  if (policy === '30d') return 30 * 24 * 60 * 60 * 1000;
+  return 0;
+}
+
+function readSnoozeUntil(): number {
+  try {
+    const raw = window.localStorage.getItem(AUTH_SNOOZE_STORAGE_KEY);
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSnoozeUntil(ts: number): void {
+  try {
+    if (ts > 0) {
+      window.localStorage.setItem(AUTH_SNOOZE_STORAGE_KEY, String(ts));
+    } else {
+      window.localStorage.removeItem(AUTH_SNOOZE_STORAGE_KEY);
+    }
+  } catch {
+    /* 忽略受限存储异常 */
+  }
+}
 
 function getErrorName(err: unknown): string {
   if (err && typeof err === 'object' && 'name' in err) {
@@ -148,7 +181,7 @@ async function requestPermission(
   }
 }
 
-/** 校验所选目录是否为有效的应用根目录（兼容 dist/ 目录与仓库根目录） */
+/** 校验所选目录是否为有效的应用根目录（拒绝误选 dist/ 子目录，兼容含 index.html 或 dist/index.html 的根目录） */
 export async function validateRoot(
   dir: FileSystemDirectoryHandle | null | undefined
 ): Promise<FileSystemDirectoryHandle> {
@@ -157,20 +190,26 @@ export async function validateRoot(
     typeof dir.getFileHandle !== 'function' ||
     typeof dir.getDirectoryHandle !== 'function'
   ) {
-    throw new WorkspaceError('NOT_APP_ROOT', '请选择包含 index.html 的应用根目录（或 dist 目录）');
+    throw new WorkspaceError('NOT_APP_ROOT', '请选择程序根目录（包含 dist/index.html 或 index.html）');
+  }
+  if (typeof dir.name === 'string' && dir.name.trim().toLowerCase() === 'dist') {
+    throw new WorkspaceError(
+      'NOT_APP_ROOT',
+      '您选中的是 dist 子目录，请选择上一级程序根目录，以便离线模式与局域网服务共用配置与项目列表'
+    );
   }
   try {
-    await dir.getFileHandle('index.html');
+    const distSub = await dir.getDirectoryHandle('dist');
+    await distSub.getFileHandle('index.html');
     return dir;
   } catch {
     try {
-      const distSub = await dir.getDirectoryHandle('dist');
-      await distSub.getFileHandle('index.html');
+      await dir.getFileHandle('index.html');
       return dir;
     } catch {
       throw new WorkspaceError(
         'NOT_APP_ROOT',
-        '所选目录中未找到 index.html，请选择正确的应用根目录（仓库根目录或 dist/ 目录）'
+        '所选目录中未找到 index.html，请选择正确的程序根目录'
       );
     }
   }
@@ -191,6 +230,7 @@ export async function ensureFontsDir(
 /** 创建应用根目录绑定与 settings.json 读写状态机 */
 export function createWorkspaceManager(opts: WorkspaceManagerOptions): WorkspaceManager {
   const { toast, onSettingsChange } = opts;
+  const serverManaged = isLanServerMode() && !opts.showDirectoryPicker;
 
   let handle: FileSystemDirectoryHandle | null = null;
   let settings: AppSettings = defaultAppSettings();
@@ -218,9 +258,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     return {
       status,
       error,
-      rootName: handle?.name ?? '',
+      rootName: serverManaged ? '服务端程序根目录' : (handle?.name ?? ''),
       fromCache,
-      hasHandle: handle !== null,
+      hasHandle: serverManaged || handle !== null,
       invalidSettingsFile,
       settings,
     };
@@ -228,7 +268,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
   function syncBanner(): void {
     if (!bannerEl) return;
-    if (status === 'ready') {
+    if (serverManaged || status === 'ready') {
       bannerEl.hidden = true;
       lastBannerStatus = status;
       return;
@@ -239,6 +279,20 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       lastBannerStatus = status;
     }
 
+    if (status === 'pending') {
+      const policy = settings.preferences.authPromptPolicy;
+      if (policy === 'ondemand') {
+        bannerEl.hidden = true;
+        return;
+      }
+      if (policy === '24h' || policy === '7d' || policy === '30d') {
+        if (Date.now() < readSnoozeUntil()) {
+          bannerEl.hidden = true;
+          return;
+        }
+      }
+    }
+
     if (dismissed) {
       bannerEl.hidden = true;
       return;
@@ -247,16 +301,22 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     const namePart = handle?.name ? `「${handle.name}」` : '';
     let message = '';
     let actionLabel = '选择应用根目录';
+    let dismissLabel = '稍后';
 
     switch (status) {
       case 'unbound':
         message = '尚未绑定应用根目录：快捷键、字体与排版设置需要保存到根目录的 settings.json。';
         actionLabel = '选择应用根目录';
         break;
-      case 'pending':
+      case 'pending': {
+        const policy = settings.preferences.authPromptPolicy;
         message = `需要重新授权访问应用根目录${namePart}，以读取并保存最新设置。`;
         actionLabel = '重新授权';
+        if (policy === '24h') dismissLabel = '24小时内不再提示';
+        else if (policy === '7d') dismissLabel = '7天内不再提示';
+        else if (policy === '30d') dismissLabel = '30天内不再提示';
         break;
+      }
       case 'denied':
         message = `未授权访问应用根目录${namePart}，修改未保存。`;
         actionLabel = '重新授权';
@@ -271,6 +331,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     bannerEl.dataset.status = status;
     if (bannerTextEl) bannerTextEl.textContent = message;
     if (bannerActionBtn) bannerActionBtn.textContent = actionLabel;
+    if (bannerDismissBtn) bannerDismissBtn.textContent = dismissLabel;
   }
 
   function emit(): void {
@@ -334,7 +395,35 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     return json;
   }
 
+  async function readFromServer(): Promise<AppSettings> {
+    const startSeq = mutationSeq;
+    const res = await fetch('/api/settings', { credentials: 'include' });
+    if (mutationSeq !== startSeq) return settings;
+    if (res.status === 401) {
+      status = 'pending';
+      error = '等待局域网协作口令验证';
+      emit();
+      return settings;
+    }
+    if (!res.ok) {
+      throw new WorkspaceError('IO_ERROR', `从服务端读取 settings.json 失败（HTTP ${res.status}）`);
+    }
+    const raw = (await res.json()) as unknown;
+    if (mutationSeq !== startSeq) return settings;
+    const resolved = normalizeAppSettings(raw);
+    await saveWorkspaceSettingsSnapshot(serializeAppSettings(resolved));
+    status = 'ready';
+    error = '';
+    invalidSettingsFile = false;
+    fromCache = false;
+    applySettings(resolved, 'root');
+    return resolved;
+  }
+
   async function readFromRoot(readOpts: { create?: boolean } = {}): Promise<AppSettings> {
+    if (serverManaged) {
+      return readFromServer();
+    }
     if (!handle) {
       throw new WorkspaceError('NO_WORKSPACE', '尚未绑定应用根目录');
     }
@@ -421,6 +510,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   async function bindRoot(): Promise<AppSettings> {
+    if (serverManaged) {
+      return readFromServer();
+    }
     const picker = opts.showDirectoryPicker ?? getGlobalPicker();
     if (!picker) {
       const msg = '当前浏览器不支持目录授权，请使用 Chrome 或 Edge';
@@ -482,6 +574,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   async function authorize(): Promise<AppSettings> {
+    if (serverManaged) {
+      return readFromServer();
+    }
     if (!handle) {
       return bindRoot();
     }
@@ -509,6 +604,16 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   async function ensureWritable(
     writeOpts: { allowRequest?: boolean; silent?: boolean } = {}
   ): Promise<boolean> {
+    if (serverManaged) {
+      if (status !== 'ready') {
+        try {
+          await readFromServer();
+        } catch {
+          return false;
+        }
+      }
+      return status === 'ready';
+    }
     const allowRequest = writeOpts.allowRequest ?? true;
     const silent = writeOpts.silent ?? false;
 
@@ -535,6 +640,47 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   async function performSaveSettings(mutatorOrNext: AppSettings | SettingsMutator): Promise<boolean> {
+    if (serverManaged) {
+      let next: AppSettings;
+      if (typeof mutatorOrNext === 'function') {
+        const draft = cloneSettings(settings);
+        let result: boolean | void;
+        try {
+          result = await mutatorOrNext(draft);
+        } catch (err) {
+          toast.show(`保存设置失败：${getErrorMessage(err)}`, { kind: 'error' });
+          return false;
+        }
+        if (result === false) return false;
+        next = normalizeAppSettings(draft);
+      } else {
+        next = normalizeAppSettings(mutatorOrNext);
+      }
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: serializeAppSettings(next),
+        });
+        if (!res.ok) {
+          toast.show('保存服务端设置失败，请检查协作连接与口令', { kind: 'error' });
+          return false;
+        }
+        const savedNorm = normalizeAppSettings(await res.json());
+        await saveWorkspaceSettingsSnapshot(serializeAppSettings(savedNorm));
+        status = 'ready';
+        error = '';
+        invalidSettingsFile = false;
+        fromCache = false;
+        applySettings(savedNorm, 'write');
+        return true;
+      } catch (err) {
+        toast.show(`保存服务端设置失败：${getErrorMessage(err)}`, { kind: 'error' });
+        return false;
+      }
+    }
+
     // 绝不在 settings.json 损坏状态下强行覆盖用户的坏文件
     if (invalidSettingsFile && status === 'error') {
       toast.show(CORRUPT_SAVE_MESSAGE, { kind: 'error' });
@@ -652,6 +798,10 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
   function handleBannerDismiss(): void {
     dismissed = true;
+    const ms = snoozeDurationMs(settings.preferences.authPromptPolicy);
+    if (status === 'pending' && ms > 0) {
+      writeSnoozeUntil(Date.now() + ms);
+    }
     syncBanner();
   }
 
@@ -662,6 +812,16 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     if (initPromise) return initPromise;
     initPromise = (async () => {
       try {
+        if (serverManaged) {
+          try {
+            return await readFromServer();
+          } catch (err) {
+            status = 'error';
+            error = getErrorMessage(err);
+            emit();
+            return settings;
+          }
+        }
         const snap = await loadWorkspaceSnapshot();
         let initial = defaultAppSettings();
         if (snap.settingsJson) {
@@ -745,7 +905,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       return fromCache;
     },
     get rootName() {
-      return handle?.name ?? '';
+      return serverManaged ? '服务端程序根目录' : (handle?.name ?? '');
     },
     get invalidSettingsFile() {
       return invalidSettingsFile;
@@ -755,6 +915,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     },
     get handle() {
       return handle;
+    },
+    get isServerManaged() {
+      return serverManaged;
     },
   };
 }

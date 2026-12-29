@@ -33,6 +33,16 @@ export interface LanServerOptions {
   port?: number;
   host?: string;
   token?: string;
+  /** 为 true 时本机回环（127.0.0.1 / ::1）也强制校验口令；默认 false（本机免口令直连） */
+  strictLocalToken?: boolean;
+  /** 启动时自动预载入的磁盘项目文件夹路径（需包含 timeline.json） */
+  initialProjectPath?: string;
+}
+
+export interface NetworkInterfaceLike {
+  family: string | number;
+  internal: boolean;
+  address: string;
 }
 
 export interface LanServerHandle {
@@ -72,20 +82,83 @@ const MIME_MAP: Readonly<Record<string, string>> = {
 };
 
 const COOKIE_NAME = 'tl_lan_token';
+const TOKEN_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const VIRTUAL_IFACE_RE =
+  /clash|mihomo|meta|sing-box|singbox|tun|tap|wsl|vethernet|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|wireguard|bluetooth|npcap|vpn/i;
+const WIFI_IFACE_RE = /wi-fi|wifi|wlan|wireless|无线/i;
+const SAFE_FONT_FILE_RE = /^[a-zA-Z0-9._\u4e00-\u9fff-]+\.(woff2|woff|ttf|otf)$/i;
 
-function collectLanIpv4s(): string[] {
-  const result: string[] = [];
-  const nets = os.networkInterfaces();
+function generateReadableToken(len = 8): string {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += TOKEN_ALPHABET[bytes[i]! % TOKEN_ALPHABET.length]!;
+  }
+  return out;
+}
+
+function isIgnoredLanIp(ip: string): boolean {
+  // 排除 198.18.0.0/15（Clash / Sing-box TUN 虚拟网卡）、169.254.0.0/16（APIPA）、回环与未指定地址
+  if (/^198\.(18|19)\./.test(ip)) return true;
+  if (/^169\.254\./.test(ip)) return true;
+  if (/^127\./.test(ip) || ip === '0.0.0.0') return true;
+  return false;
+}
+
+function scoreLanCandidate(ifaceName: string, ip: string): number {
+  const isWifi = WIFI_IFACE_RE.test(ifaceName);
+  if (/^192\.168\./.test(ip)) return isWifi ? 100 : 90;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return isWifi ? 75 : 70;
+  if (/^10\./.test(ip)) return isWifi ? 65 : 60;
+  return isWifi ? 40 : 30;
+}
+
+/**
+ * 过滤代理/虚拟机等虚拟网卡（如 198.18.0.1 TUN、WSL、Hyper-V、Docker），
+ * 并按真实 Wi-Fi / 192.168.* 优先顺序返回可供手机平板扫码连接的局域网 IPv4 列表。
+ */
+export function filterAndSortLanInterfaces(
+  nets: Readonly<Record<string, readonly NetworkInterfaceLike[] | undefined>>
+): string[] {
+  const preferred: Array<{ ip: string; score: number }> = [];
+  const fallback: Array<{ ip: string; score: number }> = [];
+  const seen = new Set<string>();
+
   for (const name of Object.keys(nets)) {
     const addrs = nets[name];
     if (!addrs) continue;
+    const isVirtualName = VIRTUAL_IFACE_RE.test(name);
     for (const addr of addrs) {
-      if (addr.family === 'IPv4' && !addr.internal) {
-        result.push(addr.address);
+      const isIpv4 = addr.family === 'IPv4' || addr.family === 4;
+      if (!isIpv4 || addr.internal) continue;
+      const ip = addr.address;
+      if (isIgnoredLanIp(ip) || seen.has(ip)) continue;
+      seen.add(ip);
+      const score = scoreLanCandidate(name, ip);
+      if (isVirtualName) {
+        fallback.push({ ip, score });
+      } else {
+        preferred.push({ ip, score });
       }
     }
   }
-  return result;
+
+  const list = preferred.length > 0 ? preferred : fallback;
+  list.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
+  return list.map((item) => item.ip);
+}
+
+function collectLanIpv4s(): string[] {
+  return filterAndSortLanInterfaces(os.networkInterfaces());
+}
+
+function isLoopbackAddress(remoteAddress: string | undefined): boolean {
+  if (!remoteAddress) return false;
+  return (
+    remoteAddress === '127.0.0.1' ||
+    remoteAddress === '::1' ||
+    remoteAddress === '::ffff:127.0.0.1'
+  );
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -196,7 +269,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   const rootDir = path.resolve(opts.rootDir);
   const distDir = path.resolve(opts.distDir ?? path.join(rootDir, 'dist'));
   const host = opts.host ?? '0.0.0.0';
-  const token = opts.token ?? crypto.randomBytes(16).toString('hex');
+  const token = opts.token ?? generateReadableToken(8);
+  const strictLocalToken = opts.strictLocalToken === true;
 
   const store = createStore();
   let serverRev = 0;
@@ -210,17 +284,47 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       }
     }
   };
-  recordRevSnapshot(0, store.project);
   let currentProjectPath: string | null = null;
   let tempAssetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-lan-assets-'));
   const assetDiskMap = new Map<string, { filePath: string; mime: string }>();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const settingsPath = path.join(rootDir, 'settings.json');
+  const fontsDir = path.join(rootDir, 'fonts');
   const registryPath = path.join(rootDir, PROJECTS_REGISTRY_FILE);
   const knowledgeDir = path.join(rootDir, KNOWLEDGE_DIR_NAME);
   const knowledgeFile = path.join(knowledgeDir, KNOWLEDGE_FILE_NAME);
   const draftsDir = path.join(rootDir, 'drafts');
+
+  function loadProjectFromDisk(dirPath: string): { warnings: string[] } {
+    const resolved = path.resolve(dirPath);
+    const jsonPath = path.join(resolved, PROJECT_FILE_NAME);
+    if (!fs.existsSync(jsonPath)) {
+      throw new Error(`所选目录中不存在 ${PROJECT_FILE_NAME}`);
+    }
+    const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const checked = normalizeProject(raw);
+    store.load(checked.project, { unsaved: false });
+    currentProjectPath = resolved;
+    assetDiskMap.clear();
+    for (const aid of Object.keys(checked.project.assets)) {
+      const asset = checked.project.assets[aid]!;
+      if (asset.mode === 'embed' && asset.file) {
+        const fp = path.resolve(resolved, asset.file);
+        if (fp.startsWith(resolved + path.sep) && fs.existsSync(fp)) {
+          assetDiskMap.set(aid, { filePath: fp, mime: asset.mime });
+        }
+      } else if (asset.mode === 'path' && asset.path && fs.existsSync(asset.path)) {
+        assetDiskMap.set(aid, { filePath: asset.path, mime: asset.mime });
+      }
+    }
+    return { warnings: checked.warnings };
+  }
+
+  if (opts.initialProjectPath) {
+    loadProjectFromDisk(opts.initialProjectPath);
+  }
+  recordRevSnapshot(0, store.project);
 
   function readSettings(): AppSettings {
     if (!fs.existsSync(settingsPath)) return defaultAppSettings();
@@ -316,6 +420,9 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   }
 
   function isAuthorized(req: http.IncomingMessage, urlObj: URL): boolean {
+    if (!strictLocalToken && isLoopbackAddress(req.socket.remoteAddress)) {
+      return true;
+    }
     const queryToken = urlObj.searchParams.get('token');
     if (queryToken && queryToken === token) return true;
     const auth = req.headers.authorization;
@@ -433,10 +540,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   let actualPort = 0;
 
   function buildUrls(): { localUrl: string; urls: string[] } {
-    const localUrl = `http://127.0.0.1:${actualPort}/?token=${token}`;
+    const localUrl = strictLocalToken
+      ? `http://127.0.0.1:${actualPort}/?token=${token}`
+      : `http://127.0.0.1:${actualPort}/`;
     const lanIps = collectLanIpv4s();
     const urls = lanIps.map((ip) => `http://${ip}:${actualPort}/?token=${token}`);
-    if (urls.length === 0) urls.push(localUrl);
+    if (urls.length === 0) urls.push(`http://127.0.0.1:${actualPort}/?token=${token}`);
     return { localUrl, urls };
   }
 
@@ -445,10 +554,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const urlObj = new URL(rawUrl, `http://127.0.0.1:${actualPort || 3210}`);
     const pathname = decodeURIComponent(urlObj.pathname);
 
-    // 静态页面入口（/?token= 校验通过则种 Cookie）
+    // 静态页面入口（/?token= 校验通过或本机回环自动种 Cookie）
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       const qToken = urlObj.searchParams.get('token');
-      if (qToken && qToken === token) {
+      const autoLocal = !strictLocalToken && isLoopbackAddress(req.socket.remoteAddress);
+      if ((qToken && qToken === token) || autoLocal) {
         res.setHeader('set-cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/`);
       }
       const htmlPath = path.join(distDir, 'index.html');
@@ -463,6 +573,23 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         : rawHtml.replace('</head>', '  <meta name="tl-lan-server" content="1">\n</head>');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(injected);
+      return;
+    }
+
+    // 局域网手输口令登录端点（无需预持 Cookie）
+    if (pathname === '/api/auth' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody<{ token?: string }>(req);
+        const provided = typeof body.token === 'string' ? body.token.trim() : '';
+        if (!provided || provided !== token) {
+          sendJson(res, 401, { error: '协作口令不正确，请检查电脑终端或协作弹窗中的口令' });
+          return;
+        }
+        res.setHeader('set-cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/`);
+        sendJson(res, 200, { ok: true });
+      } catch {
+        sendJson(res, 400, { error: '请求格式错误' });
+      }
       return;
     }
 
@@ -512,6 +639,44 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           const norm = normalizeAppSettings(body);
           atomicWriteFileSync(settingsPath, JSON.stringify(norm, null, 2));
           sendJson(res, 200, norm);
+          return;
+        }
+      }
+
+      if (pathname === '/api/fonts' && req.method === 'POST') {
+        const rawFile = urlObj.searchParams.get('file') || '';
+        const fileName = path.basename(rawFile);
+        if (!SAFE_FONT_FILE_RE.test(fileName)) {
+          sendJson(res, 400, { error: '非法的字体文件名或格式' });
+          return;
+        }
+        const data = await readBinaryBody(req);
+        const dst = path.join(fontsDir, fileName);
+        atomicWriteFileSync(dst, data);
+        sendJson(res, 200, { ok: true, file: fileName, size: data.length });
+        return;
+      }
+
+      const fontMatch = /^\/api\/fonts\/([^/]+)$/.exec(pathname);
+      if (fontMatch) {
+        const fileName = path.basename(fontMatch[1]!);
+        if (!SAFE_FONT_FILE_RE.test(fileName)) {
+          sendJson(res, 400, { error: '非法的字体文件名' });
+          return;
+        }
+        const fp = path.resolve(fontsDir, fileName);
+        if (!fp.startsWith(fontsDir + path.sep)) {
+          sendJson(res, 400, { error: '非法路径' });
+          return;
+        }
+        if (req.method === 'GET') {
+          const ext = path.extname(fileName).toLowerCase();
+          serveFileWithRange(req, res, fp, MIME_MAP[ext] ?? 'application/octet-stream');
+          return;
+        }
+        if (req.method === 'DELETE') {
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+          sendJson(res, 200, { ok: true });
           return;
         }
       }
@@ -569,29 +734,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           sendJson(res, 400, { error: `所选目录中不存在 ${PROJECT_FILE_NAME}` });
           return;
         }
-        const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-        const checked = normalizeProject(raw);
-        store.load(checked.project, { unsaved: false });
-        currentProjectPath = dirPath;
-        assetDiskMap.clear();
-        for (const aid of Object.keys(checked.project.assets)) {
-          const asset = checked.project.assets[aid]!;
-          if (asset.mode === 'embed' && asset.file) {
-            const fp = path.resolve(dirPath, asset.file);
-            if (fp.startsWith(dirPath + path.sep) && fs.existsSync(fp)) {
-              assetDiskMap.set(aid, { filePath: fp, mime: asset.mime });
-            }
-          } else if (asset.mode === 'path' && asset.path && fs.existsSync(asset.path)) {
-            assetDiskMap.set(aid, { filePath: asset.path, mime: asset.mime });
-          }
-        }
-        upsertRegistry(dirPath, checked.project);
+        const { warnings } = loadProjectFromDisk(dirPath);
+        upsertRegistry(dirPath, store.project);
         serverRev++;
         recordRevSnapshot(serverRev, store.project);
         wsHub.broadcast(
           JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: dirPath, project: store.project })
         );
-        sendJson(res, 200, { rev: serverRev, projectPath: dirPath, project: store.project, warnings: checked.warnings });
+        sendJson(res, 200, { rev: serverRev, projectPath: dirPath, project: store.project, warnings });
         return;
       }
 

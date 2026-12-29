@@ -116,4 +116,12 @@ export type AssetStoragePolicy = (typeof ASSET_STORAGE_POLICIES)[number];
 export const DEFAULT_ASSET_STORAGE_POLICY: AssetStoragePolicy = 'threshold';
 export const DEFAULT_ASSET_THRESHOLD_MB = 50;
 
+export const AUTH_PROMPT_POLICIES = ['ondemand', '24h', '7d', '30d', 'always'] as const;
+export type AuthPromptPolicy = (typeof AUTH_PROMPT_POLICIES)[number];
+export const DEFAULT_AUTH_PROMPT_POLICY: AuthPromptPolicy = 'ondemand';
+
+export const UI_APPEARANCES = ['light', 'warm', 'dark'] as const;
+export type UiAppearance = (typeof UI_APPEARANCES)[number];
+export const DEFAULT_UI_APPEARANCE: UiAppearance = 'light';
+
 export const GLOBAL_UNFILED_ID = 'unfiled:__global__' as const;

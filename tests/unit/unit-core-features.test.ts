@@ -329,16 +329,25 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       defaultTheme: 'default',
       assetStoragePolicy: 'threshold',
       assetThresholdMb: 50,
+      authPromptPolicy: 'ondemand',
+      appearance: 'light',
+      canvasGrid: false,
     });
 
     const prefCustom = normalizeAppSettings({
       preferences: {
         assetStoragePolicy: 'ask',
         assetThresholdMb: 9999,
+        authPromptPolicy: '7d',
+        appearance: 'dark',
+        canvasGrid: true,
       },
     }).preferences;
     assert.equal(prefCustom.assetStoragePolicy, 'ask');
     assert.equal(prefCustom.assetThresholdMb, 2048);
+    assert.equal(prefCustom.authPromptPolicy, '7d');
+    assert.equal(prefCustom.appearance, 'dark');
+    assert.equal(prefCustom.canvasGrid, true);
 
     const prefAssetFallback = normalizeAppSettings({
       preferences: {
@@ -364,6 +373,9 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       defaultTheme: 'ocean',
       assetStoragePolicy: 'threshold',
       assetThresholdMb: 50,
+      authPromptPolicy: 'ondemand',
+      appearance: 'light',
+      canvasGrid: false,
     });
 
     const prefFallback = normalizeAppSettings({

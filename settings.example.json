@@ -68,6 +68,9 @@
     "defaultConnector": "curve",
     "defaultTheme": "default",
     "assetStoragePolicy": "threshold",
-    "assetThresholdMb": 50
+    "assetThresholdMb": 50,
+    "authPromptPolicy": "ondemand",
+    "appearance": "light",
+    "canvasGrid": false
   }
 }

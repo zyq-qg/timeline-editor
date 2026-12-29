@@ -290,22 +290,25 @@ export function encodeQrMatrix(text: string): QrMatrix {
     }
   }
 
-  // Apply format info
+  // Apply format info (ISO/IEC 18004 Figure 25: bit 14 = MSB, bit 0 = LSB)
   const fmt = buildFormatBits(0b01, mask);
-  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >>> i) & 1) === 1);
-  setFunc(8, 7, ((fmt >>> 6) & 1) === 1);
-  setFunc(8, 8, ((fmt >>> 7) & 1) === 1);
-  setFunc(7, 8, ((fmt >>> 8) & 1) === 1);
-  for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmt >>> i) & 1) === 1);
+  const fmtBit = (bitIndex: number): boolean => ((fmt >>> bitIndex) & 1) === 1;
+  // Copy 1: 左上水平条 bit 14..7，左上垂直条 bit 6..0
+  for (let i = 0; i <= 5; i++) setFunc(8, i, fmtBit(14 - i));
+  setFunc(8, 7, fmtBit(8));
+  setFunc(8, 8, fmtBit(7));
+  setFunc(7, 8, fmtBit(6));
+  for (let i = 0; i <= 5; i++) setFunc(5 - i, 8, fmtBit(5 - i));
 
-  for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, ((fmt >>> i) & 1) === 1);
-  for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, ((fmt >>> i) & 1) === 1);
+  // Copy 2: 左下垂直条 bit 14..8，右上水平条 bit 7..0
+  for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, fmtBit(14 - i));
+  for (let i = 0; i < 8; i++) setFunc(8, size - 8 + i, fmtBit(7 - i));
 
   return modules;
 }
 
-/** 渲染终端 UTF-8 半高块二维码 */
-export function renderQrTerminal(text: string, margin = 2): string {
+/** 渲染终端 UTF-8 半高块二维码（默认 4 模块 ISO 标准静区） */
+export function renderQrTerminal(text: string, margin = 4): string {
   const mat = encodeQrMatrix(text);
   const size = mat.length;
   const full = size + margin * 2;
@@ -331,8 +334,8 @@ export function renderQrTerminal(text: string, margin = 2): string {
   return lines.join('\n');
 }
 
-/** 生成用于前端 svgEl 渲染的 QR SVG path d 属性与边长 */
-export function renderQrSvgData(text: string, margin = 2): { size: number; pathData: string } {
+/** 生成用于前端 svgEl 渲染的 QR SVG path d 属性与边长（默认 4 模块标准静区） */
+export function renderQrSvgData(text: string, margin = 4): { size: number; pathData: string } {
   const mat = encodeQrMatrix(text);
   const n = mat.length;
   const parts: string[] = [];

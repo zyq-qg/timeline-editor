@@ -22,6 +22,8 @@ export interface LanClientApi {
   readonly rev: number;
   readonly projectPath: string | null;
   getSessionInfo(): LanSessionInfo | null;
+  authenticate(token: string): Promise<{ ok: boolean; error?: string }>;
+  reconnect(): void;
   uploadAsset(scope: 'project' | 'knowledge', id: string, file: File | Uint8Array, name: string, mime: string): Promise<{ url: string; file: string }>;
   openServerProject(diskPath: string): Promise<boolean>;
   saveServerProject(target?: string | { parentDir: string; folderName: string }): Promise<boolean>;
@@ -47,12 +49,14 @@ export function createLanClient(opts: {
   store: TimelineStore;
   onRemoteProject?: () => void;
   onPeerCount?: (count: number) => void;
+  onAuthRequired?: () => void;
 }): LanClientApi {
-  const { store, onRemoteProject, onPeerCount } = opts;
+  const { store, onRemoteProject, onPeerCount, onAuthRequired } = opts;
 
   let ws: WebSocket | null = null;
   let connected = false;
   let destroyed = false;
+  let authRequiredNotified = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let serverRev = 0;
   let lastSyncedContent: ProjectContent = structuredClone(store.content);
@@ -90,10 +94,18 @@ export function createLanClient(opts: {
     }
   }
 
-  async function fetchSession(): Promise<void> {
+  async function fetchSession(): Promise<boolean> {
     try {
       const res = await fetch('/api/session', { credentials: 'include' });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        if (!authRequiredNotified) {
+          authRequiredNotified = true;
+          onAuthRequired?.();
+        }
+        return false;
+      }
+      if (!res.ok) return false;
+      authRequiredNotified = false;
       const data = (await res.json()) as LanSessionInfo & { project: Project };
       sessionInfo = {
         rev: data.rev,
@@ -104,8 +116,9 @@ export function createLanClient(opts: {
         token: data.token,
       };
       emitInfo();
+      return true;
     } catch {
-      /* 忽略瞬态网络错误 */
+      return false;
     }
   }
 
@@ -249,7 +262,49 @@ export function createLanClient(opts: {
     }
   });
 
-  connect();
+  void fetchSession().then((ok) => {
+    if (ok && !destroyed) {
+      connect();
+    }
+  });
+
+  async function authenticate(token: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: token.trim() }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: errBody.error || '协作口令不正确' };
+      }
+      authRequiredNotified = false;
+      await fetchSession();
+      reconnect();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '无法连接到局域网服务端' };
+    }
+  }
+
+  function reconnect(): void {
+    if (destroyed) return;
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        /* 忽略 */
+      }
+      ws = null;
+    }
+    connect();
+  }
 
   async function uploadAsset(
     scope: 'project' | 'knowledge',
@@ -370,6 +425,8 @@ export function createLanClient(opts: {
       return sessionInfo?.projectPath ?? null;
     },
     getSessionInfo: () => sessionInfo,
+    authenticate,
+    reconnect,
     uploadAsset,
     openServerProject,
     saveServerProject,

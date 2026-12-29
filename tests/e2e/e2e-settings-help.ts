@@ -217,7 +217,9 @@ async function openCleanPage(): Promise<{ page: CdpPage; helper: BrowserHelper }
   if (prev) {
     await prev.evaluate(`
       if (window.TL) {
+        TL.drafts?.cancelPending?.();
         await TL.drafts?.abandonCurrent?.();
+        TL.drafts?.dispose?.();
         await TL.draftDb?.clearAll?.();
       }
       return true;

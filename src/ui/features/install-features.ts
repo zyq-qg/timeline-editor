@@ -16,6 +16,7 @@ import {
 } from '../../platform/lan-client.ts';
 import {
   createCollabModal,
+  openLanAuthModal,
   openServerProjectModal,
   pickServerSaveDirModal,
 } from './collab/index.ts';
@@ -325,11 +326,31 @@ export function installFeatures(controller: AppController): InstalledFeatures {
           collabBtn.textContent = `协作 · ${count}`;
         }
       },
+      onAuthRequired: () => {
+        if (!lanClient) return;
+        void openLanAuthModal({
+          client: lanClient,
+          dialog,
+          toast,
+          onAuthenticated: async () => {
+            await workspace.readFromRoot();
+            const k = await knowledgeFs.load();
+            knowledgeStore.load(k);
+            controller.unfiledWorkbench?.render();
+            controller.actions.refresh();
+          },
+        });
+      },
     });
     const collabModal = createCollabModal({ client: lanClient, dialog, toast });
     assets.setRemoteUrlResolver?.((assetId) =>
       hasOwn(store.project.assets, assetId)
         ? `/api/assets/project/${encodeURIComponent(assetId)}`
+        : null
+    );
+    knowledgeAssets.setRemoteUrlResolver?.((assetId) =>
+      hasOwn(knowledgeStore.data.assets, assetId)
+        ? `/api/assets/knowledge/${encodeURIComponent(assetId)}`
         : null
     );
     if (collabBtn) {

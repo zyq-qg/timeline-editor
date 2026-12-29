@@ -16,6 +16,7 @@ import {
   setOwn,
   validateShortcutBinding,
   type AssetStoragePolicy,
+  type AuthPromptPolicy,
   type ConnectorStyleId,
   type NodeThemeId,
   type ShortcutActionId,
@@ -151,7 +152,10 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     let text = '';
     let btn: { label: string; onClick: () => void } | null = null;
 
-    if (st === 'ready') {
+    if (workspace.isServerManaged && st === 'ready') {
+      text = '已自动连接服务端程序根目录 · 与离线模式共用根目录 settings.json 与 fonts/';
+      workspaceBar.className = 'settings-workspace is-ready';
+    } else if (st === 'ready') {
       text = `已绑定应用根目录${rootLabel} · 配置保存在根目录 settings.json`;
       workspaceBar.className = 'settings-workspace is-ready';
     } else if (st === 'unbound') {
@@ -1066,6 +1070,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       defaultTheme: NodeThemeId;
       assetStoragePolicy: AssetStoragePolicy;
       assetThresholdMb: number;
+      authPromptPolicy: AuthPromptPolicy;
     }) => void,
     successText: string
   ): Promise<boolean> {
@@ -1260,6 +1265,35 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       });
     });
 
+    const authPromptSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'auth-prompt-policy',
+      },
+      [
+        h('option', { value: 'ondemand' }, '按需静默（重开用缓存直启，仅改设置时请求授权，推荐）'),
+        h('option', { value: '24h' }, '24 小时内不再重复提示'),
+        h('option', { value: '7d' }, '7 天内不再重复提示'),
+        h('option', { value: '30d' }, '30 天内不再重复提示'),
+        h('option', { value: 'always' }, '每次打开均提醒重新授权'),
+      ]
+    ) as HTMLSelectElement;
+    authPromptSelect.value = prefs.authPromptPolicy;
+    authPromptSelect.addEventListener('change', () => {
+      const nextPolicy = authPromptSelect.value as AuthPromptPolicy;
+      void savePreferenceChange(
+        (p) => {
+          p.authPromptPolicy = nextPolicy;
+        },
+        '已保存根目录授权提醒策略'
+      ).then((ok) => {
+        if (!ok) {
+          authPromptSelect.value = workspace.getSettings().preferences.authPromptPolicy;
+        }
+      });
+    });
+
     generalTabEl = h('div', { class: 'settings-tab-body general-tab', 'data-tab': 'general' }, [
       h(
         'p',
@@ -1267,7 +1301,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         '这些偏好保存在应用根目录的 settings.json，对所有新建项目与当前会话生效。'
       ),
       h('section', { class: 'general-section' }, [
-        h('h3', { class: 'general-section-title' }, '自动保存'),
+        h('h3', { class: 'general-section-title' }, '自动保存与根目录授权'),
         h('label', { class: 'check general-check' }, [
           autoSaveCheck,
           h('span', null, '启用自动保存'),
@@ -1277,6 +1311,17 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
           { class: 'general-hint' },
           '已打开本地项目文件夹且已授权写入时，改动会在停顿约 1.5 秒后自动写回 timeline.json；尚未保存为项目文件夹时，修改会自动存入「草稿列表」。'
         ),
+        !workspace.isServerManaged
+          ? h('div', { class: 'general-field', style: { marginTop: '10px' } }, [
+              h('span', { class: 'general-field-label' }, '离线模式（file://）根目录授权提醒'),
+              authPromptSelect,
+              h(
+                'p',
+                { class: 'general-hint' },
+                '浏览器关闭重开后会自动收回目录实时写入权。设为「按需静默」时，平时重开直接使用缓存配置零打扰，仅在你修改全局设置或上传字体时才请求一次授权。'
+              ),
+            ])
+          : null,
       ]),
       h('section', { class: 'general-section' }, [
         h('h3', { class: 'general-section-title' }, '媒体素材存储策略'),

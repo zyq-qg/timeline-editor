@@ -22,55 +22,103 @@ export function createCollabModal(opts: {
       return;
     }
 
-    const primaryUrl = info.urls[0] || info.localUrl;
-    const qr = renderQrSvgData(primaryUrl, 2);
-    const svg = svgEl(
-      'svg',
-      {
-        class: 'collab-qr-svg',
-        viewBox: `0 0 ${qr.size} ${qr.size}`,
-        width: '200',
-        height: '200',
-        role: 'img',
-        'aria-label': '局域网扫码连接二维码',
-      },
-      [
-        svgEl('rect', { width: String(qr.size), height: String(qr.size), fill: '#ffffff' }),
-        svgEl('path', { d: qr.pathData, fill: '#111111' }),
-      ]
-    );
+    let activeUrl = info.urls[0] || info.localUrl;
+    const qrBox = h('div', { class: 'collab-qr-box' });
+    const urlRows: HTMLElement[] = [];
+
+    const renderQr = (targetUrl: string): void => {
+      activeUrl = targetUrl;
+      clear(qrBox);
+      const qr = renderQrSvgData(targetUrl, 4);
+      const svg = svgEl(
+        'svg',
+        {
+          class: 'collab-qr-svg',
+          viewBox: `0 0 ${qr.size} ${qr.size}`,
+          width: '212',
+          height: '212',
+          role: 'img',
+          'aria-label': '局域网扫码连接二维码',
+        },
+        [
+          svgEl('rect', { width: String(qr.size), height: String(qr.size), fill: '#ffffff' }),
+          svgEl('path', { d: qr.pathData, fill: '#111111' }),
+        ]
+      );
+      qrBox.appendChild(svg);
+      for (const row of urlRows) {
+        row.classList.toggle('is-active', row.dataset.url === activeUrl);
+      }
+    };
 
     const urlList = h(
       'div',
       { class: 'collab-url-list' },
-      info.urls.map((url) =>
-        h('div', { class: 'collab-url-row' }, [
-          h('code', { class: 'collab-url-text' }, url),
-          h(
-            'button',
-            {
-              class: 'btn btn-small',
-              type: 'button',
-              onclick: () => {
-                void navigator.clipboard?.writeText(url).then(() => {
-                  toast.show('已复制局域网访问链接');
-                });
+      info.urls.map((url) => {
+        const row = h(
+          'div',
+          {
+            class: `collab-url-row${url === activeUrl ? ' is-active' : ''}`,
+            dataset: { url },
+            title: '点击切换为当前二维码地址',
+            onclick: () => renderQr(url),
+          },
+          [
+            h('code', { class: 'collab-url-text' }, url),
+            h(
+              'button',
+              {
+                class: 'btn btn-small',
+                type: 'button',
+                onclick: (ev: MouseEvent) => {
+                  ev.stopPropagation();
+                  void navigator.clipboard?.writeText(url).then(() => {
+                    toast.show('已复制局域网访问链接');
+                  });
+                },
               },
-            },
-            '复制'
-          ),
-        ])
-      )
+              '复制'
+            ),
+          ]
+        );
+        urlRows.push(row);
+        return row;
+      })
     );
+
+    renderQr(activeUrl);
 
     await dialog.open<'close' | null>({
       title: '局域网远程协作',
       content: [
         h('div', { class: 'collab-modal-body' }, [
-          h('div', { class: 'collab-qr-box' }, [svg]),
+          qrBox,
           h('div', { class: 'collab-info' }, [
             h('p', { class: 'dialog-text' }, `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`),
-            h('p', { class: 'dialog-hint' }, '手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。'),
+            h('div', { class: 'collab-token-row' }, [
+              h('span', { class: 'dialog-hint' }, '手输协作口令：'),
+              h('code', { class: 'collab-token-badge' }, info.token),
+              h(
+                'button',
+                {
+                  class: 'btn btn-small',
+                  type: 'button',
+                  onclick: () => {
+                    void navigator.clipboard?.writeText(info.token).then(() => {
+                      toast.show('已复制协作口令');
+                    });
+                  },
+                },
+                '复制口令'
+              ),
+            ]),
+            h(
+              'p',
+              { class: 'dialog-hint' },
+              info.urls.length > 1
+                ? '手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。'
+                : '手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。'
+            ),
             urlList,
           ]),
         ]),
@@ -409,4 +457,63 @@ export async function pickServerSaveDirModal(opts: {
     parentDir: currentDir,
     folderName: folderInput.value.trim(),
   };
+}
+
+/**
+ * 局域网手输口令登录弹窗：
+ * 当局域网设备直接手输 http://192.168.x.x:3210 未携带 ?token= 时弹出，校验通过后自动重连协作会话。
+ */
+export async function openLanAuthModal(opts: {
+  client: LanClientApi;
+  dialog: DialogApi;
+  toast: ToastApi;
+  onAuthenticated?: () => Promise<void>;
+}): Promise<boolean> {
+  const { client, dialog, toast, onAuthenticated } = opts;
+  const input = h('input', {
+    class: 'input',
+    type: 'text',
+    placeholder: '请输入电脑终端或协作弹窗中显示的 8 位口令',
+    'aria-label': '局域网协作口令',
+    'data-autofocus': '',
+  }) as HTMLInputElement;
+  const errEl = h('p', { class: 'dialog-hint', style: { color: 'var(--danger)' } }, '');
+  let verified = false;
+
+  await dialog.open<'submit' | null>({
+    title: '输入局域网协作口令',
+    content: [
+      h(
+        'p',
+        { class: 'dialog-text' },
+        '当前通过局域网地址直接访问。请输入电脑终端或「协作」弹窗中的口令（也可直接用手机扫描二维码免输进入）：'
+      ),
+      input,
+      errEl,
+    ],
+    actions: [
+      { label: '取消', value: null },
+      { label: '验证并进入', value: 'submit', primary: true },
+    ],
+    dismissValue: null,
+    onAction: async (val) => {
+      if (val !== 'submit') return true;
+      const code = input.value.trim();
+      if (!code) {
+        errEl.textContent = '请输入协作口令';
+        return false;
+      }
+      const res = await client.authenticate(code);
+      if (!res.ok) {
+        errEl.textContent = res.error || '协作口令不正确';
+        return false;
+      }
+      verified = true;
+      toast.show('口令验证成功，已加入局域网协作');
+      await onAuthenticated?.();
+      return true;
+    },
+  });
+
+  return verified;
 }

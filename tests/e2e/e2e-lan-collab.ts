@@ -20,30 +20,55 @@ const server = await startLanServer({
   host: '127.0.0.1',
 });
 
+const strictServer = await startLanServer({
+  rootDir: tmpRoot,
+  distDir: DIST_DIR,
+  port: 0,
+  host: '127.0.0.1',
+  strictLocalToken: true,
+});
+
 const browser = await launch({});
 
 try {
   await suite.section('auth-and-range', async () => {
-    await suite.check('未携带 Token 访问 /api/session 返回 401；上传媒体支持 Range 206 流式读取', async () => {
-      const base = `http://127.0.0.1:${server.port}`;
-      const unauth = await fetch(`${base}/api/session`);
+    await suite.check('严格鉴权下未带 Token 返回 401 且支持 POST /api/auth 口令登录；默认本机 127.0.0.1 免口令直连且 Range 206 流式读取正常', async () => {
+      const strictBase = `http://127.0.0.1:${strictServer.port}`;
+      const unauth = await fetch(`${strictBase}/api/session`);
       assert.strictEqual(unauth.status, 401, '未授权访问 API 必须返回 401');
 
-      const authRes = await fetch(`${base}/api/session?token=${server.token}`);
-      assert.strictEqual(authRes.status, 200);
-      const session = (await authRes.json()) as { rev: number; project: { meta: { title: string } } };
+      const badAuth = await fetch(`${strictBase}/api/auth`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'WRONG000' }),
+      });
+      assert.strictEqual(badAuth.status, 401, '错误口令必须返回 401');
+
+      const goodAuth = await fetch(`${strictBase}/api/auth`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: strictServer.token }),
+      });
+      assert.strictEqual(goodAuth.status, 200, '正确口令 POST /api/auth 应返回 200');
+      assert.ok(goodAuth.headers.get('set-cookie')?.includes('tl_lan_token='), '登录成功应下发 HttpOnly Cookie');
+
+      // 默认模式本机回环免口令直连
+      const base = `http://127.0.0.1:${server.port}`;
+      const localRes = await fetch(`${base}/api/session`);
+      assert.strictEqual(localRes.status, 200, '默认模式下本机 127.0.0.1 应免口令直连');
+      const session = (await localRes.json()) as { rev: number; project: { meta: { title: string } } };
       assert.strictEqual(session.project.meta.title, '未命名项目');
 
       // 上传 PNG 并验证 Range 206
       const pngBytes = makePng(24, 24, [120, 180, 220]);
       const upRes = await fetch(
-        `${base}/api/assets?scope=project&id=as_lan_1&name=pic.png&mime=image/png&token=${server.token}`,
+        `${base}/api/assets?scope=project&id=as_lan_1&name=pic.png&mime=image/png`,
         { method: 'POST', body: new Uint8Array(pngBytes) }
       );
       assert.strictEqual(upRes.status, 200);
 
       const rangeRes = await fetch(
-        `${base}/api/assets/project/as_lan_1?token=${server.token}`,
+        `${base}/api/assets/project/as_lan_1`,
         { headers: { range: 'bytes=0-15' } }
       );
       assert.strictEqual(rangeRes.status, 206);
@@ -54,10 +79,11 @@ try {
   });
 
   await suite.section('realtime-sync', async () => {
-    await suite.check('双端（桌面 + 手机视口）实时同步编辑与并发合并、视图独立、跨设备媒体流式加载及服务端保存/重开', async () => {
-      const entryUrl = `http://127.0.0.1:${server.port}/?token=${server.token}`;
-      const desktop = await browser.newPage(entryUrl);
-      const mobile = await browser.newPage(entryUrl);
+    await suite.check('双端（桌面免口令 + 手机视口）工作空间自动就绪、实时同步编辑与并发合并、视图独立、跨设备媒体流式加载及服务端保存/重开', async () => {
+      const localEntryUrl = `http://127.0.0.1:${server.port}/`;
+      const mobileEntryUrl = `http://127.0.0.1:${server.port}/?token=${server.token}`;
+      const desktop = await browser.newPage(localEntryUrl);
+      const mobile = await browser.newPage(mobileEntryUrl);
       await mobile.call('Emulation.setDeviceMetricsOverride', {
         width: 390,
         height: 844,
@@ -68,6 +94,23 @@ try {
       await desktop.evaluate('await TL.readyPromise; return true;');
       await mobile.evaluate('await TL.readyPromise; return true;');
       await sleep(300);
+
+      // 服务端模式下自动连接程序根目录：status === ready 且不弹「选择应用根目录」横幅
+      const wsStatus = await desktop.evaluate<{ status: string; isServerManaged: boolean; bannerHidden: boolean; savedOk: boolean }>(`
+        const banner = document.getElementById('workspace-banner');
+        const savedOk = await TL.workspace.saveSettings((d) => { d.preferences.assetThresholdMb = 64; });
+        return {
+          status: TL.workspace.status,
+          isServerManaged: TL.workspace.isServerManaged,
+          bannerHidden: Boolean(banner?.hidden),
+          savedOk,
+        };
+      `);
+      assert.strictEqual(wsStatus.status, 'ready', '服务端模式下工作空间必须自动 ready');
+      assert.strictEqual(wsStatus.isServerManaged, true);
+      assert.strictEqual(wsStatus.bannerHidden, true, '服务端模式下绝不能弹出选择根目录横幅');
+      assert.strictEqual(wsStatus.savedOk, true, '服务端模式下设置应直接持久化到根目录 settings.json');
+      assert.strictEqual(fs.existsSync(path.join(tmpRoot, 'settings.json')), true);
 
       // 验证动态挂载了 manifest 且桌面端显示协作按钮
       const hasManifest = await desktop.evaluate<boolean>('return Boolean(document.querySelector(\'link[rel="manifest"]\'));');
@@ -214,6 +257,7 @@ try {
 } finally {
   await browser.close();
   await server.close();
+  await strictServer.close();
   try {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   } catch {

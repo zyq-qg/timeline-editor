@@ -13,6 +13,7 @@ import {
   writeFileAtRelPath,
   type DirectoryHandleLike,
 } from './fsio.ts';
+import { isLanServerMode } from './lan-client.ts';
 
 const DB_NAME = 'timeline-edit-knowledge';
 const DB_VERSION = 1;
@@ -110,6 +111,18 @@ export function createKnowledgeFs(opts: {
   const writtenAssets = new Set<string>();
 
   async function load(): Promise<KnowledgeData> {
+    if (isLanServerMode()) {
+      try {
+        const res = await fetch('/api/knowledge', { credentials: 'include' });
+        if (res.ok) {
+          const data = normalizeKnowledgeData(await res.json());
+          await idbPutJson(JSON.stringify(data));
+          return data;
+        }
+      } catch {
+        /* 回退本地缓存 */
+      }
+    }
     const root = getRootDir();
     if (root) {
       const readable = await ensureDirPermission(root, 'read');
@@ -153,6 +166,42 @@ export function createKnowledgeFs(opts: {
   async function save(data: KnowledgeData): Promise<boolean> {
     const jsonText = JSON.stringify(data, null, 2);
     await idbPutJson(jsonText);
+
+    if (isLanServerMode()) {
+      try {
+        for (const aid of Object.keys(data.assets)) {
+          if (!hasOwn(data.assets, aid)) continue;
+          const asset = data.assets[aid]!;
+          if (asset.mode !== 'embed' || !asset.file) continue;
+          const bytes = knowledgeAssets.bytesOf(aid);
+          if (!bytes) continue;
+          const sig = `lan\0${aid}\0${asset.file}\0${bytes.byteLength}`;
+          if (writtenAssets.has(sig)) continue;
+          const q = new URLSearchParams({
+            scope: 'knowledge',
+            id: aid,
+            name: asset.name || `${aid}.bin`,
+            mime: asset.mime || 'application/octet-stream',
+          });
+          const up = await fetch(`/api/assets?${q.toString()}`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': asset.mime || 'application/octet-stream' },
+            body: bytes as Uint8Array<ArrayBuffer>,
+          });
+          if (up.ok) writtenAssets.add(sig);
+        }
+        const res = await fetch('/api/knowledge', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: jsonText,
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    }
 
     const root = getRootDir();
     if (!root) return true;
