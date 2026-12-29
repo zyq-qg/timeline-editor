@@ -1,14 +1,14 @@
-/* 新版统一测试入口（v1.0 / R-14.2）：按功能域组织单元与浏览器 E2E 套件，支持最小选测与按节过滤。
+/* 统一测试入口：按功能域组织单元与浏览器 E2E 套件，支持最小选测与按节过滤。
  *
- *   node tests/run-all.ts                              # 运行所有已实现的常规套件（单元 + E2E，不含 stress）
- *   node tests/run-all.ts --list                       # 列出注册表内所有套件（未实现标为 (待实现)）
+ *   node tests/run-all.ts                              # 运行所有常规套件（单元 + E2E，不含 stress）
+ *   node tests/run-all.ts --list                       # 列出注册表内所有套件
  *   node tests/run-all.ts --only=unit-core,unit-zip    # 仅运行指定套件
- *   node tests/run-all.ts --only=e2e-canvas --section=zoom,pan
+ *   node tests/run-all.ts --only=e2e-canvas --section=zoom,connectors
  *   node tests/run-all.ts --stress                     # 额外包含低频压力套件 stress
  *   node tests/run-all.ts --log                        # 显式落盘日志到 tests/logs/run-all-<时间戳>.log
  *   node tests/run-all.ts --log=my-change              # 显式落盘日志到 tests/logs/my-change-<时间戳>.log
  *
- * 日志约定：不传 --log 绝不落盘；日志仅写入 next/tests/logs/，严禁写入 tests/ 根目录。 */
+ * 日志约定：不传 --log 绝不落盘；日志仅写入 tests/logs/，严禁写入 tests/ 根目录。 */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -38,13 +38,13 @@ const NEXT_ROOT = path.resolve(TESTS_DIR, '..');
 const LOGS_DIR = path.join(TESTS_DIR, 'logs');
 const DIST_APP_JS = path.join(NEXT_ROOT, 'dist', 'app.js');
 
-/** 按 REQUIREMENTS.md §R-14.2 定义的功能化套件注册表 */
+/** 按功能域划分的测试套件注册表（与 tests/TESTING.md 同步） */
 const SUITES: readonly SuiteDefinition[] = [
   {
     id: 'unit-core',
     kind: 'unit',
     label: '核心层单元测试（纯 Node）',
-    coverage: 'R-01, R-02, R-03, R-07.4, R-10.4, R-13.1~13.2',
+    coverage: '模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 三方合并 / 设置与快捷键',
     files: [
       'tests/unit/unit-core-store.test.ts',
       'tests/unit/unit-core-features.test.ts',
@@ -55,91 +55,91 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'unit-zip',
     kind: 'unit',
     label: 'ZIP64 流式读写单元测试（纯 Node）',
-    coverage: 'R-09.1',
+    coverage: 'ZIP64 流式读写与 Worker CRC32 校验',
     files: ['tests/unit/unit-zip.test.ts'],
   },
   {
     id: 'unit-markdown',
     kind: 'unit',
     label: 'Markdown 双向映射单元测试（纯 Node）',
-    coverage: 'R-11.1~11.4',
+    coverage: 'Markdown 双向映射、转义与断链预检',
     files: ['tests/unit/unit-markdown.test.ts'],
   },
   {
     id: 'e2e-canvas',
     kind: 'e2e',
     label: '画布渲染与视口交互 E2E',
-    coverage: 'R-04.1~04.5, R-05.2, R-05.4',
+    coverage: '纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与未归类区',
     files: ['tests/e2e/e2e-canvas.ts'],
   },
   {
     id: 'e2e-editing',
     kind: 'e2e',
     label: '节点编辑与撤销重做 E2E',
-    coverage: 'R-02.6~02.9, R-03.1~03.6, R-05.1, R-07.1~07.3',
+    coverage: '节点 CRUD、就地改名、多选、五级粘贴、分级删除、标签与菜单',
     files: ['tests/e2e/e2e-editing.ts'],
   },
   {
     id: 'e2e-dnd',
     kind: 'e2e',
     label: '拖拽重排与自动滚动画布 E2E',
-    coverage: 'R-05.3',
+    coverage: '节点与时间轴拖拽排序、防环与边缘自动滚动',
     files: ['tests/e2e/e2e-dnd.ts'],
   },
   {
     id: 'e2e-panel-focus',
     kind: 'e2e',
     label: '详情面板与输入焦点保护 E2E',
-    coverage: 'R-06.1~06.4',
+    coverage: '四态属性面板、单卡局部重绘、焦点保持与折叠输入浮标',
     files: ['tests/e2e/e2e-panel-focus.ts'],
   },
   {
     id: 'e2e-a11y-search',
     kind: 'e2e',
     label: '键盘可达性与跨页搜索 E2E',
-    coverage: 'R-05.5, R-07.4',
+    coverage: '键盘无障碍、同级挪动、快捷键作用域、居中聚焦与跨页搜索',
     files: ['tests/e2e/e2e-a11y-search.ts'],
   },
   {
     id: 'e2e-media-links',
     kind: 'e2e',
     label: '多选、跨节点链接与媒体资产 E2E',
-    coverage: 'R-08.1~08.4',
+    coverage: '媒体双模式导入与重关联、灯箱/音视频预览与四类链接',
     files: ['tests/e2e/e2e-media-links.ts'],
   },
   {
     id: 'e2e-io',
     kind: 'e2e',
     label: '文件句柄与项目读写 E2E',
-    coverage: 'R-09.2',
+    coverage: '项目打开/保存/另存为、句柄读写、拖放与安全边界',
     files: ['tests/e2e/e2e-io.ts'],
   },
   {
     id: 'e2e-drafts-merge',
     kind: 'e2e',
     label: '草稿恢复与三方合并对话框 E2E',
-    coverage: 'R-10.1~10.5',
+    coverage: '双态草稿、启动恢复、三方冲突合并、写回备份与安全边界',
     files: ['tests/e2e/e2e-drafts-merge.ts'],
   },
   {
     id: 'e2e-markdown',
     kind: 'e2e',
     label: 'Markdown 文件夹导出导入 E2E',
-    coverage: 'R-11.1~11.4',
+    coverage: 'Markdown 导出/预检/三级导入与往返还原',
     files: ['tests/e2e/e2e-markdown.ts'],
   },
   {
     id: 'e2e-print-png',
     kind: 'e2e',
     label: '打印 PDF 与整图 PNG 导出 E2E',
-    coverage: 'R-12.1~12.2',
+    coverage: '打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出',
     files: ['tests/e2e/e2e-print-png.ts'],
   },
   {
     id: 'e2e-settings-help',
     kind: 'e2e',
     label: '设置、自定义快捷键与帮助弹窗 E2E',
-    coverage: 'R-13.1~13.4',
+    coverage: '工作空间绑定、通用偏好、28 项快捷键、字体库与帮助页',
     files: ['tests/e2e/e2e-settings-help.ts'],
   },
   {

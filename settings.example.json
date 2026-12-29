@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
   "shortcuts": {
-    "project.new": "Ctrl+N",
+    "project.new": "Ctrl+Shift+P",
     "project.open": "Ctrl+O",
     "project.save": "Ctrl+S",
     "project.saveAs": "Ctrl+Shift+S",
     "drafts.open": "Ctrl+Shift+D",
     "search.open": "Ctrl+K",
+    "canvas.focus": "Ctrl+F",
     "print.open": "Ctrl+P",
     "zoom.in": "Ctrl+=",
     "zoom.out": "Ctrl+-",
@@ -60,5 +61,11 @@
   "fonts": [],
   "onboarding": {
     "helpSeen": false
+  },
+  "preferences": {
+    "autoSave": true,
+    "defaultView": "vertical",
+    "defaultConnector": "curve",
+    "defaultTheme": "default"
   }
 }
