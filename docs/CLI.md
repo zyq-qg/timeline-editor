@@ -14,7 +14,7 @@
 
 ### 1.2 配置系统 `PATH`（在电脑任意文件夹直接敲 `timeline`）
 如果你希望在任意目录的 PowerShell / CMD 中直接运行 `timeline`：
-1. 复制本仓库的完整绝对路径（例如 `D:\qgxx_workspace\timeline-edit`）；
+1. 复制本仓库的完整绝对路径（例如 `D:\qgxx_workspace\timeline-editor`）；
 2. 打开 Windows「编辑系统环境变量」→「环境变量」→ 用户变量 `Path` →「新建」→ 粘贴上述路径并保存；
 3. 重开终端，输入 `timeline --version` 即可验证生效。
 
