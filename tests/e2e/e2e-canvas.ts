@@ -1769,6 +1769,68 @@ async function runUnfiledSection(
     assert.ok(res.autoPosA && res.autoPosB && res.autoPosA.y === res.autoPosB.y, '自动整理后同行卡片应顶部对齐');
     assert.strictEqual(res.afterClearCount, 0);
   });
+
+  await suite.check('知识库第三作用域：跨项目新建不丢失、属性面板互斥切换与带图双向流转', async () => {
+    const res = await page.evaluate<{
+      kCountAfterSave: number;
+      kCountAfterReset: number;
+      panelShowsKnowledge: boolean;
+      panelShowsProject: boolean;
+      clonedHasMedia: boolean;
+      clonedChildCount: number;
+    }>(`
+      const ax = TL.store.activePage().axes[0].id;
+      const n = TL.store.addNodeToAxis(ax);
+      TL.store.setField(n, 'title', '灵感来源');
+      const c = TL.store.addChild(n);
+      TL.store.setField(c, 'title', '灵感细节');
+      const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+      const added = TL.store.addAsset({ name: 'idea.png', mime: 'image/png', mode: 'embed', size: png.length }, n);
+      TL.assets.adopt(added.id, png, 'image/png');
+
+      TL.knowledgeFeature.saveNodeToKnowledge(n);
+      const kCountAfterSave = TL.knowledgeStore.totalRootCount();
+
+      // 重置新建空白项目：知识库必须全程常驻
+      TL.store.reset();
+      TL.assets.clear();
+      const kCountAfterReset = TL.knowledgeStore.totalRootCount();
+
+      TL.unfiled.setScope('knowledge', true);
+      const knId = TL.knowledgeStore.activeCategory().rootIds[0];
+      TL.store.select(null);
+      TL.knowledgeStore.select(knId);
+      const panelShowsKnowledge = TL.knowledgeFeature.renderKnowledgePanel(document.getElementById('panel'));
+
+      // 选中项目节点时必须互斥释放知识库面板
+      const pAx = TL.store.activePage().axes[0].id;
+      const pn = TL.store.addNodeToAxis(pAx);
+      TL.store.setField(pn, 'title', '普通项目节点');
+      const panelShowsProject = !TL.knowledgeFeature.renderKnowledgePanel(document.getElementById('panel'));
+
+      // 从知识库克隆回新项目（应包含子树与媒体字节）
+      const clonedId = TL.knowledgeFeature.cloneKnowledgeToProject(knId, pAx);
+      const clonedNode = TL.store.findNode(clonedId);
+      const clonedHasMedia = Boolean(clonedNode && clonedNode.media.length === 1 && TL.assets.has(clonedNode.media[0].asset));
+      const clonedChildCount = clonedNode ? clonedNode.children.length : 0;
+
+      return {
+        kCountAfterSave,
+        kCountAfterReset,
+        panelShowsKnowledge,
+        panelShowsProject,
+        clonedHasMedia,
+        clonedChildCount,
+      };
+    `);
+
+    assert.strictEqual(res.kCountAfterSave, 1);
+    assert.strictEqual(res.kCountAfterReset, 1, '新建空白项目后知识库卡片不应丢失');
+    assert.strictEqual(res.panelShowsKnowledge, true);
+    assert.strictEqual(res.panelShowsProject, true, '选中项目节点时右侧属性面板必须切回项目节点');
+    assert.strictEqual(res.clonedHasMedia, true, '克隆回新项目应同步复制图片字节');
+    assert.strictEqual(res.clonedChildCount, 1, '克隆回新项目应保留子节点树');
+  });
 }
 
 async function main(): Promise<void> {

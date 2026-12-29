@@ -18,6 +18,7 @@ export interface ContextMenusDeps {
   requestImportMedia(nodeId: string, acceptKind?: 'image' | 'av' | 'all'): void;
   renameAxis(axisId: string): void;
   renamePage(pageId: string): void;
+  saveNodeToKnowledge?(nodeId: string): void;
 }
 
 export interface ContextMenusApi {
@@ -149,6 +150,12 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
         label: '移入游离区（项目全局）',
         onClick: () => {
           store.moveNodes(ids, 'unfiled:__global__', Number.MAX_SAFE_INTEGER);
+        },
+      },
+      {
+        label: '存入知识库',
+        onClick: () => {
+          for (const id of ids) deps.saveNodeToKnowledge?.(id);
         },
       },
       { separator: true },

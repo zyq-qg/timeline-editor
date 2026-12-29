@@ -50,6 +50,7 @@ const SUITES: readonly SuiteDefinition[] = [
       'tests/unit/unit-core-features.test.ts',
       'tests/unit/unit-core-merge.test.ts',
       'tests/unit/unit-unfiled-snap.test.ts',
+      'tests/unit/unit-knowledge.test.ts',
     ],
   },
   {

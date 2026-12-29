@@ -1017,6 +1017,10 @@ var TimelineApp = (() => {
     FORMAT: () => FORMAT,
     GLOBAL_UNFILED_ID: () => GLOBAL_UNFILED_ID,
     InvalidSettingsError: () => InvalidSettingsError,
+    KNOWLEDGE_DIR_NAME: () => KNOWLEDGE_DIR_NAME,
+    KNOWLEDGE_FILE_NAME: () => KNOWLEDGE_FILE_NAME,
+    KNOWLEDGE_FORMAT: () => KNOWLEDGE_FORMAT,
+    KNOWLEDGE_VERSION: () => KNOWLEDGE_VERSION,
     LINK_LABEL: () => LINK_LABEL,
     LINK_LABEL_RE: () => LINK_LABEL_RE,
     LINK_TYPES: () => LINK_TYPES,
@@ -1069,6 +1073,7 @@ var TimelineApp = (() => {
     canContain: () => canContain,
     classifyPasteText: () => classifyPasteText,
     cleanEntryName: () => cleanEntryName,
+    cloneKnowledgeSubtree: () => cloneKnowledgeSubtree,
     cnNum: () => cnNum,
     collectMediaRefs: () => collectMediaRefs,
     colorChoicesForTheme: () => colorChoicesForTheme,
@@ -1084,7 +1089,9 @@ var TimelineApp = (() => {
     connectorStyle: () => connectorStyle,
     containerList: () => containerList,
     createBus: () => createBus,
+    createEmptyKnowledgeData: () => createEmptyKnowledgeData,
     createEmptyNode: () => createEmptyNode,
+    createKnowledgeStore: () => createKnowledgeStore,
     createNameDeduper: () => createNameDeduper,
     createPageRecord: () => createPageRecord,
     createSlugger: () => createSlugger,
@@ -1165,6 +1172,7 @@ var TimelineApp = (() => {
     nodeThemeId: () => nodeThemeId,
     normalizeAppSettings: () => normalizeAppSettings,
     normalizeCombo: () => normalizeCombo,
+    normalizeKnowledgeData: () => normalizeKnowledgeData,
     normalizeNewlines: () => normalizeNewlines,
     normalizeProject: () => normalizeProject,
     normalizeWebTarget: () => normalizeWebTarget,
@@ -1553,8 +1561,8 @@ var TimelineApp = (() => {
   // src/core/model/tree.ts
   var MAX_TRAVERSAL_STEPS = 5e6;
   var TRAVERSAL_LIMIT_ERROR = "节点层级或数量超出安全上限，操作已中止";
-  function emptyProject(nowIso3, viewDefaults) {
-    const now = nowIso3 || (/* @__PURE__ */ new Date()).toISOString();
+  function emptyProject(nowIso4, viewDefaults) {
+    const now = nowIso4 || (/* @__PURE__ */ new Date()).toISOString();
     const pageId = uid("pg");
     const axisId = uid("ax");
     return {
@@ -3552,9 +3560,9 @@ var TimelineApp = (() => {
       if (patches.length === 0) {
         return false;
       }
-      const nowIso3 = (/* @__PURE__ */ new Date()).toISOString();
+      const nowIso4 = (/* @__PURE__ */ new Date()).toISOString();
       const [withTimestamp, tsPatches, tsInverse] = produceWithPatches(nextContent, (draft) => {
-        draft.meta.updatedAt = nowIso3;
+        draft.meta.updatedAt = nowIso4;
       });
       const fullPatches = [...patches, ...tsPatches];
       const fullInverse = [...tsInverse, ...inversePatches];
@@ -4681,6 +4689,453 @@ var TimelineApp = (() => {
     }
     const lowest = existing.reduce((m, b) => Math.max(m, b.y + b.height), padding);
     return { x: padding, y: lowest + gap };
+  }
+
+  // src/core/knowledge/knowledge-store.ts
+  var KNOWLEDGE_FORMAT = "timeline-edit-knowledge";
+  var KNOWLEDGE_VERSION = 1;
+  var KNOWLEDGE_DIR_NAME = "knowledge";
+  var KNOWLEDGE_FILE_NAME = "knowledge.json";
+  function nowIso() {
+    return (/* @__PURE__ */ new Date()).toISOString();
+  }
+  function createEmptyKnowledgeData() {
+    const c1 = "kc_ideas";
+    const c2 = "kc_lore";
+    const c3 = "kc_refs";
+    return {
+      format: KNOWLEDGE_FORMAT,
+      version: KNOWLEDGE_VERSION,
+      updatedAt: nowIso(),
+      activeCategoryId: c1,
+      categories: [
+        { id: c1, title: "灵感", rootIds: [], positions: {} },
+        { id: c2, title: "设定", rootIds: [], positions: {} },
+        { id: c3, title: "资料", rootIds: [], positions: {} }
+      ],
+      nodes: {},
+      assets: {}
+    };
+  }
+  function normalizeKnowledgeData(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return createEmptyKnowledgeData();
+    }
+    const obj = raw;
+    const nodes = {};
+    if (obj.nodes && typeof obj.nodes === "object" && !Array.isArray(obj.nodes)) {
+      const rawNodes = obj.nodes;
+      for (const id of Object.keys(rawNodes)) {
+        const rn = rawNodes[id];
+        if (!rn || typeof rn !== "object" || Array.isArray(rn)) continue;
+        const n = rn;
+        setOwn(nodes, id, {
+          id,
+          title: typeof n.title === "string" ? n.title : "",
+          body: typeof n.body === "string" ? n.body : "",
+          time: typeof n.time === "string" ? n.time : "",
+          color: typeof n.color === "string" ? n.color : "",
+          media: Array.isArray(n.media) ? n.media.filter((m) => Boolean(m && typeof m === "object")).map((m) => ({
+            asset: typeof m.asset === "string" ? m.asset : "",
+            caption: typeof m.caption === "string" ? m.caption : ""
+          })).filter((m) => m.asset) : [],
+          links: Array.isArray(n.links) ? n.links.filter((l) => Boolean(l && typeof l === "object")).map((l) => ({
+            type: l.type === "web" || l.type === "node" || l.type === "axis" || l.type === "file" ? l.type : "web",
+            target: typeof l.target === "string" ? l.target : "",
+            label: typeof l.label === "string" ? l.label : ""
+          })).filter((l) => l.target) : [],
+          children: Array.isArray(n.children) ? n.children.filter((cid) => typeof cid === "string" && Boolean(cid)) : []
+        });
+      }
+    }
+    for (const id of Object.keys(nodes)) {
+      const n = nodes[id];
+      n.children = n.children.filter((cid) => cid !== id && hasOwn(nodes, cid));
+    }
+    const assets = {};
+    if (obj.assets && typeof obj.assets === "object" && !Array.isArray(obj.assets)) {
+      const rawAssets = obj.assets;
+      for (const id of Object.keys(rawAssets)) {
+        const ra = rawAssets[id];
+        if (!ra || typeof ra !== "object" || Array.isArray(ra)) continue;
+        const a = ra;
+        const name = typeof a.name === "string" && a.name ? a.name : id;
+        const mode = a.mode === "path" ? "path" : "embed";
+        setOwn(assets, id, {
+          name,
+          mime: typeof a.mime === "string" ? a.mime : "",
+          mode,
+          path: typeof a.path === "string" ? a.path : "",
+          file: typeof a.file === "string" && a.file ? a.file : mode === "embed" ? `assets/${id}.${ext(name) || "bin"}` : ""
+        });
+      }
+    }
+    const categories = [];
+    if (Array.isArray(obj.categories)) {
+      const seenCat = /* @__PURE__ */ new Set();
+      for (const rc of obj.categories) {
+        if (!rc || typeof rc !== "object" || Array.isArray(rc)) continue;
+        const c = rc;
+        const cid = typeof c.id === "string" && c.id.trim() ? c.id.trim() : uid("kc");
+        if (seenCat.has(cid)) continue;
+        seenCat.add(cid);
+        const rootIds = Array.isArray(c.rootIds) ? c.rootIds.filter((rid) => typeof rid === "string" && hasOwn(nodes, rid)) : [];
+        const positions = {};
+        if (c.positions && typeof c.positions === "object" && !Array.isArray(c.positions)) {
+          const rp = c.positions;
+          for (const rid of rootIds) {
+            const p = rp[rid];
+            if (p && typeof p === "object" && typeof p.x === "number" && typeof p.y === "number") {
+              setOwn(positions, rid, {
+                x: Math.max(0, Math.round(p.x)),
+                y: Math.max(0, Math.round(p.y))
+              });
+            }
+          }
+        }
+        categories.push({
+          id: cid,
+          title: typeof c.title === "string" && c.title.trim() ? c.title.trim() : "未命名分类",
+          rootIds,
+          positions
+        });
+      }
+    }
+    if (categories.length === 0) {
+      return createEmptyKnowledgeData();
+    }
+    const activeCategoryId = typeof obj.activeCategoryId === "string" && categories.some((c) => c.id === obj.activeCategoryId) ? obj.activeCategoryId : categories[0].id;
+    return {
+      format: KNOWLEDGE_FORMAT,
+      version: KNOWLEDGE_VERSION,
+      updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : nowIso(),
+      activeCategoryId,
+      categories,
+      nodes,
+      assets
+    };
+  }
+  function cloneKnowledgeSubtree(sourceNodes, sourceAssets, rootId) {
+    if (!hasOwn(sourceNodes, rootId)) return null;
+    const order = [];
+    const seen = /* @__PURE__ */ new Set();
+    const stack = [rootId];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (seen.has(id) || !hasOwn(sourceNodes, id)) continue;
+      seen.add(id);
+      order.push(id);
+      const n = sourceNodes[id];
+      for (let i = n.children.length - 1; i >= 0; i--) {
+        const cid = n.children[i];
+        if (cid) stack.push(cid);
+      }
+    }
+    const idMap = /* @__PURE__ */ new Map();
+    const assetMap = /* @__PURE__ */ new Map();
+    const assetIdMap = {};
+    for (const oldId of order) idMap.set(oldId, uid("nd"));
+    const nodes = {};
+    const assets = {};
+    for (const oldId of order) {
+      const src = sourceNodes[oldId];
+      const newId = idMap.get(oldId);
+      const newMedia = src.media.map((m) => {
+        let newAssetId = assetMap.get(m.asset);
+        if (!newAssetId && hasOwn(sourceAssets, m.asset)) {
+          const orig = sourceAssets[m.asset];
+          newAssetId = uid("as");
+          assetMap.set(m.asset, newAssetId);
+          setOwn(assetIdMap, m.asset, newAssetId);
+          setOwn(assets, newAssetId, {
+            ...orig,
+            file: orig.mode === "embed" ? `assets/${newAssetId}.${ext(orig.name) || "bin"}` : ""
+          });
+        }
+        return { asset: newAssetId ?? m.asset, caption: m.caption };
+      });
+      const newLinks = src.links.filter((l) => l.type !== "axis").map((l) => l.type === "node" && idMap.has(l.target) ? { ...l, target: idMap.get(l.target) } : { ...l });
+      setOwn(nodes, newId, {
+        id: newId,
+        title: src.title,
+        body: src.body,
+        time: src.time,
+        color: src.color,
+        media: newMedia,
+        links: newLinks,
+        children: src.children.map((cid) => idMap.get(cid)).filter((v) => Boolean(v))
+      });
+    }
+    return {
+      rootId: idMap.get(rootId),
+      nodes,
+      assets,
+      assetIdMap
+    };
+  }
+  function createKnowledgeStore(initial) {
+    let data = initial ? normalizeKnowledgeData(initial) : createEmptyKnowledgeData();
+    let selectedNodeId = null;
+    const listeners = /* @__PURE__ */ new Set();
+    function emit() {
+      for (const fn of Array.from(listeners)) {
+        fn(data);
+      }
+    }
+    function mutate(recipe) {
+      data = produce(data, (draft) => {
+        recipe(draft);
+        draft.updatedAt = nowIso();
+      });
+      emit();
+    }
+    function activeCategory() {
+      return data.categories.find((c) => c.id === data.activeCategoryId) ?? data.categories[0];
+    }
+    function totalRootCount() {
+      return data.categories.reduce((sum, c) => sum + c.rootIds.length, 0);
+    }
+    function load(raw) {
+      data = normalizeKnowledgeData(raw);
+      if (selectedNodeId && !hasOwn(data.nodes, selectedNodeId)) {
+        selectedNodeId = null;
+      }
+      emit();
+    }
+    function setActiveCategory(categoryId) {
+      if (!data.categories.some((c) => c.id === categoryId)) return false;
+      mutate((draft) => {
+        draft.activeCategoryId = categoryId;
+      });
+      return true;
+    }
+    function addCategory(title) {
+      const id = uid("kc");
+      const cleanTitle = title.trim() || `分类 ${data.categories.length + 1}`;
+      mutate((draft) => {
+        draft.categories.push({ id, title: cleanTitle, rootIds: [], positions: {} });
+        draft.activeCategoryId = id;
+      });
+      return id;
+    }
+    function renameCategory(categoryId, title) {
+      const clean = title.trim();
+      if (!clean) return false;
+      if (!data.categories.some((c) => c.id === categoryId)) return false;
+      mutate((draft) => {
+        const cat = draft.categories.find((c) => c.id === categoryId);
+        if (cat) cat.title = clean;
+      });
+      return true;
+    }
+    function deleteCategory(categoryId) {
+      if (data.categories.length <= 1) return false;
+      if (!data.categories.some((c) => c.id === categoryId)) return false;
+      mutate((draft) => {
+        const target = draft.categories.find((c) => c.id === categoryId);
+        if (!target) return;
+        const stack = [...target.rootIds];
+        const dead = /* @__PURE__ */ new Set();
+        while (stack.length > 0) {
+          const id = stack.pop();
+          if (dead.has(id) || !hasOwn(draft.nodes, id)) continue;
+          dead.add(id);
+          const node = draft.nodes[id];
+          for (const cid of node.children) stack.push(cid);
+        }
+        for (const id of dead) delete draft.nodes[id];
+        draft.categories = draft.categories.filter((c) => c.id !== categoryId);
+        if (draft.activeCategoryId === categoryId) {
+          draft.activeCategoryId = draft.categories[0].id;
+        }
+        if (selectedNodeId && dead.has(selectedNodeId)) {
+          selectedNodeId = null;
+        }
+      });
+      return true;
+    }
+    function addNode(categoryId, pos) {
+      const targetCatId = categoryId || activeCategory().id;
+      const id = uid("kn");
+      mutate((draft) => {
+        const cat = draft.categories.find((c) => c.id === targetCatId) ?? draft.categories[0];
+        const newNode = {
+          id,
+          title: "",
+          body: "",
+          time: "",
+          color: "",
+          media: [],
+          links: [],
+          children: []
+        };
+        setOwn(draft.nodes, id, newNode);
+        cat.rootIds.push(id);
+        if (pos) {
+          setOwn(cat.positions, id, {
+            x: Math.max(0, Math.round(pos.x)),
+            y: Math.max(0, Math.round(pos.y))
+          });
+        }
+      });
+      selectedNodeId = id;
+      return id;
+    }
+    function setField(nodeId, field2, value) {
+      if (!hasOwn(data.nodes, nodeId)) return false;
+      mutate((draft) => {
+        const node = draft.nodes[nodeId];
+        if (node) node[field2] = value;
+      });
+      return true;
+    }
+    function deleteNode(nodeId) {
+      if (!hasOwn(data.nodes, nodeId)) return false;
+      mutate((draft) => {
+        const dead = /* @__PURE__ */ new Set();
+        const stack = [nodeId];
+        while (stack.length > 0) {
+          const id = stack.pop();
+          if (dead.has(id) || !hasOwn(draft.nodes, id)) continue;
+          dead.add(id);
+          for (const cid of draft.nodes[id].children) stack.push(cid);
+        }
+        for (const cat of draft.categories) {
+          cat.rootIds = cat.rootIds.filter((rid) => !dead.has(rid));
+          for (const rid of dead) delete cat.positions[rid];
+        }
+        for (const id of Object.keys(draft.nodes)) {
+          const n = draft.nodes[id];
+          n.children = n.children.filter((cid) => !dead.has(cid));
+        }
+        for (const id of dead) delete draft.nodes[id];
+        if (selectedNodeId && dead.has(selectedNodeId)) selectedNodeId = null;
+      });
+      return true;
+    }
+    function setPositions(categoryId, positions) {
+      if (!data.categories.some((c) => c.id === categoryId)) return false;
+      mutate((draft) => {
+        const cat = draft.categories.find((c) => c.id === categoryId);
+        if (!cat) return;
+        const allowed = new Set(cat.rootIds);
+        for (const id of Object.keys(positions)) {
+          if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+          const p = positions[id];
+          setOwn(cat.positions, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y))
+          });
+        }
+      });
+      return true;
+    }
+    function addAsset(asset, nodeId) {
+      if (!hasOwn(data.nodes, nodeId)) return false;
+      mutate((draft) => {
+        const { id, ...rest } = asset;
+        setOwn(draft.assets, id, rest);
+        const node = draft.nodes[nodeId];
+        if (node && !node.media.some((m) => m.asset === id)) {
+          node.media.push({ asset: id, caption: "" });
+        }
+      });
+      return true;
+    }
+    function importSubtree(sourceNodes, sourceAssets, rootId, categoryId, pos) {
+      if (!hasOwn(sourceNodes, rootId)) return null;
+      const targetCatId = categoryId || activeCategory().id;
+      const order = [];
+      const seen = /* @__PURE__ */ new Set();
+      const stack = [rootId];
+      while (stack.length > 0) {
+        const id = stack.pop();
+        if (seen.has(id) || !hasOwn(sourceNodes, id)) continue;
+        seen.add(id);
+        order.push(id);
+        const n = sourceNodes[id];
+        for (let i = n.children.length - 1; i >= 0; i--) {
+          const cid = n.children[i];
+          if (cid) stack.push(cid);
+        }
+      }
+      const nodeIdMap = /* @__PURE__ */ new Map();
+      const assetIdMap = {};
+      for (const oldId of order) nodeIdMap.set(oldId, uid("kn"));
+      mutate((draft) => {
+        const cat = draft.categories.find((c) => c.id === targetCatId) ?? draft.categories[0];
+        for (const oldId of order) {
+          const src = sourceNodes[oldId];
+          const newId = nodeIdMap.get(oldId);
+          const newMedia = src.media.map((m) => {
+            let newAid = hasOwn(assetIdMap, m.asset) ? assetIdMap[m.asset] : void 0;
+            if (!newAid && hasOwn(sourceAssets, m.asset)) {
+              const orig = sourceAssets[m.asset];
+              newAid = uid("ka");
+              setOwn(assetIdMap, m.asset, newAid);
+              setOwn(draft.assets, newAid, {
+                ...orig,
+                mode: orig.mode === "embed" ? "embed" : "path",
+                file: orig.mode === "embed" ? `assets/${newAid}.${ext(orig.name) || "bin"}` : ""
+              });
+            }
+            return { asset: newAid ?? m.asset, caption: m.caption };
+          });
+          setOwn(draft.nodes, newId, {
+            id: newId,
+            title: src.title,
+            body: src.body,
+            time: src.time,
+            color: src.color,
+            media: newMedia,
+            links: src.links.filter((l) => l.type !== "node" && l.type !== "axis").map((l) => ({ ...l })),
+            children: src.children.map((cid) => nodeIdMap.get(cid)).filter((v) => Boolean(v))
+          });
+        }
+        const newRootId2 = nodeIdMap.get(rootId);
+        cat.rootIds.push(newRootId2);
+        if (pos) {
+          setOwn(cat.positions, newRootId2, {
+            x: Math.max(0, Math.round(pos.x)),
+            y: Math.max(0, Math.round(pos.y))
+          });
+        }
+      });
+      const newRootId = nodeIdMap.get(rootId);
+      selectedNodeId = newRootId;
+      return { rootId: newRootId, assetIdMap };
+    }
+    return {
+      get data() {
+        return data;
+      },
+      get selectedNodeId() {
+        return selectedNodeId;
+      },
+      select(nodeId) {
+        selectedNodeId = nodeId && hasOwn(data.nodes, nodeId) ? nodeId : null;
+        emit();
+      },
+      activeCategory,
+      totalRootCount,
+      load,
+      serialize: () => JSON.stringify(data, null, 2),
+      setActiveCategory,
+      addCategory,
+      renameCategory,
+      deleteCategory,
+      addNode,
+      setField,
+      deleteNode,
+      setPositions,
+      addAsset,
+      importSubtree,
+      cloneSubtreeToProject: (rootId) => cloneKnowledgeSubtree(data.nodes, data.assets, rootId),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    };
   }
 
   // src/core/search/search.ts
@@ -6211,7 +6666,7 @@ var TimelineApp = (() => {
       const draftList = restoreDeleted(D, baseRaw, listFor(D, L, key), itemType);
       setOwn(mergedLists, key, mergeList(key, baseRaw, localList, draftList));
     }
-    const nowIso3 = (/* @__PURE__ */ new Date()).toISOString();
+    const nowIso4 = (/* @__PURE__ */ new Date()).toISOString();
     const pages = [];
     const pageIds = hasOwn(mergedLists, "pages") ? mergedLists.pages ?? [] : [];
     for (const pid of pageIds) {
@@ -6313,7 +6768,7 @@ var TimelineApp = (() => {
     const handledOrphans = /* @__PURE__ */ new Set();
     const ensureFirstPage = () => {
       if (pages.length === 0) {
-        const fallback = emptyProject(nowIso3);
+        const fallback = emptyProject(nowIso4);
         pages.push(...fallback.pages);
         warnings.push("合并后没有任何页面，已自动补一个空页面");
       }
@@ -6434,8 +6889,8 @@ var TimelineApp = (() => {
       version: VERSION,
       meta: {
         title: projectTitle,
-        createdAt: local.meta.createdAt || draft.meta.createdAt || nowIso3,
-        updatedAt: nowIso3
+        createdAt: local.meta.createdAt || draft.meta.createdAt || nowIso4,
+        updatedAt: nowIso4
       },
       viewState,
       assets,
@@ -11245,6 +11700,12 @@ ${annotation}` : annotation;
           label: "移入游离区（项目全局）",
           onClick: () => {
             store.moveNodes(ids, "unfiled:__global__", Number.MAX_SAFE_INTEGER);
+          }
+        },
+        {
+          label: "存入知识库",
+          onClick: () => {
+            for (const id of ids) deps.saveNodeToKnowledge?.(id);
           }
         },
         { separator: true },
@@ -17897,7 +18358,8 @@ ${annotation}` : annotation;
         }
       },
       renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
-      renamePage: (pageId) => tabs.startRename(pageId)
+      renamePage: (pageId) => tabs.startRename(pageId),
+      saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId)
     });
     const hooks = {
       onDeleteNodes: deleteNodesWithConfirm,
@@ -18062,7 +18524,9 @@ ${annotation}` : annotation;
         unfiledWorkbench?.syncSelectionClasses();
         topbarStatus.render(nextInfo);
         const snap = focusKeeper.capture();
-        panel.render();
+        if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
+          panel.render();
+        }
         focusKeeper.restore(snap);
         focusKeeper.syncTypingHint();
         if (topbarPopovers.isOpen) {
@@ -18076,7 +18540,9 @@ ${annotation}` : annotation;
       topbarStatus.render(nextInfo);
       if (nextInfo.origin !== "panel" || nextInfo.field === "color") {
         const snap = focusKeeper.capture();
-        panel.render();
+        if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
+          panel.render();
+        }
         focusKeeper.restore(snap);
       }
       focusKeeper.syncTypingHint();
@@ -19796,14 +20262,12 @@ ${annotation}` : annotation;
   }
   var draftDb = createDraftDb();
 
-  // src/platform/project-registry.ts
-  var PROJECTS_REGISTRY_SCHEMA_VERSION = 1;
-  var DB_NAME3 = "timeline-edit-project-registry";
+  // src/platform/knowledge-fs.ts
+  var DB_NAME3 = "timeline-edit-knowledge";
   var DB_VERSION3 = 1;
-  var STORE_ENTRIES = "entries";
-  var STORE_HANDLES = "handles";
-  var memEntries = /* @__PURE__ */ new Map();
-  var memHandles2 = /* @__PURE__ */ new Map();
+  var STORE_KV = "kv";
+  var KEY_DATA = "knowledgeJson";
+  var memJson = null;
   var dbPromise2 = null;
   function hasIndexedDb2() {
     try {
@@ -19819,9 +20283,715 @@ ${annotation}` : annotation;
         reject(new Error("IndexedDB 不可用"));
         return;
       }
+      const req = indexedDB.open(DB_NAME3, DB_VERSION3);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_KV)) {
+          db.createObjectStore(STORE_KV, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          dbPromise2 = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise2 = null;
+        reject(req.error ?? new Error("打开知识库缓存失败"));
+      };
+    });
+    return dbPromise2;
+  }
+  async function idbGetJson() {
+    if (memJson !== null) return memJson;
+    if (!hasIndexedDb2()) return null;
+    try {
+      const db = await openDb2();
+      const rec = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_KV, "readonly");
+        const req = tx.objectStore(STORE_KV).get(KEY_DATA);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error ?? new Error("读取知识库缓存失败"));
+      });
+      return typeof rec?.value === "string" ? rec.value : null;
+    } catch {
+      return null;
+    }
+  }
+  async function idbPutJson(json) {
+    memJson = json;
+    if (!hasIndexedDb2()) return;
+    try {
+      const db = await openDb2();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_KV, "readwrite");
+        tx.objectStore(STORE_KV).put({ key: KEY_DATA, value: json });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error("写入知识库缓存失败"));
+      });
+    } catch {
+    }
+  }
+  function createKnowledgeFs(opts) {
+    const { getRootDir, knowledgeAssets } = opts;
+    const writtenAssets = /* @__PURE__ */ new Set();
+    async function load() {
+      const root = getRootDir();
+      if (root) {
+        const readable = await ensureDirPermission(root, "read");
+        if (readable) {
+          try {
+            const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: false });
+            const bytes = await readFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME);
+            const jsonText = new TextDecoder("utf-8").decode(bytes);
+            const data = normalizeKnowledgeData(JSON.parse(jsonText));
+            await idbPutJson(JSON.stringify(data));
+            for (const aid of Object.keys(data.assets)) {
+              if (!hasOwn(data.assets, aid)) continue;
+              const asset = data.assets[aid];
+              if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
+              try {
+                const ab = await readFileAtRelPath(kDir, asset.file);
+                knowledgeAssets.adopt(aid, ab, asset.mime);
+                writtenAssets.add(`${aid}\0${asset.file}\0${ab.byteLength}`);
+              } catch {
+              }
+            }
+            return data;
+          } catch {
+          }
+        }
+      }
+      const cached = await idbGetJson();
+      if (!cached) {
+        return normalizeKnowledgeData(null);
+      }
+      try {
+        return normalizeKnowledgeData(JSON.parse(cached));
+      } catch {
+        return normalizeKnowledgeData(null);
+      }
+    }
+    async function save(data) {
+      const jsonText = JSON.stringify(data, null, 2);
+      await idbPutJson(jsonText);
+      const root = getRootDir();
+      if (!root) return true;
+      const writable = await ensureDirPermission(root, "readwrite");
+      if (!writable) return false;
+      try {
+        const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: true });
+        for (const aid of Object.keys(data.assets)) {
+          if (!hasOwn(data.assets, aid)) continue;
+          const asset = data.assets[aid];
+          if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
+          const bytes = knowledgeAssets.bytesOf(aid);
+          if (!bytes) continue;
+          const sig = `${aid}\0${asset.file}\0${bytes.byteLength}`;
+          if (writtenAssets.has(sig)) continue;
+          await writeFileAtRelPath(kDir, asset.file, bytes);
+          writtenAssets.add(sig);
+        }
+        await writeFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME, new TextEncoder().encode(jsonText));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return { load, save };
+  }
+
+  // src/ui/features/knowledge/knowledge-ui.ts
+  function createKnowledgeFeature(opts) {
+    const {
+      knowledgeStore,
+      knowledgeFs,
+      knowledgeAssets,
+      projectStore,
+      projectAssets,
+      canvasEl,
+      dialog,
+      toast,
+      onKnowledgeSelectionChanged,
+      onRefreshWorkbench
+    } = opts;
+    let saveTimer = null;
+    function scheduleSave() {
+      if (saveTimer !== null) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        void knowledgeFs.save(knowledgeStore.data);
+      }, 500);
+    }
+    const unsub = knowledgeStore.subscribe(() => {
+      scheduleSave();
+    });
+    function patchCardDom(nodeId) {
+      const node = knowledgeStore.data.nodes[nodeId];
+      if (!node) return;
+      const item = document.querySelector(`.knowledge-item[data-knowledge-node-id="${nodeId}"]`);
+      if (!item) return;
+      const titleEl = item.querySelector(".node-title");
+      if (titleEl) {
+        titleEl.textContent = node.title || "未命名知识卡片";
+        titleEl.classList.toggle("is-empty", !node.title);
+      }
+      const bodyEl = item.querySelector(".node-body");
+      if (node.body) {
+        if (bodyEl) {
+          bodyEl.textContent = node.body.slice(0, 120);
+        } else {
+          const card = item.querySelector(".knowledge-card");
+          const actions = card?.querySelector(".knowledge-card-actions") ?? null;
+          if (card) card.insertBefore(h("div", { class: "node-body" }, node.body.slice(0, 120)), actions);
+        }
+      } else if (bodyEl) {
+        bodyEl.remove();
+      }
+    }
+    function saveNodeToKnowledge(nodeId, categoryId, pos) {
+      const node = projectStore.findNode(nodeId);
+      if (!node) return false;
+      const res = knowledgeStore.importSubtree(
+        projectStore.content.nodes,
+        projectStore.content.assets,
+        nodeId,
+        categoryId,
+        pos
+      );
+      if (!res) return false;
+      for (const oldAid of Object.keys(res.assetIdMap)) {
+        const newAid = res.assetIdMap[oldAid];
+        const bytes = projectAssets.bytesOf(oldAid);
+        const asset = knowledgeStore.data.assets[newAid];
+        if (bytes && asset) {
+          knowledgeAssets.adopt(newAid, bytes, asset.mime);
+        }
+      }
+      const cat = knowledgeStore.activeCategory();
+      onRefreshWorkbench();
+      toast.show(`已将「${node.title || "未命名节点"}」存入知识库 · ${cat.title}`);
+      return true;
+    }
+    function cloneKnowledgeToProject(knowledgeNodeId, targetContainerId, pos) {
+      const bundle = knowledgeStore.cloneSubtreeToProject(knowledgeNodeId);
+      if (!bundle) return null;
+      for (const oldAid of Object.keys(bundle.assetIdMap)) {
+        const newAid = bundle.assetIdMap[oldAid];
+        const meta = bundle.assets[newAid];
+        const bytes = knowledgeAssets.bytesOf(oldAid);
+        if (bytes && meta) {
+          projectAssets.adopt(newAid, bytes, meta.mime);
+        }
+      }
+      const containerId = targetContainerId || projectStore.unfiledId(projectStore.activePage().id);
+      const rootSrc = bundle.nodes[bundle.rootId];
+      const rootNewId = containerId === "unfiled:__global__" ? projectStore.addGlobalUnfiled(pos) : containerId.startsWith("unfiled:") ? projectStore.addUnfiled(containerId.slice("unfiled:".length), pos) : projectStore.addNodeToAxis(containerId);
+      if (!rootNewId) return null;
+      const applyNodeContent = (targetId, src) => {
+        projectStore.setField(targetId, "title", src.title, "action");
+        projectStore.setField(targetId, "body", src.body, "action");
+        projectStore.setField(targetId, "time", src.time, "action");
+        if (src.color) projectStore.setField(targetId, "color", src.color, "action");
+        for (const m of src.media) {
+          const assetMeta = bundle.assets[m.asset];
+          if (assetMeta) {
+            projectStore.addAsset({ id: m.asset, ...assetMeta }, targetId);
+          }
+        }
+        for (const link2 of src.links) {
+          if (link2.type === "web" || link2.type === "file") {
+            projectStore.addLink(targetId, link2);
+          }
+        }
+      };
+      projectStore.batch("从知识库复制到项目", () => {
+        const stack = [{ srcId: bundle.rootId, dstId: rootNewId }];
+        const seen = /* @__PURE__ */ new Set();
+        while (stack.length > 0) {
+          const { srcId, dstId } = stack.pop();
+          if (seen.has(srcId) || !hasOwn(bundle.nodes, srcId)) continue;
+          seen.add(srcId);
+          const src = bundle.nodes[srcId];
+          applyNodeContent(dstId, src);
+          for (const cid of src.children) {
+            const childDstId = projectStore.addChild(dstId);
+            if (childDstId) {
+              stack.push({ srcId: cid, dstId: childDstId });
+            }
+          }
+        }
+      });
+      toast.show(`已将「${rootSrc.title || "未命名节点"}」复制到当前项目`);
+      return rootNewId;
+    }
+    function promptCategoryTitle(title, defaultValue = "", placeholder = "") {
+      const input = h("input", {
+        class: "input",
+        type: "text",
+        value: defaultValue,
+        placeholder,
+        "data-autofocus": ""
+      });
+      return dialog.open({
+        title,
+        content: [input],
+        actions: [
+          { label: "取消", value: false },
+          { label: "确定", value: true, primary: true }
+        ],
+        dismissValue: false
+      }).then((ok) => ok ? input.value.trim() || null : null);
+    }
+    function renderToolbarExtra() {
+      const bar = h("div", { class: "knowledge-cat-bar", role: "tablist", "aria-label": "知识库分类" });
+      const activeId = knowledgeStore.activeCategory().id;
+      for (const cat of knowledgeStore.data.categories) {
+        const isActive = cat.id === activeId;
+        const chip = h(
+          "button",
+          {
+            class: `knowledge-cat-chip${isActive ? " is-active" : ""}`,
+            type: "button",
+            role: "tab",
+            "aria-selected": String(isActive),
+            dataset: { categoryId: cat.id },
+            title: "点击切换分类；双击重命名；右键删除",
+            onclick: () => {
+              knowledgeStore.setActiveCategory(cat.id);
+              onRefreshWorkbench();
+              onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+            },
+            ondblclick: () => {
+              void promptCategoryTitle("重命名知识库分类", cat.title, "输入分类名称").then((val) => {
+                if (val) {
+                  knowledgeStore.renameCategory(cat.id, val);
+                  onRefreshWorkbench();
+                }
+              });
+            },
+            oncontextmenu: (ev) => {
+              ev.preventDefault();
+              if (knowledgeStore.data.categories.length <= 1) {
+                toast.show("至少需要保留一个知识库分类", { kind: "warn" });
+                return;
+              }
+              void dialog.confirm({
+                title: `删除分类「${cat.title}」？`,
+                message: cat.rootIds.length > 0 ? `该分类下有 ${cat.rootIds.length} 张知识卡片，删除后将一并移除。` : "确定删除此空分类吗？",
+                okLabel: "删除",
+                cancelLabel: "取消",
+                danger: true
+              }).then((ok) => {
+                if (!ok) return;
+                knowledgeStore.deleteCategory(cat.id);
+                onRefreshWorkbench();
+                onKnowledgeSelectionChanged(null);
+              });
+            }
+          },
+          `${cat.title} (${cat.rootIds.length})`
+        );
+        bar.appendChild(chip);
+      }
+      bar.appendChild(
+        h(
+          "button",
+          {
+            class: "btn btn-small knowledge-add-cat-btn",
+            type: "button",
+            "data-action": "add-knowledge-cat",
+            onclick: () => {
+              void promptCategoryTitle("新建知识库分类", "", "例如：人物设定、灵感碎片、历史资料").then((val) => {
+                if (val) {
+                  knowledgeStore.addCategory(val);
+                  onRefreshWorkbench();
+                }
+              });
+            }
+          },
+          "＋ 分类"
+        )
+      );
+      return bar;
+    }
+    function renderBoard(stageEl, guidesEl, onSelect) {
+      const cat = knowledgeStore.activeCategory();
+      if (cat.rootIds.length === 0) {
+        stageEl.appendChild(
+          h(
+            "div",
+            { class: "unfiled-empty" },
+            `知识库「${cat.title}」为空：跨项目常驻保存在应用根目录 knowledge/。可点击「＋ 新建游离节点」或右键节点「存入知识库」。`
+          )
+        );
+        return;
+      }
+      const measurePeers = (excludeId) => {
+        const out = [];
+        const items = stageEl.querySelectorAll(":scope > .knowledge-item");
+        for (let i = 0; i < items.length; i++) {
+          const el = items[i];
+          const id = el.dataset.knowledgeNodeId || "";
+          if (!id || id === excludeId) continue;
+          out.push({
+            id,
+            x: parseFloat(el.style.left) || 0,
+            y: parseFloat(el.style.top) || 0,
+            width: Math.max(el.offsetWidth, 120),
+            height: Math.max(el.offsetHeight, 44)
+          });
+        }
+        return out;
+      };
+      const drawGuides = (guides) => {
+        clear(guidesEl);
+        for (const g of guides) {
+          guidesEl.appendChild(
+            svgEl(
+              "line",
+              g.orientation === "v" ? { x1: String(g.coord + 0.5), y1: String(Math.max(0, g.from)), x2: String(g.coord + 0.5), y2: String(Math.max(0, g.to)), class: `snap-guide snap-guide-${g.kind}` } : { x1: String(Math.max(0, g.from)), y1: String(g.coord + 0.5), x2: String(Math.max(0, g.to)), y2: String(g.coord + 0.5), class: `snap-guide snap-guide-${g.kind}` }
+            )
+          );
+        }
+      };
+      const placed = [];
+      cat.rootIds.forEach((nid, index) => {
+        const node = knowledgeStore.data.nodes[nid];
+        if (!node) return;
+        const savedPos = hasOwn(cat.positions, nid) ? cat.positions[nid] : void 0;
+        const pos = savedPos ?? findNextFreeSlot(placed, 190, 78, 860, 20, 20);
+        placed.push({ id: nid, x: pos.x, y: pos.y, width: 190, height: 78 });
+        const selected = knowledgeStore.selectedNodeId === nid;
+        const cardColor = node.color || branchColor(index, projectStore.viewState.theme);
+        const thumbNodes = [];
+        for (const m of node.media) {
+          const asset = hasOwn(knowledgeStore.data.assets, m.asset) ? knowledgeStore.data.assets[m.asset] : void 0;
+          const url = knowledgeAssets.urlOf(m.asset);
+          if (asset && url && mediaKind(asset.mime) === "image") {
+            thumbNodes.push(h("img", { class: "knowledge-card-thumb", src: url, alt: m.caption || asset.name }));
+          }
+        }
+        const cardEl = h(
+          "div",
+          {
+            class: `node-card knowledge-card${selected ? " is-selected is-primary" : ""}`,
+            style: { "--branch": cardColor, "--card-bg": cardColor, "--card-fg": "#fff" },
+            onclick: (ev) => {
+              ev.stopPropagation();
+              projectStore.select(null);
+              knowledgeStore.select(nid);
+              onSelect(nid);
+              onRefreshWorkbench();
+              onKnowledgeSelectionChanged(nid);
+            }
+          },
+          [
+            h("div", { class: `node-title${node.title ? "" : " is-empty"}` }, node.title || "未命名知识卡片"),
+            node.body ? h("div", { class: "node-body" }, node.body.slice(0, 120)) : null,
+            thumbNodes.length > 0 ? h("div", { class: "knowledge-card-thumbs" }, thumbNodes) : null,
+            h("div", { class: "knowledge-card-actions" }, [
+              h(
+                "button",
+                {
+                  class: "btn btn-small",
+                  type: "button",
+                  title: "复制此卡片及子卡片到当前项目（保留知识库原件）",
+                  onclick: (ev) => {
+                    ev.stopPropagation();
+                    cloneKnowledgeToProject(nid);
+                  }
+                },
+                "复制到项目"
+              ),
+              h(
+                "button",
+                {
+                  class: "btn btn-small btn-danger",
+                  type: "button",
+                  onclick: (ev) => {
+                    ev.stopPropagation();
+                    knowledgeStore.deleteNode(nid);
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  }
+                },
+                "删除"
+              )
+            ])
+          ]
+        );
+        const itemEl = h(
+          "div",
+          {
+            class: "unfiled-item knowledge-item",
+            dataset: { knowledgeNodeId: nid },
+            style: { left: `${pos.x}px`, top: `${pos.y}px` }
+          },
+          [cardEl]
+        );
+        let pid = null;
+        let sx = 0;
+        let sy = 0;
+        let ol = 0;
+        let ot = 0;
+        let moved = false;
+        let lastPos = pos;
+        itemEl.addEventListener("pointerdown", (ev) => {
+          if (ev.button !== 0 || ev.pointerType === "touch") return;
+          if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea")) return;
+          pid = ev.pointerId;
+          sx = ev.clientX;
+          sy = ev.clientY;
+          ol = parseFloat(itemEl.style.left) || 20;
+          ot = parseFloat(itemEl.style.top) || 20;
+          moved = false;
+          lastPos = { x: ol, y: ot };
+          try {
+            itemEl.setPointerCapture(ev.pointerId);
+          } catch {
+          }
+        });
+        itemEl.addEventListener("pointermove", (ev) => {
+          if (pid === null || ev.pointerId !== pid) return;
+          const dx = ev.clientX - sx;
+          const dy = ev.clientY - sy;
+          if (!moved && Math.hypot(dx, dy) < 4) return;
+          moved = true;
+          itemEl.classList.add("is-dragging-freeform");
+          const cRect = canvasEl.getBoundingClientRect();
+          const overCanvas = ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom;
+          canvasEl.classList.toggle("is-drop-from-unfiled", overCanvas);
+          const snap = computeFreeformSnap(
+            { x: ol + dx, y: ot + dy, width: Math.max(itemEl.offsetWidth, 120), height: Math.max(itemEl.offsetHeight, 44) },
+            measurePeers(nid),
+            { disableSnap: ev.altKey }
+          );
+          lastPos = { x: snap.x, y: snap.y };
+          itemEl.style.left = `${snap.x}px`;
+          itemEl.style.top = `${snap.y}px`;
+          drawGuides(overCanvas ? [] : snap.guides);
+        });
+        const finish = (ev) => {
+          if (pid === null || ev.pointerId !== pid) return;
+          const wasMoved = moved;
+          pid = null;
+          moved = false;
+          itemEl.classList.remove("is-dragging-freeform");
+          canvasEl.classList.remove("is-drop-from-unfiled");
+          drawGuides([]);
+          try {
+            itemEl.releasePointerCapture(ev.pointerId);
+          } catch {
+          }
+          if (!wasMoved) return;
+          const cRect = canvasEl.getBoundingClientRect();
+          if (ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom) {
+            const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+            const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
+            const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
+            if (axisId) {
+              cloneKnowledgeToProject(nid, axisId);
+              knowledgeStore.setPositions(cat.id, { [nid]: { x: ol, y: ot } });
+              onRefreshWorkbench();
+              return;
+            }
+          }
+          knowledgeStore.setPositions(cat.id, { [nid]: lastPos });
+        };
+        itemEl.addEventListener("pointerup", finish);
+        itemEl.addEventListener("pointercancel", finish);
+        stageEl.appendChild(itemEl);
+      });
+    }
+    function renderKnowledgePanel(panelEl) {
+      if (projectStore.selection.nodeId !== null || projectStore.selection.axisId !== null) {
+        if (knowledgeStore.selectedNodeId !== null) {
+          knowledgeStore.select(null);
+        }
+        return false;
+      }
+      const nid = knowledgeStore.selectedNodeId;
+      if (!nid || !hasOwn(knowledgeStore.data.nodes, nid)) return false;
+      const node = knowledgeStore.data.nodes[nid];
+      const cat = knowledgeStore.activeCategory();
+      const titleInput = h("input", {
+        class: "input",
+        type: "text",
+        value: node.title,
+        placeholder: "知识卡片标题",
+        oninput: (ev) => {
+          knowledgeStore.setField(nid, "title", ev.target.value);
+          patchCardDom(nid);
+        }
+      });
+      const bodyArea = h(
+        "textarea",
+        {
+          class: "input textarea",
+          rows: 8,
+          placeholder: "灵感详情、设定笔记或参考资料…",
+          oninput: (ev) => {
+            knowledgeStore.setField(nid, "body", ev.target.value);
+            patchCardDom(nid);
+          }
+        },
+        node.body
+      );
+      const fileInput = h("input", {
+        type: "file",
+        accept: "image/*",
+        style: { display: "none" },
+        onchange: (ev) => {
+          const input = ev.currentTarget;
+          const file = input.files?.[0];
+          input.value = "";
+          if (!file) return;
+          void file.arrayBuffer().then((buf) => {
+            const bytes = new Uint8Array(buf);
+            const aid = uid("ka");
+            const mime = file.type || guessMime(file.name);
+            const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
+            const fileExt = extMatch?.[1]?.toLowerCase() || "bin";
+            knowledgeAssets.adopt(aid, bytes, mime);
+            knowledgeStore.addAsset(
+              {
+                id: aid,
+                name: file.name,
+                mime,
+                mode: "embed",
+                path: "",
+                file: `assets/${aid}.${fileExt}`
+              },
+              nid
+            );
+            onRefreshWorkbench();
+            onKnowledgeSelectionChanged(nid);
+          });
+        }
+      });
+      const previewThumbs = node.media.map((m) => {
+        const url = knowledgeAssets.urlOf(m.asset);
+        const asset = hasOwn(knowledgeStore.data.assets, m.asset) ? knowledgeStore.data.assets[m.asset] : void 0;
+        if (!url || !asset || mediaKind(asset.mime) !== "image") return null;
+        return h("img", { class: "knowledge-panel-thumb", src: url, alt: m.caption || asset.name });
+      }).filter((x) => x !== null);
+      clear(panelEl);
+      panelEl.appendChild(
+        h("div", { class: "panel-inner knowledge-panel" }, [
+          h("div", { class: "knowledge-panel-badge" }, `知识库 · ${cat.title}`),
+          h("h2", { class: "panel-title" }, "编辑知识卡片"),
+          h("label", { class: "field" }, [h("span", { class: "field-label" }, "标题"), titleInput]),
+          h("label", { class: "field" }, [h("span", { class: "field-label" }, "正文"), bodyArea]),
+          h("div", { class: "knowledge-panel-media" }, [
+            previewThumbs.length > 0 ? h("div", { class: "knowledge-panel-thumbs" }, previewThumbs) : null,
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                onclick: () => fileInput.click()
+              },
+              "＋ 添加图片"
+            ),
+            fileInput
+          ]),
+          h("div", { class: "knowledge-panel-actions" }, [
+            h(
+              "button",
+              {
+                class: "btn btn-primary",
+                type: "button",
+                onclick: () => cloneKnowledgeToProject(nid)
+              },
+              "复制到当前项目"
+            ),
+            h(
+              "button",
+              {
+                class: "btn btn-danger",
+                type: "button",
+                onclick: () => {
+                  knowledgeStore.deleteNode(nid);
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(null);
+                }
+              },
+              "删除卡片"
+            )
+          ])
+        ])
+      );
+      return true;
+    }
+    const adapter = {
+      getCount: () => knowledgeStore.totalRootCount(),
+      getSelectedNodeId: () => knowledgeStore.selectedNodeId,
+      renderToolbarExtra,
+      renderBoard,
+      addNode: (pos) => {
+        const id = knowledgeStore.addNode(void 0, pos);
+        projectStore.select(null);
+        onRefreshWorkbench();
+        onKnowledgeSelectionChanged(id);
+        return id;
+      },
+      autoTidy: (containerWidth) => {
+        const cat = knowledgeStore.activeCategory();
+        const cards = cat.rootIds.map((id) => ({ id, width: 190, height: 84 }));
+        knowledgeStore.setPositions(cat.id, computeAutoTidyPositions(cards, containerWidth, 20, 20));
+        onRefreshWorkbench();
+      },
+      onDropFromProject: (nodeIds, pos) => {
+        nodeIds.forEach((id, idx) => {
+          saveNodeToKnowledge(id, void 0, { x: pos.x + idx * 24, y: pos.y + idx * 24 });
+        });
+      }
+    };
+    function destroy() {
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      unsub();
+    }
+    return {
+      adapter,
+      saveNodeToKnowledge,
+      cloneKnowledgeToProject,
+      renderKnowledgePanel,
+      destroy
+    };
+  }
+
+  // src/platform/project-registry.ts
+  var PROJECTS_REGISTRY_SCHEMA_VERSION = 1;
+  var DB_NAME4 = "timeline-edit-project-registry";
+  var DB_VERSION4 = 1;
+  var STORE_ENTRIES = "entries";
+  var STORE_HANDLES = "handles";
+  var memEntries = /* @__PURE__ */ new Map();
+  var memHandles2 = /* @__PURE__ */ new Map();
+  var dbPromise3 = null;
+  function hasIndexedDb3() {
+    try {
+      return typeof globalThis.indexedDB !== "undefined" && globalThis.indexedDB !== null;
+    } catch {
+      return false;
+    }
+  }
+  function openDb3() {
+    if (dbPromise3) return dbPromise3;
+    dbPromise3 = new Promise((resolve, reject) => {
+      if (!hasIndexedDb3()) {
+        reject(new Error("IndexedDB 不可用"));
+        return;
+      }
       let req;
       try {
-        req = indexedDB.open(DB_NAME3, DB_VERSION3);
+        req = indexedDB.open(DB_NAME4, DB_VERSION4);
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
         return;
@@ -19838,23 +21008,23 @@ ${annotation}` : annotation;
       req.onsuccess = () => {
         const db = req.result;
         db.onclose = () => {
-          dbPromise2 = null;
+          dbPromise3 = null;
         };
         db.onversionchange = () => {
           try {
             db.close();
           } catch {
           }
-          dbPromise2 = null;
+          dbPromise3 = null;
         };
         resolve(db);
       };
       req.onerror = () => {
-        dbPromise2 = null;
+        dbPromise3 = null;
         reject(req.error ?? new Error("打开项目注册表缓存失败"));
       };
     });
-    return dbPromise2;
+    return dbPromise3;
   }
   function normalizeEntry(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -19887,9 +21057,9 @@ ${annotation}` : annotation;
     });
   }
   async function idbGetAllEntries() {
-    if (!hasIndexedDb2()) return Array.from(memEntries.values());
+    if (!hasIndexedDb3()) return Array.from(memEntries.values());
     try {
-      const db = await openDb2();
+      const db = await openDb3();
       const list2 = await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_ENTRIES, "readonly");
         const req = tx.objectStore(STORE_ENTRIES).getAll();
@@ -19911,9 +21081,9 @@ ${annotation}` : annotation;
   }
   async function idbPutEntry(entry) {
     memEntries.set(entry.id, entry);
-    if (!hasIndexedDb2()) return;
+    if (!hasIndexedDb3()) return;
     try {
-      const db = await openDb2();
+      const db = await openDb3();
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_ENTRIES, "readwrite");
         tx.objectStore(STORE_ENTRIES).put(entry);
@@ -19926,9 +21096,9 @@ ${annotation}` : annotation;
   async function idbDeleteEntry(id) {
     memEntries.delete(id);
     memHandles2.delete(id);
-    if (!hasIndexedDb2()) return;
+    if (!hasIndexedDb3()) return;
     try {
-      const db = await openDb2();
+      const db = await openDb3();
       await new Promise((resolve, reject) => {
         const tx = db.transaction([STORE_ENTRIES, STORE_HANDLES], "readwrite");
         tx.objectStore(STORE_ENTRIES).delete(id);
@@ -19941,9 +21111,9 @@ ${annotation}` : annotation;
   }
   async function idbPutHandle(id, handle) {
     memHandles2.set(id, handle);
-    if (!hasIndexedDb2()) return;
+    if (!hasIndexedDb3()) return;
     try {
-      const db = await openDb2();
+      const db = await openDb3();
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_HANDLES, "readwrite");
         tx.objectStore(STORE_HANDLES).put({ id, handle });
@@ -19956,9 +21126,9 @@ ${annotation}` : annotation;
   async function idbGetHandle(id) {
     const cached = memHandles2.get(id);
     if (cached) return cached;
-    if (!hasIndexedDb2()) return null;
+    if (!hasIndexedDb3()) return null;
     try {
-      const db = await openDb2();
+      const db = await openDb3();
       const record = await new Promise(
         (resolve, reject) => {
           const tx = db.transaction(STORE_HANDLES, "readonly");
@@ -20329,7 +21499,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/features/drafts/draft-merge-modal.ts
-  function nowIso() {
+  function nowIso2() {
     return (/* @__PURE__ */ new Date()).toISOString();
   }
   function errorName(err) {
@@ -20726,7 +21896,7 @@ ${annotation}` : annotation;
       const localProject = info.project;
       const baseProject = parseProject(record.baseJson);
       if (eqProject(localProject, draftProject)) {
-        const now = nowIso();
+        const now = nowIso2();
         const same = {
           ...record,
           fileHandle: handle,
@@ -20759,7 +21929,7 @@ ${annotation}` : annotation;
       const merged = mergedResult.project;
       const finalWarnings = mergedResult.warnings;
       const extraBytes = collectExtraEmbedBytes(merged, info.assetBytes, runtimeAssets);
-      const at = nowIso();
+      const at = nowIso2();
       const prev = { ...record };
       const resolvedFileName = info.name || handle.name || record.fileName;
       const slotKey = record.key && record.key.trim() ? record.key.trim() : "latest";
@@ -20914,7 +22084,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/features/drafts/draft-session.ts
-  function nowIso2() {
+  function nowIso3() {
     return (/* @__PURE__ */ new Date()).toISOString();
   }
   function createDraftSession(opts) {
@@ -21015,7 +22185,7 @@ ${annotation}` : annotation;
           if (!manual && !old && deletedKeys.has(key)) {
             return { record: null, snapRev };
           }
-          const now = nowIso2();
+          const now = nowIso3();
           const editedDuringWrite = manual && store.rev !== snapRev;
           const record = {
             key,
@@ -21153,7 +22323,7 @@ ${annotation}` : annotation;
             autoDraftNotifiedInSession = false;
             return;
           }
-          const now = nowIso2();
+          const now = nowIso3();
           const updated = {
             ...rec,
             savedKind: "file",
@@ -21209,7 +22379,7 @@ ${annotation}` : annotation;
             if (currentKey === key) currentKey = null;
             return null;
           }
-          const now = nowIso2();
+          const now = nowIso3();
           const updated = {
             ...old,
             title: snapshot.title,
@@ -24946,13 +26116,13 @@ ${annotation}` : annotation;
   var memFonts = /* @__PURE__ */ new Map();
   var workspaceDbPromise = null;
   var fontCacheDbPromise = null;
-  function hasIndexedDb3() {
+  function hasIndexedDb4() {
     return typeof indexedDB !== "undefined" && indexedDB !== null;
   }
   function openWorkspaceDb() {
     if (workspaceDbPromise) return workspaceDbPromise;
     workspaceDbPromise = new Promise((resolve, reject) => {
-      if (!hasIndexedDb3()) {
+      if (!hasIndexedDb4()) {
         reject(new Error("IndexedDB 不可用"));
         return;
       }
@@ -24993,7 +26163,7 @@ ${annotation}` : annotation;
   function openFontCacheDb() {
     if (fontCacheDbPromise) return fontCacheDbPromise;
     fontCacheDbPromise = new Promise((resolve, reject) => {
-      if (!hasIndexedDb3()) {
+      if (!hasIndexedDb4()) {
         reject(new Error("IndexedDB 不可用"));
         return;
       }
@@ -28371,6 +29541,32 @@ ${annotation}` : annotation;
       })
     });
     const projectRegistry = createProjectRegistry({ getRootDir });
+    const knowledgeStore = createKnowledgeStore();
+    const knowledgeAssets = createAssetRuntime();
+    const knowledgeFs = createKnowledgeFs({ getRootDir, knowledgeAssets });
+    const knowledgeFeature = createKnowledgeFeature({
+      knowledgeStore,
+      knowledgeFs,
+      knowledgeAssets,
+      projectStore: store,
+      projectAssets: assets,
+      canvasEl: document.getElementById("canvas"),
+      dialog,
+      toast,
+      onKnowledgeSelectionChanged: (nodeId) => {
+        const panelEl = document.getElementById("panel");
+        if (!panelEl) return;
+        if (nodeId) {
+          knowledgeFeature.renderKnowledgePanel(panelEl);
+        } else {
+          controller.panel.render();
+        }
+      },
+      onRefreshWorkbench: () => {
+        controller.unfiledWorkbench?.render();
+      }
+    });
+    controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
     const draftDb2 = createDraftDb({ getRootDir });
     const draftFsio = createDraftFsioBridge(fsio);
     let drafts;
@@ -28676,6 +29872,10 @@ ${annotation}` : annotation;
       openPrintPreview: () => print.open(),
       openSettings: () => settingsModal.open(),
       openHelp: () => helpModal.open(),
+      saveNodeToKnowledge: (nodeId) => {
+        knowledgeFeature.saveNodeToKnowledge(nodeId);
+      },
+      renderKnowledgePanel: (panelEl) => knowledgeFeature.renderKnowledgePanel(panelEl),
       importMediaFiles: (nodeId, files) => importer.importMediaFiles(nodeId, files),
       requestImportMedia: (nodeId, acceptKind) => {
         void importer.requestImportMedia(nodeId, acceptKind);
@@ -28754,6 +29954,9 @@ ${annotation}` : annotation;
         if (workspace.status === "ready") {
           await projectRegistry.syncFromRoot();
         }
+        const loadedKnowledge = await knowledgeFs.load();
+        knowledgeStore.load(loadedKnowledge);
+        controller.unfiledWorkbench?.render();
         const pref = workspace.getSettings().preferences;
         store.setViewDefaults({
           view: pref.defaultView,
@@ -28791,6 +29994,8 @@ ${annotation}` : annotation;
       importer.destroy();
       player.destroy();
       drafts.dispose();
+      knowledgeFeature.destroy();
+      knowledgeAssets.clear();
     }
     return {
       fsio,
@@ -28812,6 +30017,10 @@ ${annotation}` : annotation;
       fonts,
       settingsModal,
       helpModal,
+      knowledgeStore,
+      knowledgeFs,
+      knowledgeAssets,
+      knowledgeFeature,
       readyPromise,
       openDirectoryFlow,
       browseAndOpenProject,
@@ -28863,6 +30072,10 @@ ${annotation}` : annotation;
       fonts: installed.fonts,
       settingsModal: installed.settingsModal,
       helpModal: installed.helpModal,
+      knowledgeStore: installed.knowledgeStore,
+      knowledgeFs: installed.knowledgeFs,
+      knowledgeAssets: installed.knowledgeAssets,
+      knowledgeFeature: installed.knowledgeFeature,
       readyPromise: installed.readyPromise
     };
     window.TL = tlGlobal;

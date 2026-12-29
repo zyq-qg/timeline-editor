@@ -48,6 +48,10 @@ export function bootstrapApp(): AppController | null {
     fonts: installed.fonts,
     settingsModal: installed.settingsModal,
     helpModal: installed.helpModal,
+    knowledgeStore: installed.knowledgeStore,
+    knowledgeFs: installed.knowledgeFs,
+    knowledgeAssets: installed.knowledgeAssets,
+    knowledgeFeature: installed.knowledgeFeature,
     readyPromise: installed.readyPromise,
   };
   (window as unknown as Record<string, unknown>).TL = tlGlobal;

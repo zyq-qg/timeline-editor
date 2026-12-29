@@ -53,6 +53,8 @@ export interface AppFeatures {
   openPrintPreview(): Promise<unknown> | void;
   openSettings(): Promise<unknown> | void;
   openHelp(): Promise<unknown> | void;
+  saveNodeToKnowledge?(nodeId: string): void;
+  renderKnowledgePanel?(panelEl: HTMLElement): boolean;
   importMediaFiles(nodeId: string, files: File[]): Promise<string | void> | string | void;
   requestImportMedia(nodeId: string, acceptKind?: 'image' | 'av' | 'all'): void;
   relinkMissingAssets(assetId?: string): void;
@@ -504,6 +506,7 @@ export function createAppController(): AppController {
     },
     renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
     renamePage: (pageId) => tabs.startRename(pageId),
+    saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId),
   });
 
   // UI 统一动作钩子
@@ -689,7 +692,9 @@ export function createAppController(): AppController {
       unfiledWorkbench?.syncSelectionClasses();
       topbarStatus.render(nextInfo);
       const snap = focusKeeper.capture();
-      panel.render();
+      if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
+        panel.render();
+      }
       focusKeeper.restore(snap);
       focusKeeper.syncTypingHint();
       if (topbarPopovers.isOpen) {
@@ -705,7 +710,9 @@ export function createAppController(): AppController {
 
     if (nextInfo.origin !== 'panel' || nextInfo.field === 'color') {
       const snap = focusKeeper.capture();
-      panel.render();
+      if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
+        panel.render();
+      }
       focusKeeper.restore(snap);
     }
 

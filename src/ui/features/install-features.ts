@@ -1,8 +1,18 @@
-import { type AppSettings } from '../../core/index.ts';
+import { createKnowledgeStore, type AppSettings, type KnowledgeStore } from '../../core/index.ts';
 import {
   createDraftDb,
   type DraftDbApi,
 } from '../../platform/draft-db.ts';
+import {
+  createKnowledgeFs,
+  type KnowledgeFsApi,
+} from '../../platform/knowledge-fs.ts';
+import { createAssetRuntime } from '../controller/asset-runtime.ts';
+import type { AssetRuntimeProvider } from '../types.ts';
+import {
+  createKnowledgeFeature,
+  type KnowledgeFeatureApi,
+} from './knowledge/index.ts';
 import {
   createProjectFsio,
   ensureDirPermission,
@@ -79,6 +89,10 @@ export interface InstalledFeatures {
   readonly fonts: FontsRuntime;
   readonly settingsModal: SettingsModalApi;
   readonly helpModal: HelpModalApi;
+  readonly knowledgeStore: KnowledgeStore;
+  readonly knowledgeFs: KnowledgeFsApi;
+  readonly knowledgeAssets: AssetRuntimeProvider;
+  readonly knowledgeFeature: KnowledgeFeatureApi;
   readonly readyPromise: Promise<void>;
   openDirectoryFlow(dirHandle: DirectoryHandleLike): Promise<LoadProjectResult | null>;
   browseAndOpenProject(): Promise<LoadProjectResult | null>;
@@ -255,6 +269,34 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   });
 
   const projectRegistry = createProjectRegistry({ getRootDir });
+
+  // 跨项目灵感 / 知识库（切换或新建项目全程常驻不清空）
+  const knowledgeStore = createKnowledgeStore();
+  const knowledgeAssets = createAssetRuntime();
+  const knowledgeFs = createKnowledgeFs({ getRootDir, knowledgeAssets });
+  const knowledgeFeature = createKnowledgeFeature({
+    knowledgeStore,
+    knowledgeFs,
+    knowledgeAssets,
+    projectStore: store,
+    projectAssets: assets,
+    canvasEl: document.getElementById('canvas')!,
+    dialog,
+    toast,
+    onKnowledgeSelectionChanged: (nodeId) => {
+      const panelEl = document.getElementById('panel');
+      if (!panelEl) return;
+      if (nodeId) {
+        knowledgeFeature.renderKnowledgePanel(panelEl);
+      } else {
+        controller.panel.render();
+      }
+    },
+    onRefreshWorkbench: () => {
+      controller.unfiledWorkbench?.render();
+    },
+  });
+  controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
 
   // 2. 草稿存储（同步落盘到 <应用根目录>/drafts/，无根目录时回退 IndexedDB）
   const draftDb = createDraftDb({ getRootDir });
@@ -595,6 +637,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     openPrintPreview: () => print.open(),
     openSettings: () => settingsModal.open(),
     openHelp: () => helpModal.open(),
+    saveNodeToKnowledge: (nodeId) => {
+      knowledgeFeature.saveNodeToKnowledge(nodeId);
+    },
+    renderKnowledgePanel: (panelEl) => knowledgeFeature.renderKnowledgePanel(panelEl),
     importMediaFiles: (nodeId, files) => importer.importMediaFiles(nodeId, files),
     requestImportMedia: (nodeId, acceptKind) => {
       void importer.requestImportMedia(nodeId, acceptKind);
@@ -682,6 +728,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       if (workspace.status === 'ready') {
         await projectRegistry.syncFromRoot();
       }
+      const loadedKnowledge = await knowledgeFs.load();
+      knowledgeStore.load(loadedKnowledge);
+      controller.unfiledWorkbench?.render();
       const pref = workspace.getSettings().preferences;
       store.setViewDefaults({
         view: pref.defaultView,
@@ -720,6 +769,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     importer.destroy();
     player.destroy();
     drafts.dispose();
+    knowledgeFeature.destroy();
+    knowledgeAssets.clear();
   }
 
   return {
@@ -742,6 +793,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     fonts,
     settingsModal,
     helpModal,
+    knowledgeStore,
+    knowledgeFs,
+    knowledgeAssets,
+    knowledgeFeature,
     readyPromise,
     openDirectoryFlow,
     browseAndOpenProject,
