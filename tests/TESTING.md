@@ -24,7 +24,7 @@
 | `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入与往返还原 | `export`, `precheck`, `import`, `roundtrip` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | 打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出 | `print`, `png` |
 | `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、四档素材策略、28 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
-| `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权、Range 206 流式媒体、双端实时同步且视图独立、二维码弹窗与服务端保存重开） | `auth-and-range`, `realtime-sync` |
+| `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权与免口令、Range 206 流式媒体、双端实时同步、二维码弹窗、服务端保存与 CLI md2png/md2pdf 导出） | `auth-and-range`, `realtime-sync`, `cli-export` |
 | `stress` | 压力测试 | [e2e/stress.ts](e2e/stress.ts) | 1500 步随机操作 / 3000 层深树 / 2000 节点 <16ms 局部重绘 | `fuzz`, `limits`, `perf` |
 
 ---
@@ -112,7 +112,7 @@ node tests/run-all.ts
 | `src/platform/knowledge-fs.ts` | `unit-core` + `e2e-canvas --section=unfiled` |
 | `src/platform/workspace-db.ts` | `e2e-settings-help --section=workspace,fonts` |
 | `src/platform/lan-client.ts` | `e2e-lan-collab` |
-| `src/server/*`（`ws-server.ts`, `lan-server.ts`, `cli.ts`） | `unit-core` + `e2e-lan-collab` |
+| `src/server/*`（`ws-server.ts`, `lan-server.ts`, `cli.ts`, `headless-export.ts`）与 `timeline.cmd` | `unit-core` + `e2e-lan-collab` |
 
 ### 3.3 外壳层（`src/ui/shell/*`、`src/ui/dom.ts`、`src/ui/types.ts`）
 
@@ -138,6 +138,7 @@ node tests/run-all.ts
 | `src/ui/canvas/dnd.ts` | `e2e-dnd`（`--section=sort,autoscroll`；若涉及时间轴拖拽排序加 `e2e-editing --section=tabs-menus`） |
 | `src/ui/canvas/rename.ts` | `e2e-editing --section=rename` |
 | `src/ui/canvas/zoom.ts` | `e2e-canvas --section=zoom` |
+| `src/ui/canvas/pan-marquee.ts` | `e2e-canvas --section=unfiled` |
 | `src/ui/unfiled/*`（`unfiled-workbench.ts`） | `e2e-canvas --section=unfiled` + `e2e-dnd` |
 
 ### 3.5 属性面板与焦点（`src/ui/panel/*`）
@@ -186,6 +187,7 @@ node tests/run-all.ts
 | `src/styles/app.css` | `e2e-canvas --section=layout,alt` + `e2e-panel-focus --section=hint` |
 | `src/styles/print.css` | `e2e-print-png --section=print` |
 | `tests/harness/cdp.ts`, `tests/harness/helpers.ts`, `tests/run-all.ts` | 全量常规套件 `node tests/run-all.ts` |
+| `scripts/check.ts` | `npm run check` |
 
 ---
 

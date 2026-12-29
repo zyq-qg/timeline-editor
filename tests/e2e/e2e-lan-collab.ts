@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launch, sleep } from '../harness/cdp.ts';
 import { createSuite, DIST_DIR, makePng } from '../harness/helpers.ts';
+import { exportInputToPdf, exportInputToPng } from '../../src/server/headless-export.ts';
 import { startLanServer } from '../../src/server/lan-server.ts';
 
 const suite = createSuite('e2e-lan-collab');
@@ -252,6 +253,44 @@ try {
 
       assert.strictEqual(desktop.errors.length, 0, `桌面端报错：${desktop.errors.join(' | ')}`);
       assert.strictEqual(mobile.errors.length, 0, `移动端报错：${mobile.errors.join(' | ')}`);
+    });
+  });
+
+  await suite.section('cli-export', async () => {
+    await suite.check('CLI md2png 与 md2pdf 可将 Markdown 文件一键转为有效 PNG 与 PDF', async () => {
+      const mdPath = path.join(tmpRoot, 'sample.md');
+      const pngOut = path.join(tmpRoot, 'sample.png');
+      const pdfOut = path.join(tmpRoot, 'sample.pdf');
+      fs.writeFileSync(
+        mdPath,
+        '# 启程\n- 时刻：2026-01\n\n开启全新的时间轴故事板。\n\n## 里程碑\n完成局域网协作与命令行导出。\n',
+        'utf8'
+      );
+
+      const pngRes = await exportInputToPng({
+        inputPath: mdPath,
+        outputPath: pngOut,
+        scale: 1,
+        rootDir: path.resolve(DIST_DIR, '..'),
+      });
+      assert.strictEqual(fs.existsSync(pngOut), true);
+      assert.ok(pngRes.width > 100 && pngRes.height > 100);
+      const pngHead = fs.readFileSync(pngOut).subarray(0, 8);
+      assert.deepStrictEqual(
+        Array.from(pngHead),
+        [137, 80, 78, 71, 13, 10, 26, 10],
+        'md2png 产物必须具备合法 PNG 文件头'
+      );
+
+      const pdfRes = await exportInputToPdf({
+        inputPath: mdPath,
+        outputPath: pdfOut,
+        rootDir: path.resolve(DIST_DIR, '..'),
+      });
+      assert.strictEqual(fs.existsSync(pdfOut), true);
+      assert.ok(pdfRes.bytes > 1000);
+      const pdfHead = fs.readFileSync(pdfOut).subarray(0, 5).toString('ascii');
+      assert.strictEqual(pdfHead, '%PDF-', 'md2pdf 产物必须具备合法 PDF 文件头');
     });
   });
 } finally {

@@ -1,12 +1,13 @@
 {
   "name": "timeline-edit",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
-  "description": "多时间轴图文故事板编排工具（离线单页，支持 file:// 直接打开）",
+  "description": "多时间轴图文故事板编排工具（离线单页 + 局域网扫码协作 + timeline CLI）",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "serve": "node src/server/cli.ts",
+    "serve": "node src/server/cli.ts serve --no-open",
+    "check": "node scripts/check.ts",
     "typecheck": "tsc --noEmit",
     "test": "node tests/run-all.ts",
     "test:list": "node tests/run-all.ts --list",

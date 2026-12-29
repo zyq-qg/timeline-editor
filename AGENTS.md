@@ -11,7 +11,16 @@
    - `ProjectContent`（`meta`、`assets`、`pages`、`nodes`、`globalUnfiled`、`globalUnfiledPos`，参与 Immer 补丁撤销栈、O(1) 脏检查与三方合并）与 `ViewState`（视图方向、连接线、节点主题、收藏轴、激活页、折叠态——不标脏、不进撤销栈）严格分离；新增纯浏览或外观状态不得污染内容状态。
    - 树遍历一律采用显式栈防深树爆栈；动态键值读写统一使用 `hasOwn` / `setOwn` 防原型污染。
    - 采用文件夹项目存储（`timeline.json` + `assets/`）与跨项目知识库（`<appRoot>/knowledge/`）；局域网实时同步仅同步权威 `ProjectContent`，各设备 `ViewState` 严格独立。
-4. **个人运行期文件保护**：严禁修改、删除或提交根目录未跟踪的个人 `settings.json`、`fonts/`、`projects.json`、`drafts/` 与 `knowledge/`；若修改 `AppSettings` 默认结构或默认快捷键，须同步重生成 [settings.example.json](settings.example.json)。
+4. **个人运行期文件保护**：严禁修改、删除或提交根目录未跟踪的个人 `settings.json`、`fonts/`、`projects.json`、`drafts/`、`knowledge/` 与本地 `CHANGELOG.md`；若修改 `AppSettings` 默认结构或默认快捷键，须同步重生成 [settings.example.json](settings.example.json)。
+
+## Git 提交与版本演进规范
+
+1. **Conventional Commits 格式**：所有提交信息必须遵循 `<类型>(<模块>): <中文简明摘要>`（类型限 `feat` / `fix` / `docs` / `style` / `refactor` / `perf` / `test` / `chore`，例如 `fix(collab): v2.0.1 修复虚拟网卡过滤与二维码位序`）。
+2. **原子提交与提交前门禁**：
+   - 每次提交只围绕一个清晰主题，不把无关重构与功能改动混在同一笔提交中；
+   - 凡修改 `src/`，提交前必须先执行 **`npm run check`**（串联 `typecheck` + `build` + `test:unit` + 暂存区个人文件拦截）并运行对应的最小 E2E 测试集，同时将最新 `dist/` 一并提交；
+   - 严禁使用 `git add .` 盲目全量暂存，提交前务必执行 `git status --short` 并显式暂存目标文件，确保个人运行期文件与未纳管的 `CHANGELOG.md` 绝不进入版本库。
+3. **语义化版本号（SemVer）**：破坏性/架构级大更新升主版本号（`2.0.0`），向后兼容的新功能升次版本号（`2.1.0`），缺陷修复升修订号（`2.0.1`）。
 
 ## 最小选测硬规则
 

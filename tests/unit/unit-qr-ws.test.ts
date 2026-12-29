@@ -1,11 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   encodeQrMatrix,
   renderQrSvgData,
   renderQrTerminal,
   type QrMatrix,
 } from '../../src/core/qr/qrcode.ts';
+import { parseCliArgs, resolveProjectTarget } from '../../src/server/cli.ts';
 import { filterAndSortLanInterfaces } from '../../src/server/lan-server.ts';
 import {
   computeWsAcceptKey,
@@ -203,5 +207,46 @@ describe('unit-qr-ws: 零依赖 QR Code 生成、反向解码、虚拟网卡过�
 
     // 不完整帧返回 null 等待续包
     assert.equal(decodeWsFrame(frame.subarray(0, 10)), null);
+  });
+
+  it('CLI 参数解析与项目目标匹配：无参默认 serve --open，支持 open 序号/名称/路径与 md2png/md2pdf 参数', () => {
+    const def = parseCliArgs([]);
+    assert.equal(def.command, 'serve');
+    assert.equal(def.openBrowser, true, '无参数调用 timeline 默认应启动 serve 并自动打开浏览器');
+    assert.equal(def.port, 3210);
+
+    const serveNoOpen = parseCliArgs(['serve', '--port=4000', '--no-open']);
+    assert.equal(serveNoOpen.command, 'serve');
+    assert.equal(serveNoOpen.port, 4000);
+    assert.equal(serveNoOpen.openBrowser, false);
+
+    const pngCmd = parseCliArgs(['md2png', 'story.md', '-o', 'out.png', '--scale=3', '--page=2']);
+    assert.equal(pngCmd.command, 'md2png');
+    assert.deepEqual(pngCmd.positionals, ['story.md']);
+    assert.equal(pngCmd.outputPath, 'out.png');
+    assert.equal(pngCmd.scale, 3);
+    assert.equal(pngCmd.page, 2);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-cli-unit-'));
+    try {
+      const p1 = path.join(tmp, 'DemoStory');
+      fs.mkdirSync(p1, { recursive: true });
+      fs.writeFileSync(path.join(p1, 'timeline.json'), '{}', 'utf8');
+      fs.writeFileSync(
+        path.join(tmp, 'projects.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          projects: [
+            { id: 'prj_1', title: '我的示例故事', folderName: 'DemoStory', diskPath: p1, pageCount: 1, nodeCount: 2 },
+          ],
+        }),
+        'utf8'
+      );
+      assert.equal(resolveProjectTarget('1', tmp, tmp), p1);
+      assert.equal(resolveProjectTarget('示例故事', tmp, tmp), p1);
+      assert.equal(resolveProjectTarget(p1, tmp, tmp), p1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
