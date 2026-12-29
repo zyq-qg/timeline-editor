@@ -996,6 +996,120 @@ body.is-resizing-unfiled {
   }
 }
 
+.collab-modal-body {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.collab-qr-box {
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #fff;
+  flex: none;
+}
+.collab-qr-svg {
+  display: block;
+}
+.collab-info {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.collab-url-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.collab-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.collab-url-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  word-break: break-all;
+}
+.topbar-collab-btn {
+  border-color: #cfe6d0;
+  background: #eef7ee;
+  color: #245c2a;
+  font-weight: 600;
+}
+.server-picker-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.server-dir-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.server-dir-path {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  word-break: break-all;
+}
+.server-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 44vh;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.server-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.server-dir-row:hover {
+  background: var(--surface-2);
+}
+.server-dir-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.server-dir-name-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.server-dir-name-field .input {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
 /* 移动端底部切换胶囊条（默认桌面隐藏） */
 .mobile-dock {
   display: none;

@@ -23,6 +23,12 @@ export interface MediaImporterOptions {
   toast: ToastApi;
   getStoragePolicy?: () => { policy: AssetStoragePolicy; thresholdMb: number };
   onRememberPolicy?: (policy: AssetStoragePolicy) => Promise<boolean> | void;
+  onUploadRemoteAsset?: (
+    id: string,
+    bytes: Uint8Array,
+    name: string,
+    mime: string
+  ) => Promise<void>;
   onRefresh?: () => void;
 }
 
@@ -195,6 +201,7 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
     toast,
     getStoragePolicy,
     onRememberPolicy,
+    onUploadRemoteAsset,
     onRefresh,
   } = opts;
 
@@ -338,6 +345,9 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
       assets.adopt(id, item.data.bytes, item.data.type);
       if (item.mode === 'path' && item.handle) {
         await saveAssetHandle(id, item.handle);
+      }
+      if (onUploadRemoteAsset) {
+        await onUploadRemoteAsset(id, item.data.bytes, item.data.name, item.data.type);
       }
       const result = store.addAsset(
         {

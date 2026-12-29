@@ -86,6 +86,7 @@ export function bootstrapApp(): AppController | null {
     knowledgeFs: installed.knowledgeFs,
     knowledgeAssets: installed.knowledgeAssets,
     knowledgeFeature: installed.knowledgeFeature,
+    lanClient: installed.lanClient,
     readyPromise: installed.readyPromise,
   };
   (window as unknown as Record<string, unknown>).TL = tlGlobal;

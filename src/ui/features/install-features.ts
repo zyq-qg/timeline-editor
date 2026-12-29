@@ -1,4 +1,4 @@
-import { createKnowledgeStore, type AppSettings, type KnowledgeStore } from '../../core/index.ts';
+import { createKnowledgeStore, hasOwn, type AppSettings, type KnowledgeStore } from '../../core/index.ts';
 import {
   createDraftDb,
   type DraftDbApi,
@@ -9,6 +9,16 @@ import {
 } from '../../platform/knowledge-fs.ts';
 import { createAssetRuntime } from '../controller/asset-runtime.ts';
 import type { AssetRuntimeProvider } from '../types.ts';
+import {
+  createLanClient,
+  isLanServerMode,
+  type LanClientApi,
+} from '../../platform/lan-client.ts';
+import {
+  createCollabModal,
+  openServerProjectModal,
+  pickServerSaveDirModal,
+} from './collab/index.ts';
 import {
   createKnowledgeFeature,
   type KnowledgeFeatureApi,
@@ -93,6 +103,7 @@ export interface InstalledFeatures {
   readonly knowledgeFs: KnowledgeFsApi;
   readonly knowledgeAssets: AssetRuntimeProvider;
   readonly knowledgeFeature: KnowledgeFeatureApi;
+  readonly lanClient: LanClientApi | null;
   readonly readyPromise: Promise<void>;
   openDirectoryFlow(dirHandle: DirectoryHandleLike): Promise<LoadProjectResult | null>;
   browseAndOpenProject(): Promise<LoadProjectResult | null>;
@@ -298,6 +309,39 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   });
   controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
 
+  // 局域网协作客户端（仅在 Node 伴生服务端模式下激活，file:// 零网络请求）
+  let lanClient: LanClientApi | null = null;
+  const collabBtn = document.getElementById('btn-collab') as HTMLButtonElement | null;
+  let onCollabClick: (() => void) | null = null;
+  if (isLanServerMode()) {
+    lanClient = createLanClient({
+      store,
+      onRemoteProject: () => {
+        controller.actions.refresh();
+      },
+      onPeerCount: (count) => {
+        if (collabBtn) {
+          collabBtn.hidden = false;
+          collabBtn.textContent = `协作 · ${count}`;
+        }
+      },
+    });
+    const collabModal = createCollabModal({ client: lanClient, dialog, toast });
+    assets.setRemoteUrlResolver?.((assetId) =>
+      hasOwn(store.project.assets, assetId)
+        ? `/api/assets/project/${encodeURIComponent(assetId)}`
+        : null
+    );
+    if (collabBtn) {
+      collabBtn.hidden = false;
+      collabBtn.textContent = '协作';
+      onCollabClick = () => {
+        void collabModal.open();
+      };
+      collabBtn.addEventListener('click', onCollabClick);
+    }
+  }
+
   // 2. 草稿存储（同步落盘到 <应用根目录>/drafts/，无根目录时回退 IndexedDB）
   const draftDb = createDraftDb({ getRootDir });
   const draftFsio = createDraftFsioBridge(fsio);
@@ -420,10 +464,55 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   });
 
   async function openProjectFlow(): Promise<void> {
+    if (lanClient) {
+      const ok = await openServerProjectModal({
+        client: lanClient,
+        dialog,
+        toast,
+        isDirty: () => store.isDirty(),
+        confirmDiscard: () => controller.actions.confirmDiscard('打开别的项目'),
+      });
+      if (ok) {
+        controller.actions.refresh();
+        const name = lanClient.projectPath?.split(/[\\/]/).filter(Boolean).pop() ?? '项目';
+        toast.show(`已切换至服务端项目「${name}」`);
+      }
+      return;
+    }
     await projectList.open();
   }
 
   async function saveProjectFlow(): Promise<SaveProjectResult | null> {
+    if (lanClient) {
+      try {
+        if (lanClient.projectPath) {
+          const ok = await lanClient.saveServerProject();
+          if (ok) {
+            store.markSaved('file', undefined, store.rev);
+            toast.show('已保存到服务端项目文件夹');
+          } else {
+            toast.show('保存到服务端失败', { kind: 'error' });
+          }
+          return null;
+        }
+        const picked = await pickServerSaveDirModal({
+          client: lanClient,
+          dialog,
+          defaultFolderName: store.project.meta.title || '未命名项目',
+        });
+        if (!picked) return null;
+        const ok = await lanClient.saveServerProject(picked);
+        if (ok) {
+          store.markSaved('file', undefined, store.rev);
+          toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
+        } else {
+          toast.show('保存到服务端失败', { kind: 'error' });
+        }
+      } catch (err) {
+        await reportError('保存失败', err);
+      }
+      return null;
+    }
     try {
       const result = await fsio.save();
       store.markSaved('file', undefined, result.savedRev);
@@ -442,6 +531,26 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   }
 
   async function saveProjectAsFlow(): Promise<SaveProjectResult | null> {
+    if (lanClient) {
+      try {
+        const picked = await pickServerSaveDirModal({
+          client: lanClient,
+          dialog,
+          defaultFolderName: store.project.meta.title || '未命名项目',
+        });
+        if (!picked) return null;
+        const ok = await lanClient.saveServerProject(picked);
+        if (ok) {
+          store.markSaved('file', undefined, store.rev);
+          toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
+        } else {
+          toast.show('另存为到服务端失败', { kind: 'error' });
+        }
+      } catch (err) {
+        await reportError('保存失败', err);
+      }
+      return null;
+    }
     const decision = await importer.askEmbedBeforeSaveAs();
     if (!decision) return null;
     let converted = false;
@@ -499,6 +608,11 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         draft.preferences.assetStoragePolicy = policy;
       });
     },
+    onUploadRemoteAsset: lanClient
+      ? async (id, bytes, name, mime) => {
+          await lanClient.uploadAsset('project', id, bytes, name, mime);
+        }
+      : undefined,
     onRefresh: () => {
       controller.actions.refresh();
     },
@@ -654,7 +768,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     openMediaPreview: (assetId, nodeId) => {
       player.open(assetId, nodeId);
     },
-    getFileName: () => fsio.fileName,
+    getFileName: () => {
+      if (lanClient?.projectPath) {
+        return lanClient.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? '';
+      }
+      return fsio.fileName;
+    },
     getDraftSavedHint: () =>
       isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft
         ? '草稿含自动保存项目'
@@ -672,6 +791,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     onProjectReset: async () => {
       fsio.reset();
       await drafts.abandonCurrent();
+      if (lanClient) {
+        await lanClient.newServerProject();
+      }
     },
     onBeforeUnloadFlush: () => {
       void drafts.flush();
@@ -771,6 +893,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     drafts.dispose();
     knowledgeFeature.destroy();
     knowledgeAssets.clear();
+    if (collabBtn && onCollabClick) {
+      collabBtn.removeEventListener('click', onCollabClick);
+    }
+    lanClient?.destroy();
   }
 
   return {
@@ -797,6 +923,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     knowledgeFs,
     knowledgeAssets,
     knowledgeFeature,
+    lanClient,
     readyPromise,
     openDirectoryFlow,
     browseAndOpenProject,

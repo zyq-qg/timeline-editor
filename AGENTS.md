@@ -5,18 +5,18 @@
 
 ## 架构与代码红线
 
-1. **离线 `file://` 单文件构建**：应用通过双击 [dist/index.html](dist/index.html) 直接在 `file://` 协议下运行，由 `esbuild` 打包为单文件 IIFE（[dist/app.js](dist/app.js)）。禁止引入 `<script type="module">` 或运行时外部网络请求；`dist/` 随 Git 提交，**凡修改 `src/` 后必须先执行 `npm run typecheck` 与 `npm run build`**。
+1. **离线 `file://` 单文件构建**：应用通过双击 [dist/index.html](dist/index.html) 直接在 `file://` 协议下运行，由 `esbuild` 打包为单文件 IIFE（[dist/app.js](dist/app.js)）。禁止引入 `<script type="module">` 或 `file://` 下的运行时外部网络请求；可选通过 `npm run serve` 启动零外部依赖 Node.js 局域网伴生服务端，动态注入 `<meta name="tl-lan-server" content="1">` 开启多设备扫码实时协作。`dist/` 随 Git 提交，**凡修改 `src/` 后必须先执行 `npm run typecheck` 与 `npm run build`**。
 2. **TypeScript 与 DOM 安全**：严格遵守 [tsconfig.json](tsconfig.json)（`strict`、`noUncheckedIndexedAccess`、`verbatimModuleSyntax`、`allowImportingTsExtensions`、`erasableSyntaxOnly`）——相对导入显式携带 `.ts` 后缀，纯类型导入使用 `import type`，禁止 `enum`；UI 层统一通过 `src/ui/dom.ts`（`h` / `svgEl`）构造节点，**严禁使用 `innerHTML` / `outerHTML` / `insertAdjacentHTML`**。
 3. **核心数据不变量**：
-   - `ProjectContent`（`meta`、`assets`、`pages`、`nodes`，参与 Immer 补丁撤销栈、O(1) 脏检查与三方合并）与 `ViewState`（视图方向、连接线、节点主题、收藏轴、激活页、折叠态——不标脏、不进撤销栈）严格分离；新增纯浏览或外观状态不得污染内容状态。
+   - `ProjectContent`（`meta`、`assets`、`pages`、`nodes`、`globalUnfiled`、`globalUnfiledPos`，参与 Immer 补丁撤销栈、O(1) 脏检查与三方合并）与 `ViewState`（视图方向、连接线、节点主题、收藏轴、激活页、折叠态——不标脏、不进撤销栈）严格分离；新增纯浏览或外观状态不得污染内容状态。
    - 树遍历一律采用显式栈防深树爆栈；动态键值读写统一使用 `hasOwn` / `setOwn` 防原型污染。
-   - `@zip.js/zip.js` 读取存储模式（`level: 0`）条目必须保持 `checkSignature: true` 以校验 CRC-32。
-4. **个人运行期文件保护**：严禁修改、删除或提交根目录未跟踪的个人 `settings.json` 与 `fonts/`；若修改 `AppSettings` 默认结构或默认快捷键，须同步重生成 [settings.example.json](settings.example.json)。
+   - 采用文件夹项目存储（`timeline.json` + `assets/`）与跨项目知识库（`<appRoot>/knowledge/`）；局域网实时同步仅同步权威 `ProjectContent`，各设备 `ViewState` 严格独立。
+4. **个人运行期文件保护**：严禁修改、删除或提交根目录未跟踪的个人 `settings.json`、`fonts/`、`projects.json`、`drafts/` 与 `knowledge/`；若修改 `AppSettings` 默认结构或默认快捷键，须同步重生成 [settings.example.json](settings.example.json)。
 
 ## 最小选测硬规则
 
 1. **先看改动，再选测试**：动手前或改完后先执行 `git diff --name-only`（或 `git status --short`）确定改了哪些模块，按 [tests/TESTING.md](tests/TESTING.md) 中的源文件→最小测试集映射表选最小测试集。
-2. **不要默认运行无参 `node tests/run-all.ts`**（全量串行含全部单元与 11 套浏览器 E2E），只在发版前、跨模块大改、或修改 `tests/harness/*` / `tests/run-all.ts` 基础设施时使用。
+2. **不要默认运行无参 `node tests/run-all.ts`**（全量串行含全部单元与 12 套浏览器 E2E），只在发版前、跨模块大改、或修改 `tests/harness/*` / `tests/run-all.ts` 基础设施时使用。
 3. **只跑相关套件 / 相关节**：
    - 列出所有套件：`node tests/run-all.ts --list`
    - 套件级：`node tests/run-all.ts --only=unit-core,e2e-canvas`

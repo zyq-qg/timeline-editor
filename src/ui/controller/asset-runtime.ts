@@ -22,6 +22,7 @@ function toBlobPart(bytes: Uint8Array): BlobPart {
  */
 export function createAssetRuntime(): AssetRuntimeProvider {
   const entries = new Map<string, RuntimeAssetEntry>();
+  let remoteUrlResolver: ((assetId: string) => string | null) | null = null;
 
   function revokeEntryUrl(entry: RuntimeAssetEntry | undefined): void {
     if (entry && entry.url) {
@@ -54,7 +55,9 @@ export function createAssetRuntime(): AssetRuntimeProvider {
 
   function urlOf(assetId: string): string | null {
     const entry = entries.get(assetId);
-    if (!entry) return null;
+    if (!entry) {
+      return remoteUrlResolver ? remoteUrlResolver(assetId) : null;
+    }
     if (!entry.url) {
       entry.url = URL.createObjectURL(new Blob([toBlobPart(entry.bytes)], { type: entry.mime }));
     }
@@ -76,7 +79,11 @@ export function createAssetRuntime(): AssetRuntimeProvider {
   }
 
   function missingIds(project: Project): string[] {
-    return Object.keys(project.assets).filter((id) => !entries.has(id));
+    return Object.keys(project.assets).filter((id) => {
+      if (entries.has(id)) return false;
+      if (remoteUrlResolver && remoteUrlResolver(id)) return false;
+      return true;
+    });
   }
 
   function embeddedSize(project: Project): number {
@@ -91,6 +98,10 @@ export function createAssetRuntime(): AssetRuntimeProvider {
     return total;
   }
 
+  function setRemoteUrlResolver(fn: ((assetId: string) => string | null) | null): void {
+    remoteUrlResolver = fn;
+  }
+
   return {
     urlOf,
     has,
@@ -100,5 +111,6 @@ export function createAssetRuntime(): AssetRuntimeProvider {
     adopt,
     drop,
     clear,
+    setRemoteUrlResolver,
   };
 }

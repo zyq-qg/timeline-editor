@@ -5,25 +5,26 @@
 
 ---
 
-## 1. 全部 14 个测试套件一览表
+## 1. 全部 15 个测试套件一览表
 
 下表与 [tests/run-all.ts](run-all.ts) 注册表及各 `tests/e2e/e2e-*.ts` 源码中 `suite.section(...)` 严格同步：
 
 | 套件 ID | 类型 | 脚本文件 | 覆盖功能域 | 支持的 `--section=` 节名 |
 |---|---|---|---|---|
-| `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 三方合并 / 设置与快捷键 | 不支持（纯 `node --test`） |
+| `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts)、[unit/unit-unfiled-snap.test.ts](unit/unit-unfiled-snap.test.ts)、[unit/unit-knowledge.test.ts](unit/unit-knowledge.test.ts)、[unit/unit-qr-ws.test.ts](unit/unit-qr-ws.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 6 轴对齐 / 知识库 / QR 与 WS 编解码 / 三方合并 / 设置与快捷键 | 不支持（纯 `node --test`） |
 | `unit-markdown` | Node 单元 | [unit/unit-markdown.test.ts](unit/unit-markdown.test.ts) | Markdown 双向映射、转义与断链预检 | 不支持（纯 `node --test`） |
-| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与未归类区 | `layout`, `connectors`, `alt`, `zoom`, `unfiled`（含鱼骨图覆盖） |
+| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与游离节点工作区 | `layout`, `connectors`, `alt`, `zoom`, `unfiled` |
 | `e2e-editing` | 浏览器 E2E | [e2e/e2e-editing.ts](e2e/e2e-editing.ts) | 节点 CRUD、就地改名、多选、五级粘贴、分级删除、标签与菜单 | `crud`, `rename`, `multiselect`, `paste`, `delete`, `tabs-menus` |
-| `e2e-dnd` | 浏览器 E2E | [e2e/e2e-dnd.ts](e2e/e2e-dnd.ts) | 节点与时间轴拖拽排序、防环与边缘自动滚动 | `sort`, `autoscroll` |
+| `e2e-dnd` | 浏览器 E2E | [e2e/e2e-dnd.ts](e2e/e2e-dnd.ts) | 节点与时间轴拖拽排序、触屏长按拖拽、防环与边缘自动滚动 | `sort`, `autoscroll` |
 | `e2e-panel-focus` | 浏览器 E2E | [e2e/e2e-panel-focus.ts](e2e/e2e-panel-focus.ts) | 四态属性面板、单卡局部重绘、焦点保持与折叠输入浮标 | `panel`, `repaint`, `focus`, `hint`, `perf` |
 | `e2e-a11y-search` | 浏览器 E2E | [e2e/e2e-a11y-search.ts](e2e/e2e-a11y-search.ts) | 键盘无障碍、同级挪动、快捷键作用域、居中聚焦与跨页搜索 | `a11y`, `sort`, `scope`, `search` |
 | `e2e-media-links` | 浏览器 E2E | [e2e/e2e-media-links.ts](e2e/e2e-media-links.ts) | 媒体双模式导入与重关联、灯箱/音视频预览与四类链接 | `import`, `player`, `links` |
-| `e2e-io` | 浏览器 E2E | [e2e/e2e-io.ts](e2e/e2e-io.ts) | 项目打开/保存/另存为、句柄读写、拖放与安全边界 | `picker`, `handle`, `saveas-embed`, `drop-protect`, `p1-safety` |
+| `e2e-io` | 浏览器 E2E | [e2e/e2e-io.ts](e2e/e2e-io.ts) | 文件夹项目打开/保存/另存为、句柄读写、拖放与安全边界 | `picker`, `handle`, `saveas-embed`, `drop-protect`, `p1-safety` |
 | `e2e-drafts-merge` | 浏览器 E2E | [e2e/e2e-drafts-merge.ts](e2e/e2e-drafts-merge.ts) | 双态草稿、启动恢复、三方冲突合并、写回备份与安全边界 | `lifecycle`, `list`, `startup`, `merge`, `backup`, `p1-safety` |
 | `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入与往返还原 | `export`, `precheck`, `import`, `roundtrip` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | 打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出 | `print`, `png` |
-| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、28 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
+| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、四档素材策略、28 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
+| `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权、Range 206 流式媒体、双端实时同步且视图独立、二维码弹窗与服务端保存重开） | `auth-and-range`, `realtime-sync` |
 | `stress` | 压力测试 | [e2e/stress.ts](e2e/stress.ts) | 1500 步随机操作 / 3000 层深树 / 2000 节点 <16ms 局部重绘 | `fuzz`, `limits`, `perf` |
 
 ---
@@ -53,7 +54,7 @@
 node tests/run-all.ts --list
 node tests/run-all.ts --stress --list
 
-# 仅跑纯 Node 单元测试（unit-core + unit-zip + unit-markdown）
+# 仅跑纯 Node 单元测试（unit-core + unit-markdown）
 npm run test:unit
 
 # 按套件精确运行
@@ -96,14 +97,22 @@ node tests/run-all.ts
 | `src/core/merge/merge.ts` | `unit-core` | `e2e-drafts-merge --section=merge` |
 | `src/core/markdown/*`（`escape.ts`, `slug.ts`, `export.ts`, `import.ts`, `index.ts`） | `unit-markdown` | `e2e-markdown`（按改动侧选 `--section=export,precheck` 或 `import,roundtrip`） |
 | `src/core/settings/settings.ts`, `shortcuts.ts` | `unit-core` | `e2e-settings-help --section=general,shortcuts,fonts` |
+| `src/core/layout/*`（`snap-guides.ts`） | `unit-core` | `e2e-canvas --section=unfiled` |
+| `src/core/knowledge/*`（`knowledge-store.ts`） | `unit-core` | `e2e-canvas --section=unfiled` + `e2e-panel-focus` |
+| `src/core/qr/*`（`qrcode.ts`） | `unit-core` | `e2e-lan-collab` |
 
-### 3.2 平台层（`src/platform/`）
+### 3.2 平台层与伴生服务端（`src/platform/`、`src/server/`）
 
 | 修改的源文件 | 必跑最小测试集 |
 |---|---|
 | `src/platform/fsio.ts` | `e2e-io`（`--section=picker,handle,saveas-embed,drop-protect`） |
+| `src/platform/project-registry.ts` | `e2e-io`（`--section=picker,handle`） |
+| `src/platform/asset-handle-db.ts` | `e2e-media-links --section=import` + `e2e-io` |
 | `src/platform/draft-db.ts` | `e2e-drafts-merge --section=lifecycle,list,backup` |
+| `src/platform/knowledge-fs.ts` | `unit-core` + `e2e-canvas --section=unfiled` |
 | `src/platform/workspace-db.ts` | `e2e-settings-help --section=workspace,fonts` |
+| `src/platform/lan-client.ts` | `e2e-lan-collab` |
+| `src/server/*`（`ws-server.ts`, `lan-server.ts`, `cli.ts`） | `unit-core` + `e2e-lan-collab` |
 
 ### 3.3 外壳层（`src/ui/shell/*`、`src/ui/dom.ts`、`src/ui/types.ts`）
 
@@ -113,6 +122,7 @@ node tests/run-all.ts
 | `src/ui/shell/topbar-status.ts` | `e2e-editing --section=tabs-menus` + `e2e-canvas --section=zoom` |
 | `src/ui/shell/topbar-popovers.ts` | `e2e-editing --section=tabs-menus` + `e2e-canvas --section=layout,connectors` |
 | `src/ui/shell/panel-resizer.ts` | `e2e-panel-focus --section=panel` |
+| `src/ui/shell/unfiled-resizer.ts` | `e2e-canvas --section=unfiled` |
 | `src/ui/shell/tabs.ts` | `e2e-editing --section=tabs-menus` |
 | `src/ui/shell/toast.ts`, `dialog.ts` | `e2e-editing --section=delete,tabs-menus` |
 | `src/ui/shell/menu.ts` | `e2e-editing --section=tabs-menus` |
@@ -128,6 +138,7 @@ node tests/run-all.ts
 | `src/ui/canvas/dnd.ts` | `e2e-dnd`（`--section=sort,autoscroll`；若涉及时间轴拖拽排序加 `e2e-editing --section=tabs-menus`） |
 | `src/ui/canvas/rename.ts` | `e2e-editing --section=rename` |
 | `src/ui/canvas/zoom.ts` | `e2e-canvas --section=zoom` |
+| `src/ui/unfiled/*`（`unfiled-workbench.ts`） | `e2e-canvas --section=unfiled` + `e2e-dnd` |
 
 ### 3.5 属性面板与焦点（`src/ui/panel/*`）
 
@@ -163,6 +174,9 @@ node tests/run-all.ts
 | `src/ui/features/settings/fonts-runtime.ts` | `e2e-settings-help --section=fonts` + `e2e-print-png --section=png` |
 | `src/ui/features/settings/settings-modal.ts` | `e2e-settings-help --section=general,shortcuts,fonts` |
 | `src/ui/features/settings/help-modal.ts` | `e2e-settings-help --section=help` |
+| `src/ui/features/projects/*`（`project-list-modal.ts`） | `e2e-io --section=picker,handle` |
+| `src/ui/features/knowledge/*`（`knowledge-ui.ts`） | `unit-core` + `e2e-canvas --section=unfiled` + `e2e-panel-focus` |
+| `src/ui/features/collab/*`（`collab-modal.ts`） | `e2e-lan-collab` |
 
 ### 3.8 入口、样式与测试基础设施
 

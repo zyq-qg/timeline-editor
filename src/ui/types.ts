@@ -86,6 +86,7 @@ export interface AssetRuntimeProvider {
   adopt(assetId: string, bytes: Uint8Array, mime: string): string;
   drop(assetId: string): void;
   clear(): void;
+  setRemoteUrlResolver?(fn: ((assetId: string) => string | null) | null): void;
 }
 
 export interface PasteLocationTarget {

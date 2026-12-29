@@ -13,6 +13,7 @@ export * from './ops/clipboard.ts';
 export * from './store/store.ts';
 export * from './layout/snap-guides.ts';
 export * from './knowledge/knowledge-store.ts';
+export * from './qr/qrcode.ts';
 export * from './search/search.ts';
 export * from './paste/parse-paste.ts';
 export * from './merge/merge.ts';

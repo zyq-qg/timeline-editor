@@ -51,6 +51,7 @@ const SUITES: readonly SuiteDefinition[] = [
       'tests/unit/unit-core-merge.test.ts',
       'tests/unit/unit-unfiled-snap.test.ts',
       'tests/unit/unit-knowledge.test.ts',
+      'tests/unit/unit-qr-ws.test.ts',
     ],
   },
   {
@@ -136,6 +137,13 @@ const SUITES: readonly SuiteDefinition[] = [
     label: '设置、自定义快捷键与帮助弹窗 E2E',
     coverage: '工作空间绑定、通用偏好、28 项快捷键、字体库与帮助页',
     files: ['tests/e2e/e2e-settings-help.ts'],
+  },
+  {
+    id: 'e2e-lan-collab',
+    kind: 'e2e',
+    label: 'Node 局域网协作服务端与双端实时同步 E2E',
+    coverage: 'Token 鉴权、Range 206 流式媒体、双端实时同步且视图独立、二维码弹窗与服务端保存',
+    files: ['tests/e2e/e2e-lan-collab.ts'],
   },
   {
     id: 'stress',

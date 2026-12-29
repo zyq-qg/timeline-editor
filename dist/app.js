@@ -1108,6 +1108,7 @@ var TimelineApp = (() => {
     emptyProject: () => emptyProject,
     encodeDestPath: () => encodeDestPath,
     encodeNodeClipMarker: () => encodeNodeClipMarker,
+    encodeQrMatrix: () => encodeQrMatrix,
     encodeWebDest: () => encodeWebDest,
     eqProject: () => eqProject,
     escapeHeadingTitle: () => escapeHeadingTitle,
@@ -1189,6 +1190,8 @@ var TimelineApp = (() => {
     pruneLinksInDraft: () => pruneLinksInDraft,
     relativePath: () => relativePath,
     renderDowngradedTitle: () => renderDowngradedTitle,
+    renderQrSvgData: () => renderQrSvgData,
+    renderQrTerminal: () => renderQrTerminal,
     resolveRelativePath: () => resolveRelativePath,
     safeFileName: () => safeFileName,
     safeMdName: () => safeMdName,
@@ -5136,6 +5139,289 @@ var TimelineApp = (() => {
         return () => listeners.delete(listener);
       }
     };
+  }
+
+  // src/core/qr/qrcode.ts
+  var VERSION_SPECS = [
+    { version: 1, size: 21, dataCodewords: 19, ecPerBlock: 7, blocksGroup1: 1, dataPerBlock1: 19, blocksGroup2: 0, dataPerBlock2: 0, alignment: [] },
+    { version: 2, size: 25, dataCodewords: 34, ecPerBlock: 10, blocksGroup1: 1, dataPerBlock1: 34, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 18] },
+    { version: 3, size: 29, dataCodewords: 55, ecPerBlock: 15, blocksGroup1: 1, dataPerBlock1: 55, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 22] },
+    { version: 4, size: 33, dataCodewords: 80, ecPerBlock: 20, blocksGroup1: 1, dataPerBlock1: 80, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 26] },
+    { version: 5, size: 37, dataCodewords: 108, ecPerBlock: 26, blocksGroup1: 1, dataPerBlock1: 108, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 30] },
+    { version: 6, size: 41, dataCodewords: 136, ecPerBlock: 18, blocksGroup1: 2, dataPerBlock1: 68, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 34] },
+    { version: 7, size: 45, dataCodewords: 156, ecPerBlock: 20, blocksGroup1: 2, dataPerBlock1: 78, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 22, 38] },
+    { version: 8, size: 49, dataCodewords: 194, ecPerBlock: 24, blocksGroup1: 2, dataPerBlock1: 97, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 24, 42] },
+    { version: 9, size: 53, dataCodewords: 232, ecPerBlock: 30, blocksGroup1: 2, dataPerBlock1: 116, blocksGroup2: 0, dataPerBlock2: 0, alignment: [6, 26, 46] },
+    { version: 10, size: 57, dataCodewords: 274, ecPerBlock: 18, blocksGroup1: 2, dataPerBlock1: 68, blocksGroup2: 2, dataPerBlock2: 69, alignment: [6, 28, 50] }
+  ];
+  var GF_EXP = new Uint8Array(512);
+  var GF_LOG = new Uint8Array(256);
+  (() => {
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      GF_EXP[i] = x;
+      GF_LOG[x] = i;
+      x <<= 1;
+      if (x & 256) x ^= 285;
+    }
+    for (let i = 255; i < 512; i++) {
+      GF_EXP[i] = GF_EXP[i - 255];
+    }
+  })();
+  function gfMul(a, b) {
+    if (a === 0 || b === 0) return 0;
+    return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+  }
+  function rsGeneratorPoly(degree) {
+    let poly = new Uint8Array([1]);
+    for (let i = 0; i < degree; i++) {
+      const next = new Uint8Array(poly.length + 1);
+      const factor = GF_EXP[i];
+      for (let j = 0; j < poly.length; j++) {
+        next[j] = next[j] ^ poly[j];
+        next[j + 1] = next[j + 1] ^ gfMul(poly[j], factor);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+  function rsComputeEc(data, ecCount) {
+    const gen = rsGeneratorPoly(ecCount);
+    const res = new Uint8Array(ecCount);
+    for (let i = 0; i < data.length; i++) {
+      const factor = data[i] ^ res[0];
+      res.copyWithin(0, 1);
+      res[ecCount - 1] = 0;
+      for (let j = 0; j < ecCount; j++) {
+        res[j] = res[j] ^ gfMul(gen[j + 1], factor);
+      }
+    }
+    return res;
+  }
+  function pickSpec(byteLen) {
+    for (const spec of VERSION_SPECS) {
+      const countBits = spec.version <= 9 ? 8 : 16;
+      const totalBits = 4 + countBits + byteLen * 8;
+      if (Math.ceil(totalBits / 8) <= spec.dataCodewords) {
+        return spec;
+      }
+    }
+    throw new Error(`二维码内容过长（${byteLen} 字节），超出 v10 容量`);
+  }
+  function encodeCodewords(bytes, spec) {
+    const bits = [];
+    const pushBits = (val, len) => {
+      for (let i = len - 1; i >= 0; i--) {
+        bits.push(val >>> i & 1);
+      }
+    };
+    pushBits(4, 4);
+    pushBits(bytes.length, spec.version <= 9 ? 8 : 16);
+    for (const b of bytes) pushBits(b, 8);
+    const maxBits = spec.dataCodewords * 8;
+    const term = Math.min(4, maxBits - bits.length);
+    for (let i = 0; i < term; i++) bits.push(0);
+    while (bits.length % 8 !== 0) bits.push(0);
+    const data = new Uint8Array(spec.dataCodewords);
+    let idx = 0;
+    for (let i = 0; i < bits.length; i += 8) {
+      let byte = 0;
+      for (let j = 0; j < 8; j++) byte = byte << 1 | bits[i + j];
+      data[idx++] = byte;
+    }
+    const padBytes = [236, 17];
+    let padIdx = 0;
+    while (idx < spec.dataCodewords) {
+      data[idx++] = padBytes[padIdx % 2];
+      padIdx++;
+    }
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    for (let i = 0; i < spec.blocksGroup1; i++) {
+      const blk = data.slice(offset, offset + spec.dataPerBlock1);
+      offset += spec.dataPerBlock1;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsComputeEc(blk, spec.ecPerBlock));
+    }
+    for (let i = 0; i < spec.blocksGroup2; i++) {
+      const blk = data.slice(offset, offset + spec.dataPerBlock2);
+      offset += spec.dataPerBlock2;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsComputeEc(blk, spec.ecPerBlock));
+    }
+    const out = [];
+    const maxDataLen = Math.max(...dataBlocks.map((b) => b.length));
+    for (let i = 0; i < maxDataLen; i++) {
+      for (const blk of dataBlocks) {
+        if (i < blk.length) out.push(blk[i]);
+      }
+    }
+    for (let i = 0; i < spec.ecPerBlock; i++) {
+      for (const ec of ecBlocks) {
+        out.push(ec[i]);
+      }
+    }
+    return new Uint8Array(out);
+  }
+  function buildFormatBits(ecLevelBits, mask) {
+    const data = ecLevelBits << 3 | mask;
+    let rem = data << 10;
+    for (let i = 14; i >= 10; i--) {
+      if (rem >>> i & 1) {
+        rem ^= 1335 << i - 10;
+      }
+    }
+    return (data << 10 | rem) ^ 21522;
+  }
+  function buildVersionBits(version) {
+    let rem = version << 12;
+    for (let i = 17; i >= 12; i--) {
+      if (rem >>> i & 1) {
+        rem ^= 7973 << i - 12;
+      }
+    }
+    return version << 12 | rem;
+  }
+  function encodeQrMatrix(text) {
+    const bytes = new TextEncoder().encode(text);
+    const spec = pickSpec(bytes.length);
+    const size = spec.size;
+    const codewords = encodeCodewords(bytes, spec);
+    const modules = Array.from({ length: size }, () => Array(size).fill(false));
+    const isFunc = Array.from({ length: size }, () => Array(size).fill(false));
+    const setFunc = (r, c, val) => {
+      if (r < 0 || c < 0 || r >= size || c >= size) return;
+      modules[r][c] = val;
+      isFunc[r][c] = true;
+    };
+    const drawFinder = (top, left) => {
+      for (let dy = -1; dy <= 7; dy++) {
+        for (let dx = -1; dx <= 7; dx++) {
+          const rr = top + dy;
+          const cc = left + dx;
+          if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+          const inside = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+          const dark = inside && (dx === 0 || dx === 6 || dy === 0 || dy === 6 || dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4);
+          setFunc(rr, cc, dark);
+        }
+      }
+    };
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+    for (let i = 8; i < size - 8; i++) {
+      setFunc(6, i, i % 2 === 0);
+      setFunc(i, 6, i % 2 === 0);
+    }
+    const align = spec.alignment;
+    for (let i = 0; i < align.length; i++) {
+      for (let j = 0; j < align.length; j++) {
+        if (i === 0 && j === 0 || i === 0 && j === align.length - 1 || i === align.length - 1 && j === 0) {
+          continue;
+        }
+        const cy = align[i];
+        const cx = align[j];
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const dark = Math.max(Math.abs(dx), Math.abs(dy)) !== 1;
+            setFunc(cy + dy, cx + dx, dark);
+          }
+        }
+      }
+    }
+    setFunc(size - 8, 8, true);
+    for (let i = 0; i <= 8; i++) {
+      if (!isFunc[8][i]) setFunc(8, i, false);
+      if (!isFunc[i][8]) setFunc(i, 8, false);
+    }
+    for (let i = 0; i < 8; i++) {
+      if (!isFunc[8][size - 1 - i]) setFunc(8, size - 1 - i, false);
+      if (!isFunc[size - 1 - i][8]) setFunc(size - 1 - i, 8, false);
+    }
+    if (spec.version >= 7) {
+      const vBits = buildVersionBits(spec.version);
+      for (let i = 0; i < 18; i++) {
+        const bit = (vBits >>> i & 1) === 1;
+        const a = size - 11 + i % 3;
+        const b = Math.floor(i / 3);
+        setFunc(a, b, bit);
+        setFunc(b, a, bit);
+      }
+    }
+    const bitStream = [];
+    for (const byte of codewords) {
+      for (let i = 7; i >= 0; i--) bitStream.push((byte >>> i & 1) === 1);
+    }
+    let bitIdx = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const c = right - j;
+          const upward = (right + 1 & 2) === 0;
+          const r = upward ? size - 1 - vert : vert;
+          if (!isFunc[r][c] && bitIdx < bitStream.length) {
+            modules[r][c] = bitStream[bitIdx++];
+          }
+        }
+      }
+    }
+    const mask = 0;
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (!isFunc[r][c] && (r + c) % 2 === 0) {
+          modules[r][c] = !modules[r][c];
+        }
+      }
+    }
+    const fmt = buildFormatBits(1, mask);
+    for (let i = 0; i <= 5; i++) setFunc(8, i, (fmt >>> i & 1) === 1);
+    setFunc(8, 7, (fmt >>> 6 & 1) === 1);
+    setFunc(8, 8, (fmt >>> 7 & 1) === 1);
+    setFunc(7, 8, (fmt >>> 8 & 1) === 1);
+    for (let i = 9; i < 15; i++) setFunc(14 - i, 8, (fmt >>> i & 1) === 1);
+    for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, (fmt >>> i & 1) === 1);
+    for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, (fmt >>> i & 1) === 1);
+    return modules;
+  }
+  function renderQrTerminal(text, margin = 2) {
+    const mat = encodeQrMatrix(text);
+    const size = mat.length;
+    const full = size + margin * 2;
+    const at = (r, c) => {
+      const mr = r - margin;
+      const mc = c - margin;
+      if (mr < 0 || mc < 0 || mr >= size || mc >= size) return false;
+      return mat[mr][mc] === true;
+    };
+    const lines = [];
+    for (let r = 0; r < full; r += 2) {
+      let line = "";
+      for (let c = 0; c < full; c++) {
+        const top = at(r, c);
+        const bottom = r + 1 < full ? at(r + 1, c) : false;
+        if (top && bottom) line += " ";
+        else if (top && !bottom) line += "▄";
+        else if (!top && bottom) line += "▀";
+        else line += "█";
+      }
+      lines.push(line);
+    }
+    return lines.join("\n");
+  }
+  function renderQrSvgData(text, margin = 2) {
+    const mat = encodeQrMatrix(text);
+    const n = mat.length;
+    const parts = [];
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (mat[r][c]) {
+          parts.push(`M${c + margin},${r + margin}h1v1h-1z`);
+        }
+      }
+    }
+    return { size: n + margin * 2, pathData: parts.join("") };
   }
 
   // src/core/search/search.ts
@@ -11195,6 +11481,7 @@ ${annotation}` : annotation;
   }
   function createAssetRuntime() {
     const entries = /* @__PURE__ */ new Map();
+    let remoteUrlResolver = null;
     function revokeEntryUrl(entry) {
       if (entry && entry.url) {
         URL.revokeObjectURL(entry.url);
@@ -11222,7 +11509,9 @@ ${annotation}` : annotation;
     }
     function urlOf(assetId) {
       const entry = entries.get(assetId);
-      if (!entry) return null;
+      if (!entry) {
+        return remoteUrlResolver ? remoteUrlResolver(assetId) : null;
+      }
       if (!entry.url) {
         entry.url = URL.createObjectURL(new Blob([toBlobPart(entry.bytes)], { type: entry.mime }));
       }
@@ -11241,7 +11530,11 @@ ${annotation}` : annotation;
       entries.clear();
     }
     function missingIds(project) {
-      return Object.keys(project.assets).filter((id) => !entries.has(id));
+      return Object.keys(project.assets).filter((id) => {
+        if (entries.has(id)) return false;
+        if (remoteUrlResolver && remoteUrlResolver(id)) return false;
+        return true;
+      });
     }
     function embeddedSize(project) {
       let total = 0;
@@ -11254,6 +11547,9 @@ ${annotation}` : annotation;
       }
       return total;
     }
+    function setRemoteUrlResolver(fn) {
+      remoteUrlResolver = fn;
+    }
     return {
       urlOf,
       has: has2,
@@ -11262,7 +11558,8 @@ ${annotation}` : annotation;
       embeddedSize,
       adopt,
       drop,
-      clear: clear2
+      clear: clear2,
+      setRemoteUrlResolver
     };
   }
 
@@ -20570,6 +20867,656 @@ ${annotation}` : annotation;
     return { load, save };
   }
 
+  // src/platform/lan-client.ts
+  function isLanServerMode() {
+    if (typeof document === "undefined") return false;
+    return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
+  }
+  function createLanClient(opts) {
+    const { store, onRemoteProject, onPeerCount } = opts;
+    let ws = null;
+    let connected = false;
+    let destroyed = false;
+    let reconnectTimer = null;
+    let serverRev = 0;
+    let lastSyncedContent = structuredClone(store.content);
+    let lastSyncedProject = structuredClone(store.project);
+    let offlineDirty = false;
+    let applyingRemote = false;
+    let clientSeq = 0;
+    let sessionInfo = null;
+    const listeners = /* @__PURE__ */ new Set();
+    function emitInfo() {
+      if (!sessionInfo) return;
+      for (const fn of Array.from(listeners)) {
+        fn(sessionInfo);
+      }
+      onPeerCount?.(sessionInfo.peerCount);
+    }
+    function applyRemoteContent(remoteProject, nextRev) {
+      applyingRemote = true;
+      try {
+        const localView = structuredClone(store.viewState);
+        const merged = {
+          ...remoteProject,
+          viewState: localView
+        };
+        store.load(merged, { unsaved: false });
+        serverRev = nextRev;
+        lastSyncedContent = structuredClone(store.content);
+        lastSyncedProject = structuredClone(store.project);
+        offlineDirty = false;
+        onRemoteProject?.();
+      } finally {
+        applyingRemote = false;
+      }
+    }
+    async function fetchSession() {
+      try {
+        const res = await fetch("/api/session", { credentials: "include" });
+        if (!res.ok) return;
+        const data = await res.json();
+        sessionInfo = {
+          rev: data.rev,
+          peerCount: data.peerCount,
+          projectPath: data.projectPath,
+          urls: data.urls,
+          localUrl: data.localUrl,
+          token: data.token
+        };
+        emitInfo();
+      } catch {
+      }
+    }
+    function sendJson(payload) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(payload));
+      return true;
+    }
+    function connect() {
+      if (destroyed) return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${proto}//${location.host}/ws`;
+      ws = new WebSocket(url);
+      ws.addEventListener("open", () => {
+        connected = true;
+        void fetchSession();
+      });
+      ws.addEventListener("message", (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.type === "welcome" || msg.type === "sync-required") {
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
+          if (offlineDirty) {
+            const merged = mergeProjects(lastSyncedProject, remoteProj, store.project, {});
+            applyRemoteContent(merged.project, remoteRev);
+            if (merged.conflicts.length === 0) {
+              sendJson({ type: "replace", project: merged.project });
+            }
+          } else {
+            applyRemoteContent(remoteProj, remoteRev);
+          }
+          if (sessionInfo) {
+            sessionInfo = {
+              ...sessionInfo,
+              rev: remoteRev,
+              peerCount: typeof msg.peerCount === "number" ? msg.peerCount : sessionInfo.peerCount,
+              projectPath: typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo.projectPath
+            };
+            emitInfo();
+          }
+        } else if (msg.type === "patch") {
+          const patches = Array.isArray(msg.patches) ? msg.patches : [];
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          applyingRemote = true;
+          try {
+            const next = produceWithPatches(store.content, (draft) => {
+              void draft;
+            });
+            void next;
+            void fetch("/api/session", { credentials: "include" }).then((r) => r.ok ? r.json() : null).then((d) => {
+              if (d?.project) applyRemoteContent(normalizeProject(d.project).project, d.rev ?? remoteRev);
+            });
+            void patches;
+          } finally {
+            applyingRemote = false;
+          }
+        } else if (msg.type === "project-switched") {
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          applyRemoteContent(remoteProj, remoteRev);
+          if (sessionInfo) {
+            sessionInfo = {
+              ...sessionInfo,
+              rev: remoteRev,
+              projectPath: typeof msg.projectPath === "string" ? msg.projectPath : null
+            };
+            emitInfo();
+          }
+        } else if (msg.type === "ack") {
+          if (typeof msg.rev === "number") {
+            serverRev = msg.rev;
+            lastSyncedContent = structuredClone(store.content);
+            lastSyncedProject = structuredClone(store.project);
+            offlineDirty = false;
+            if (sessionInfo) {
+              sessionInfo = { ...sessionInfo, rev: serverRev };
+              emitInfo();
+            }
+          }
+        } else if (msg.type === "peers") {
+          if (sessionInfo && typeof msg.peerCount === "number") {
+            sessionInfo = { ...sessionInfo, peerCount: msg.peerCount };
+            emitInfo();
+          }
+        }
+      });
+      ws.addEventListener("close", () => {
+        connected = false;
+        ws = null;
+        if (!destroyed) {
+          reconnectTimer = setTimeout(connect, 1500);
+        }
+      });
+    }
+    let syncPushQueued = false;
+    function pushLocalContentNow() {
+      syncPushQueued = false;
+      if (destroyed || applyingRemote) return;
+      if (!connected) {
+        offlineDirty = true;
+        return;
+      }
+      const ok = sendJson({
+        type: "replace",
+        baseRev: serverRev,
+        clientSeq: ++clientSeq,
+        project: store.project
+      });
+      if (!ok) {
+        offlineDirty = true;
+      }
+    }
+    const unsubStore = store.subscribe((info) => {
+      if (applyingRemote || info.transient || info.origin === "select" || info.origin === "view" || info.origin === "io") {
+        return;
+      }
+      if (!connected) {
+        offlineDirty = true;
+        return;
+      }
+      if (!syncPushQueued) {
+        syncPushQueued = true;
+        queueMicrotask(pushLocalContentNow);
+      }
+    });
+    connect();
+    async function uploadAsset(scope, id, file, name, mime) {
+      const q = new URLSearchParams({ scope, id, name, mime });
+      const body = file instanceof Uint8Array ? file : await file.arrayBuffer();
+      const res = await fetch(`/api/assets?${q.toString()}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": mime || "application/octet-stream" },
+        body
+      });
+      if (!res.ok) throw new Error("上传媒体失败");
+      return await res.json();
+    }
+    async function openServerProject(diskPath) {
+      const res = await fetch("/api/projects/open", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ diskPath })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      applyRemoteContent(normalizeProject(data.project).project, data.rev);
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
+        emitInfo();
+      }
+      return true;
+    }
+    async function saveServerProject(target) {
+      const payload = typeof target === "string" ? { diskPath: target } : target ? { parentDir: target.parentDir, folderName: target.folderName } : {};
+      const res = await fetch("/api/projects/save", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, projectPath: data.projectPath, rev: data.rev };
+        emitInfo();
+      }
+      return true;
+    }
+    async function newServerProject() {
+      const res = await fetch("/api/projects/new", { method: "POST", credentials: "include" });
+      if (!res.ok) return false;
+      const data = await res.json();
+      applyRemoteContent(normalizeProject(data.project).project, data.rev);
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };
+        emitInfo();
+      }
+      return true;
+    }
+    async function browseServerDirs(dir) {
+      const q = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+      const res = await fetch(`/api/projects/browse-dirs${q}`, { credentials: "include" });
+      if (!res.ok) throw new Error("浏览服务端目录失败");
+      return await res.json();
+    }
+    async function listServerProjects() {
+      const res = await fetch("/api/projects", { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.projects ?? [];
+    }
+    function destroy() {
+      destroyed = true;
+      unsubStore();
+      syncPushQueued = false;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      ws?.close();
+      ws = null;
+    }
+    return {
+      get connected() {
+        return connected;
+      },
+      get peerCount() {
+        return sessionInfo?.peerCount ?? 0;
+      },
+      get rev() {
+        return serverRev;
+      },
+      get projectPath() {
+        return sessionInfo?.projectPath ?? null;
+      },
+      getSessionInfo: () => sessionInfo,
+      uploadAsset,
+      openServerProject,
+      saveServerProject,
+      newServerProject,
+      browseServerDirs,
+      listServerProjects,
+      onStateChange(fn) {
+        listeners.add(fn);
+        if (sessionInfo) fn(sessionInfo);
+        return () => listeners.delete(fn);
+      },
+      destroy
+    };
+  }
+
+  // src/ui/features/collab/collab-modal.ts
+  function createCollabModal(opts) {
+    const { client, dialog, toast } = opts;
+    async function open() {
+      const info = client.getSessionInfo();
+      if (!info) {
+        toast.show("正在连接局域网协作服务…", { kind: "warn" });
+        return;
+      }
+      const primaryUrl = info.urls[0] || info.localUrl;
+      const qr = renderQrSvgData(primaryUrl, 2);
+      const svg = svgEl(
+        "svg",
+        {
+          class: "collab-qr-svg",
+          viewBox: `0 0 ${qr.size} ${qr.size}`,
+          width: "200",
+          height: "200",
+          role: "img",
+          "aria-label": "局域网扫码连接二维码"
+        },
+        [
+          svgEl("rect", { width: String(qr.size), height: String(qr.size), fill: "#ffffff" }),
+          svgEl("path", { d: qr.pathData, fill: "#111111" })
+        ]
+      );
+      const urlList = h(
+        "div",
+        { class: "collab-url-list" },
+        info.urls.map(
+          (url) => h("div", { class: "collab-url-row" }, [
+            h("code", { class: "collab-url-text" }, url),
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                onclick: () => {
+                  void navigator.clipboard?.writeText(url).then(() => {
+                    toast.show("已复制局域网访问链接");
+                  });
+                }
+              },
+              "复制"
+            )
+          ])
+        )
+      );
+      await dialog.open({
+        title: "局域网远程协作",
+        content: [
+          h("div", { class: "collab-modal-body" }, [
+            h("div", { class: "collab-qr-box" }, [svg]),
+            h("div", { class: "collab-info" }, [
+              h("p", { class: "dialog-text" }, `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`),
+              h("p", { class: "dialog-hint" }, "手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。"),
+              urlList
+            ])
+          ])
+        ],
+        actions: [{ label: "关闭", value: "close", primary: true }],
+        dismissValue: null
+      });
+    }
+    return { open };
+  }
+  async function openServerProjectModal(opts) {
+    const { client, dialog, toast, confirmDiscard, isDirty } = opts;
+    const projects = await client.listServerProjects();
+    let mode = "list";
+    let opened = false;
+    let currentDir = "";
+    let closeCurrent = null;
+    const container = h("div", { class: "server-picker-wrap" });
+    async function tryOpenPath(diskPath) {
+      if (isDirty()) {
+        const ok2 = await confirmDiscard();
+        if (!ok2) return;
+      }
+      const ok = await client.openServerProject(diskPath);
+      if (ok) {
+        opened = true;
+        closeCurrent?.("close");
+      } else {
+        toast.show("打开服务端项目失败", { kind: "error" });
+      }
+    }
+    function renderList() {
+      mode = "list";
+      clear(container);
+      container.appendChild(
+        h("div", { class: "project-list-toolbar" }, [
+          h("span", { class: "dialog-hint", style: { flex: "1" } }, "点击以下宿主机已登记项目可一键切换全员协作内容："),
+          h(
+            "button",
+            {
+              class: "btn",
+              type: "button",
+              onclick: () => {
+                void renderBrowse();
+              }
+            },
+            "浏览服务端文件夹…"
+          )
+        ])
+      );
+      if (projects.length === 0) {
+        container.appendChild(
+          h(
+            "div",
+            { class: "project-list-empty" },
+            "宿主机暂未登记项目文件夹。可点击右上角「浏览服务端文件夹…」打开任意含 timeline.json 的目录。"
+          )
+        );
+        return;
+      }
+      const currentPath = client.projectPath ?? "";
+      const grid = h("div", { class: "project-card-grid", role: "list" });
+      for (const entry of projects) {
+        const diskPath = entry.diskPath ?? "";
+        const isCurrent = Boolean(diskPath && currentPath && diskPath === currentPath);
+        grid.appendChild(
+          h(
+            "article",
+            { class: `project-card${isCurrent ? " is-current" : ""}`, role: "listitem" },
+            [
+              h("div", { class: "project-card-head" }, [
+                h("div", { class: "project-card-title", title: entry.title }, entry.title || "未命名项目"),
+                isCurrent ? h("span", { class: "project-card-badge" }, "当前") : null
+              ]),
+              h("div", { class: "project-card-path", title: diskPath || entry.folderName }, diskPath || entry.folderName),
+              h("div", { class: "project-card-meta" }, `${entry.pageCount} 页 · ${entry.nodeCount} 节点`),
+              h("div", { class: "project-card-actions" }, [
+                h(
+                  "button",
+                  {
+                    class: "btn btn-small btn-primary",
+                    type: "button",
+                    disabled: !diskPath,
+                    onclick: () => {
+                      if (diskPath) void tryOpenPath(diskPath);
+                    }
+                  },
+                  isCurrent ? "重新载入" : "打开"
+                )
+              ])
+            ]
+          )
+        );
+      }
+      container.appendChild(h("div", { class: "project-list-body" }, [grid]));
+    }
+    async function renderBrowse(dir) {
+      mode = "browse";
+      clear(container);
+      container.appendChild(h("div", { class: "dialog-hint" }, "正在读取宿主机目录…"));
+      let listing;
+      try {
+        listing = await client.browseServerDirs(dir);
+      } catch {
+        clear(container);
+        container.appendChild(h("div", { class: "project-list-empty" }, "无法读取该宿主机目录"));
+        return;
+      }
+      if (mode !== "browse") return;
+      currentDir = listing.dir;
+      clear(container);
+      const headerActions = [
+        h(
+          "button",
+          {
+            class: "btn btn-small",
+            type: "button",
+            onclick: () => renderList()
+          },
+          "← 返回项目列表"
+        ),
+        h(
+          "button",
+          {
+            class: "btn btn-small",
+            type: "button",
+            disabled: !listing.parent || listing.parent === listing.dir,
+            onclick: () => {
+              void renderBrowse(listing.parent);
+            }
+          },
+          "↑ 上级目录"
+        )
+      ];
+      if (listing.hasTimeline) {
+        headerActions.push(
+          h(
+            "button",
+            {
+              class: "btn btn-small btn-primary",
+              type: "button",
+              onclick: () => {
+                void tryOpenPath(currentDir);
+              }
+            },
+            "打开此项目"
+          )
+        );
+      }
+      container.appendChild(h("div", { class: "server-dir-toolbar" }, headerActions));
+      container.appendChild(h("div", { class: "server-dir-path" }, listing.dir));
+      const listEl = h("div", { class: "server-dir-list", role: "list" });
+      if (listing.dirs.length === 0) {
+        listEl.appendChild(h("div", { class: "project-list-empty" }, "此目录下没有子文件夹"));
+      } else {
+        for (const d of listing.dirs) {
+          listEl.appendChild(
+            h("div", { class: "server-dir-row", role: "listitem" }, [
+              h(
+                "button",
+                {
+                  class: "server-dir-name",
+                  type: "button",
+                  title: d.path,
+                  onclick: () => {
+                    void renderBrowse(d.path);
+                  }
+                },
+                d.hasTimeline ? `📁 ${d.name}（含 timeline.json）` : `📁 ${d.name}`
+              ),
+              d.hasTimeline ? h(
+                "button",
+                {
+                  class: "btn btn-small btn-primary",
+                  type: "button",
+                  onclick: () => {
+                    void tryOpenPath(d.path);
+                  }
+                },
+                "打开"
+              ) : null
+            ])
+          );
+        }
+      }
+      container.appendChild(listEl);
+    }
+    renderList();
+    await dialog.open({
+      title: "打开服务端项目",
+      content: [container],
+      wide: true,
+      actions: [{ label: "关闭", value: "close" }],
+      dismissValue: null,
+      onOpen: (_box, close) => {
+        closeCurrent = close;
+      }
+    });
+    return opened;
+  }
+  async function pickServerSaveDirModal(opts) {
+    const { client, dialog, defaultFolderName } = opts;
+    let currentDir = "";
+    const pathEl = h("div", { class: "server-dir-path" }, "正在读取宿主机目录…");
+    const listEl = h("div", { class: "server-dir-list", role: "list" });
+    const upBtn = h(
+      "button",
+      {
+        class: "btn btn-small",
+        type: "button",
+        onclick: () => {
+          if (parentDir && parentDir !== currentDir) {
+            void loadDir(parentDir);
+          }
+        }
+      },
+      "↑ 上级目录"
+    );
+    let parentDir = "";
+    const folderInput = h("input", {
+      class: "input",
+      type: "text",
+      value: defaultFolderName || "未命名项目",
+      placeholder: "输入项目文件夹名称",
+      "aria-label": "项目文件夹名称"
+    });
+    async function loadDir(dir) {
+      clear(listEl);
+      listEl.appendChild(h("div", { class: "dialog-hint" }, "正在读取宿主机目录…"));
+      try {
+        const listing = await client.browseServerDirs(dir);
+        currentDir = listing.dir;
+        parentDir = listing.parent;
+        pathEl.textContent = currentDir;
+        upBtn.disabled = !parentDir || parentDir === currentDir;
+        clear(listEl);
+        if (listing.dirs.length === 0) {
+          listEl.appendChild(h("div", { class: "project-list-empty" }, "此目录下没有子文件夹"));
+        } else {
+          for (const d of listing.dirs) {
+            listEl.appendChild(
+              h("div", { class: "server-dir-row", role: "listitem" }, [
+                h(
+                  "button",
+                  {
+                    class: "server-dir-name",
+                    type: "button",
+                    title: d.path,
+                    onclick: () => {
+                      void loadDir(d.path);
+                    }
+                  },
+                  d.hasTimeline ? `📁 ${d.name}（含 timeline.json）` : `📁 ${d.name}`
+                )
+              ])
+            );
+          }
+        }
+      } catch {
+        clear(listEl);
+        listEl.appendChild(h("div", { class: "project-list-empty" }, "无法读取宿主机目录"));
+      }
+    }
+    void loadDir();
+    const choice = await dialog.open({
+      title: "保存到宿主机文件夹",
+      wide: true,
+      content: [
+        h("div", { class: "server-picker-wrap" }, [
+          h("div", { class: "server-dir-toolbar" }, [
+            upBtn,
+            h("span", { class: "dialog-hint" }, "点击子文件夹进入目标位置，项目将保存为该目录下的子文件夹")
+          ]),
+          pathEl,
+          listEl,
+          h("label", { class: "server-dir-name-field" }, [
+            h("span", { class: "dialog-text" }, "项目文件夹名称："),
+            folderInput
+          ])
+        ])
+      ],
+      actions: [
+        { label: "取消", value: null },
+        { label: "保存到此处", value: "save", primary: true }
+      ],
+      dismissValue: null,
+      onAction: (val) => {
+        if (val === "save" && (!currentDir || !folderInput.value.trim())) return false;
+        return true;
+      }
+    });
+    if (choice !== "save" || !currentDir) return null;
+    return {
+      parentDir: currentDir,
+      folderName: folderInput.value.trim()
+    };
+  }
+
   // src/ui/features/knowledge/knowledge-ui.ts
   function createKnowledgeFeature(opts) {
     const {
@@ -23869,6 +24816,7 @@ ${annotation}` : annotation;
       toast,
       getStoragePolicy,
       onRememberPolicy,
+      onUploadRemoteAsset,
       onRefresh
     } = opts;
     function askMode(files) {
@@ -23991,6 +24939,9 @@ ${annotation}` : annotation;
         assets.adopt(id, item.data.bytes, item.data.type);
         if (item.mode === "path" && item.handle) {
           await saveAssetHandle(id, item.handle);
+        }
+        if (onUploadRemoteAsset) {
+          await onUploadRemoteAsset(id, item.data.bytes, item.data.name, item.data.type);
         }
         const result = store.addAsset(
           {
@@ -29734,6 +30685,35 @@ ${annotation}` : annotation;
       }
     });
     controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
+    let lanClient = null;
+    const collabBtn = document.getElementById("btn-collab");
+    let onCollabClick = null;
+    if (isLanServerMode()) {
+      lanClient = createLanClient({
+        store,
+        onRemoteProject: () => {
+          controller.actions.refresh();
+        },
+        onPeerCount: (count) => {
+          if (collabBtn) {
+            collabBtn.hidden = false;
+            collabBtn.textContent = `协作 · ${count}`;
+          }
+        }
+      });
+      const collabModal = createCollabModal({ client: lanClient, dialog, toast });
+      assets.setRemoteUrlResolver?.(
+        (assetId) => hasOwn(store.project.assets, assetId) ? `/api/assets/project/${encodeURIComponent(assetId)}` : null
+      );
+      if (collabBtn) {
+        collabBtn.hidden = false;
+        collabBtn.textContent = "协作";
+        onCollabClick = () => {
+          void collabModal.open();
+        };
+        collabBtn.addEventListener("click", onCollabClick);
+      }
+    }
     const draftDb2 = createDraftDb({ getRootDir });
     const draftFsio = createDraftFsioBridge(fsio);
     let drafts;
@@ -29842,9 +30822,54 @@ ${annotation}` : annotation;
       onNewProject: () => controller.actions.newProject()
     });
     async function openProjectFlow() {
+      if (lanClient) {
+        const ok = await openServerProjectModal({
+          client: lanClient,
+          dialog,
+          toast,
+          isDirty: () => store.isDirty(),
+          confirmDiscard: () => controller.actions.confirmDiscard("打开别的项目")
+        });
+        if (ok) {
+          controller.actions.refresh();
+          const name = lanClient.projectPath?.split(/[\\/]/).filter(Boolean).pop() ?? "项目";
+          toast.show(`已切换至服务端项目「${name}」`);
+        }
+        return;
+      }
       await projectList.open();
     }
     async function saveProjectFlow() {
+      if (lanClient) {
+        try {
+          if (lanClient.projectPath) {
+            const ok2 = await lanClient.saveServerProject();
+            if (ok2) {
+              store.markSaved("file", void 0, store.rev);
+              toast.show("已保存到服务端项目文件夹");
+            } else {
+              toast.show("保存到服务端失败", { kind: "error" });
+            }
+            return null;
+          }
+          const picked = await pickServerSaveDirModal({
+            client: lanClient,
+            dialog,
+            defaultFolderName: store.project.meta.title || "未命名项目"
+          });
+          if (!picked) return null;
+          const ok = await lanClient.saveServerProject(picked);
+          if (ok) {
+            store.markSaved("file", void 0, store.rev);
+            toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
+          } else {
+            toast.show("保存到服务端失败", { kind: "error" });
+          }
+        } catch (err) {
+          await reportError("保存失败", err);
+        }
+        return null;
+      }
       try {
         const result = await fsio.save();
         store.markSaved("file", void 0, result.savedRev);
@@ -29862,6 +30887,26 @@ ${annotation}` : annotation;
       }
     }
     async function saveProjectAsFlow() {
+      if (lanClient) {
+        try {
+          const picked = await pickServerSaveDirModal({
+            client: lanClient,
+            dialog,
+            defaultFolderName: store.project.meta.title || "未命名项目"
+          });
+          if (!picked) return null;
+          const ok = await lanClient.saveServerProject(picked);
+          if (ok) {
+            store.markSaved("file", void 0, store.rev);
+            toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
+          } else {
+            toast.show("另存为到服务端失败", { kind: "error" });
+          }
+        } catch (err) {
+          await reportError("保存失败", err);
+        }
+        return null;
+      }
       const decision = await importer.askEmbedBeforeSaveAs();
       if (!decision) return null;
       let converted = false;
@@ -29917,6 +30962,9 @@ ${annotation}` : annotation;
           draft.preferences.assetStoragePolicy = policy;
         });
       },
+      onUploadRemoteAsset: lanClient ? async (id, bytes, name, mime) => {
+        await lanClient.uploadAsset("project", id, bytes, name, mime);
+      } : void 0,
       onRefresh: () => {
         controller.actions.refresh();
       }
@@ -30056,7 +31104,12 @@ ${annotation}` : annotation;
       openMediaPreview: (assetId, nodeId) => {
         player.open(assetId, nodeId);
       },
-      getFileName: () => fsio.fileName,
+      getFileName: () => {
+        if (lanClient?.projectPath) {
+          return lanClient.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? "";
+        }
+        return fsio.fileName;
+      },
       getDraftSavedHint: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft ? "草稿含自动保存项目" : "",
       getAutoSaveEnabled: () => isAutoSaveOn(),
       getHasAutoDraft: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft,
@@ -30070,6 +31123,9 @@ ${annotation}` : annotation;
       onProjectReset: async () => {
         fsio.reset();
         await drafts.abandonCurrent();
+        if (lanClient) {
+          await lanClient.newServerProject();
+        }
       },
       onBeforeUnloadFlush: () => {
         void drafts.flush();
@@ -30163,6 +31219,10 @@ ${annotation}` : annotation;
       drafts.dispose();
       knowledgeFeature.destroy();
       knowledgeAssets.clear();
+      if (collabBtn && onCollabClick) {
+        collabBtn.removeEventListener("click", onCollabClick);
+      }
+      lanClient?.destroy();
     }
     return {
       fsio,
@@ -30188,6 +31248,7 @@ ${annotation}` : annotation;
       knowledgeFs,
       knowledgeAssets,
       knowledgeFeature,
+      lanClient,
       readyPromise,
       openDirectoryFlow,
       browseAndOpenProject,
@@ -30274,6 +31335,7 @@ ${annotation}` : annotation;
       knowledgeFs: installed.knowledgeFs,
       knowledgeAssets: installed.knowledgeAssets,
       knowledgeFeature: installed.knowledgeFeature,
+      lanClient: installed.lanClient,
       readyPromise: installed.readyPromise
     };
     window.TL = tlGlobal;
