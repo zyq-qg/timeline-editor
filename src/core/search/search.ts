@@ -29,7 +29,7 @@ export interface SearchResult {
   where: string;
 }
 
-type SearchContent = Pick<ProjectContent, 'pages' | 'nodes'>;
+type SearchContent = Pick<ProjectContent, 'pages' | 'nodes' | 'globalUnfiled'>;
 
 const MAX_TRAVERSAL_STEPS = 200_000;
 const OTHER_PAGE_PENALTY = 1000;
@@ -207,6 +207,43 @@ export function searchNodes(
       scanRoots(page, axis, axis.nodes);
     }
     scanRoots(page, null, page.unfiled);
+  }
+
+  if (scope !== 'page' && Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0 && content.pages[0]) {
+    const gPage = content.pages[0];
+    const stack: string[] = [];
+    for (let i = content.globalUnfiled.length - 1; i >= 0; i--) {
+      const rootId = content.globalUnfiled[i];
+      if (rootId) stack.push(rootId);
+    }
+    let steps = 0;
+    while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
+      const id = stack.pop();
+      if (!id || seen.has(id) || !hasOwn(content.nodes, id)) continue;
+      seen.add(id);
+      const node = findNode(content, id);
+      if (!node) continue;
+      const hit = matchNode(content, node, words);
+      if (hit) {
+        const path = nodePath(content, id);
+        const ancestors = path ? path.split(' › ') : [];
+        ancestors.pop();
+        found.push({
+          nodeId: id,
+          node,
+          page: gPage,
+          axis: null,
+          fields: hit.fields,
+          score: hit.score,
+          path,
+          where: ['项目全局游离', ...ancestors].join(' › '),
+        });
+      }
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        const childId = node.children[i];
+        if (childId) stack.push(childId);
+      }
+    }
   }
 
   if (found.length > 1) {

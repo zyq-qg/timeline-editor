@@ -8,7 +8,7 @@ import {
 import { h } from '../dom.ts';
 import type { AssetRuntimeProvider, UiActionHooks } from '../types.ts';
 import { createConnectors, type ConnectorsController } from './connectors.ts';
-import { attachCanvasDnd } from './dnd.ts';
+import { attachCanvasDnd, type CanvasDndExternalHandlers } from './dnd.ts';
 import {
   directCardOf,
   patchNodeCard,
@@ -32,6 +32,7 @@ export interface CanvasViewOptions {
     | 'onOpenCanvasContextMenu'
   >;
   onZoomChange?: (scale: number) => void;
+  externalDnd?: CanvasDndExternalHandlers;
 }
 
 export interface CanvasViewApi {
@@ -87,7 +88,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     onScheduleConnectors: () => connectors.schedule(),
   };
 
-  const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule());
+  const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule(), opts.externalDnd);
 
   function renderAxis(axis: Axis, orientation: ViewOrientation): HTMLElement {
     const selected = store.selection.axisId === axis.id;
@@ -666,9 +667,6 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     for (const axis of page.axes) {
       wrap.appendChild(renderAxis(axis, orientation));
     }
-
-    const unfiled = renderUnfiled(page, orientation);
-    if (unfiled) wrap.appendChild(unfiled);
 
     wrap.appendChild(
       h(

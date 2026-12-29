@@ -32,6 +32,12 @@ function escapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, '\\$&');
 }
 
+export interface CanvasDndExternalHandlers {
+  onExternalDragOver?(clientX: number, clientY: number): boolean;
+  onExternalDrop?(nodeIds: readonly string[], clientX: number, clientY: number): boolean;
+  onExternalDragEnd?(): void;
+}
+
 /**
  * 节点拖拽排序、跨轴移动、拖成子节点以及边缘线性加速自动滚动。
  * 返回卸载函数用于清理监听与动画帧。
@@ -39,7 +45,8 @@ function escapeAttrValue(value: string): string {
 export function attachCanvasDnd(
   canvasEl: HTMLElement,
   store: TimelineStore,
-  onScrolled?: () => void
+  onScrolled?: () => void,
+  external?: CanvasDndExternalHandlers
 ): () => void {
   let draggingId: string | null = null;
   let draggingIds: string[] = [];
@@ -330,9 +337,15 @@ export function attachCanvasDnd(
     }
   }
 
-  function onDragEnd(): void {
+  function onDragEnd(event: DragEvent): void {
+    const ids = draggingIds.slice();
+    const hadNodeDrag = Boolean(draggingId && ids.length > 0);
     clearAxisDragging();
     clearDragging();
+    if (hadNodeDrag && external?.onExternalDrop && event.clientX !== 0 && event.clientY !== 0) {
+      external.onExternalDrop(ids, event.clientX, event.clientY);
+    }
+    external?.onExternalDragEnd?.();
   }
 
   function onDragOver(event: DragEvent): void {
@@ -420,11 +433,37 @@ export function attachCanvasDnd(
     store.moveNodes(ids, target.containerId, target.index);
   }
 
+  function onWindowDragOverExternal(event: DragEvent): void {
+    if (!draggingId || !external?.onExternalDragOver) return;
+    if (canvasEl.contains(event.target as Node)) {
+      external.onExternalDragEnd?.();
+      return;
+    }
+    if (external.onExternalDragOver(event.clientX, event.clientY)) {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    }
+  }
+
+  function onWindowDropExternal(event: DragEvent): void {
+    if (!draggingId || !external?.onExternalDrop) return;
+    if (canvasEl.contains(event.target as Node)) return;
+    const ids = draggingIds.slice();
+    if (external.onExternalDrop(ids, event.clientX, event.clientY)) {
+      event.preventDefault();
+      stopAutoScroll();
+      clearDragging();
+      external.onExternalDragEnd?.();
+    }
+  }
+
   canvasEl.addEventListener('dragstart', onDragStart);
   canvasEl.addEventListener('dragend', onDragEnd);
   canvasEl.addEventListener('dragover', onDragOver);
   canvasEl.addEventListener('dragleave', onDragLeave);
   canvasEl.addEventListener('drop', onDrop);
+  window.addEventListener('dragover', onWindowDragOverExternal);
+  window.addEventListener('drop', onWindowDropExternal);
 
   return () => {
     stopAutoScroll();
@@ -435,5 +474,7 @@ export function attachCanvasDnd(
     canvasEl.removeEventListener('dragover', onDragOver);
     canvasEl.removeEventListener('dragleave', onDragLeave);
     canvasEl.removeEventListener('drop', onDrop);
+    window.removeEventListener('dragover', onWindowDragOverExternal);
+    window.removeEventListener('drop', onWindowDropExternal);
   };
 }

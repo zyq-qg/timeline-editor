@@ -1715,70 +1715,59 @@ async function runUnfiledSection(
   suite: ReturnType<typeof createSuite>,
   page: CdpPage,
 ): Promise<void> {
-  await suite.check('page.unfiled 为空时不渲染 .axis-unfiled；有节点时渲染虚线框且无主轴圆环', async () => {
+  await suite.check('画布下方 2D 游离工作区支持双作用域切换、新建节点、6 轴对齐排布与自动整理', async () => {
     const ids = await setupSamplePage(page);
 
-    const emptyCheck = await page.evaluate<{
-      unfiledCount: number;
-      elExists: boolean;
+    const res = await page.evaluate<{
+      canvasHasOldUnfiled: boolean;
+      pageNodeCount: number;
+      globalNodeCount: number;
+      expanded: boolean;
+      autoPosA: { x: number; y: number } | undefined;
+      autoPosB: { x: number; y: number } | undefined;
+      afterClearCount: number;
     }>(`
-      return {
-        unfiledCount: TL.store.activePage().unfiled.length,
-        elExists: Boolean(document.querySelector('.axis-unfiled')),
-      };
-    `);
-    assert.strictEqual(emptyCheck.unfiledCount, 0);
-    assert.strictEqual(emptyCheck.elExists, false, 'unfiled 为空时不该渲染 .axis-unfiled');
+      const canvasHasOldUnfiled = Boolean(document.querySelector('#canvas .axis-unfiled'));
+      const n1 = TL.store.addUnfiled(${JSON.stringify(ids.pageId)}, { x: 40, y: 40 });
+      TL.store.setField(n1, 'title', '游离卡一');
+      const n2 = TL.store.addUnfiled(${JSON.stringify(ids.pageId)}, { x: 300, y: 120 });
+      TL.store.setField(n2, 'title', '游离卡二');
+      TL.unfiled.setScope('page', true);
+      const pageNodeCount = document.querySelectorAll('#unfiled-workbench .unfiled-item').length;
+      TL.unfiled.autoTidyActiveScope();
+      const autoPosA = TL.store.activePage().unfiledPos?.[n1];
+      const autoPosB = TL.store.activePage().unfiledPos?.[n2];
 
-    const unfiledNodeId = await page.evaluate<string>(`
-      const uid = TL.store.addUnfiled(${JSON.stringify(ids.pageId)});
-      TL.store.setField(uid, 'title', '散落节点');
-      TL.store.setField(uid, 'time', '10:00');
-      return uid;
+      const g1 = TL.store.addGlobalUnfiled({ x: 80, y: 40 });
+      TL.store.setField(g1, 'title', '全局卡');
+      TL.unfiled.setScope('global', true);
+      const globalNodeCount = document.querySelectorAll('#unfiled-workbench .unfiled-item').length;
+      const expanded = !document.getElementById('unfiled-workbench').classList.contains('is-collapsed');
+
+      TL.store.deleteNode(n1);
+      TL.store.deleteNode(n2);
+      TL.store.deleteNode(g1);
+      TL.unfiled.setScope('page', true);
+      const afterClearCount = document.querySelectorAll('#unfiled-workbench .unfiled-item').length;
+
+      return {
+        canvasHasOldUnfiled,
+        pageNodeCount,
+        globalNodeCount,
+        expanded,
+        autoPosA,
+        autoPosB,
+        afterClearCount,
+      };
     `);
     await nextFrames(page);
 
-    const rendered = await page.evaluate<{
-      exists: boolean;
-      containerId: string | undefined;
-      expectedContainerId: string;
-      borderStyle: string;
-      title: string | null;
-      anchorDisplay: string;
-      spineBeforeDisplay: string;
-      timeStatic: boolean;
-    }>(`
-      const box = document.querySelector('.axis-unfiled');
-      const li = box.querySelector('li.node[data-node-id="${unfiledNodeId}"]');
-      const anchor = li.querySelector('.node-anchor');
-      const time = li.querySelector('.node-time');
-      return {
-        exists: Boolean(box),
-        containerId: box.dataset.containerId,
-        expectedContainerId: TL.store.unfiledId(${JSON.stringify(ids.pageId)}),
-        borderStyle: getComputedStyle(box).borderTopStyle,
-        title: box.querySelector('.axis-title')?.textContent ?? null,
-        anchorDisplay: anchor ? getComputedStyle(anchor).display : 'none',
-        spineBeforeDisplay: getComputedStyle(li, '::before').display,
-        timeStatic: Boolean(time && !time.classList.contains('node-time-outside')),
-      };
-    `);
-    assert.strictEqual(rendered.exists, true, '有未归类节点时应渲染 .axis-unfiled');
-    assert.strictEqual(rendered.containerId, rendered.expectedContainerId);
-    assert.strictEqual(rendered.borderStyle, 'dashed', '.axis-unfiled 应为虚线框');
-    assert.strictEqual(rendered.title, '未归类');
-    assert.strictEqual(rendered.anchorDisplay, 'none', '未归类区不应显示主轴圆环');
-    assert.strictEqual(rendered.spineBeforeDisplay, 'none', '未归类区不应绘制主轴');
-    assert.strictEqual(rendered.timeStatic, true, '未归类节点时刻应留在卡片内');
-
-    // 删除该未归类节点后，.axis-unfiled 应消失
-    await page.evaluate(`TL.store.deleteNode(${JSON.stringify(unfiledNodeId)}); return true;`);
-    await nextFrames(page);
-    assert.strictEqual(
-      await page.evaluate<boolean>("return Boolean(document.querySelector('.axis-unfiled'));"),
-      false,
-      '清空未归类节点后 .axis-unfiled 应移除',
-    );
+    assert.strictEqual(res.canvasHasOldUnfiled, false, '主画布末尾不应再渲染旧的 .axis-unfiled');
+    assert.strictEqual(res.pageNodeCount, 2);
+    assert.strictEqual(res.globalNodeCount, 1);
+    assert.strictEqual(res.expanded, true);
+    assert.ok(res.autoPosA && res.autoPosB && res.autoPosA.y === res.autoPosB.y, '自动整理后同行卡片应顶部对齐');
+    assert.strictEqual(res.afterClearCount, 0);
   });
 }
 

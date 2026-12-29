@@ -8,6 +8,7 @@ import {
 import {
   COALESCE_MS,
   FORMAT,
+  GLOBAL_UNFILED_ID,
   UNDO_LIMIT,
   VERSION,
   type ConnectorStyleId,
@@ -44,6 +45,7 @@ import {
 import type {
   ClipboardData,
   EditableNodeField,
+  FreeformPos,
   LinkRef,
   Page,
   Project,
@@ -132,6 +134,8 @@ function extractContent(project: Project): ProjectContent {
       assets: structuredClone(project.assets),
       pages: structuredClone(project.pages),
       nodes: structuredClone(project.nodes),
+      globalUnfiled: Array.isArray(project.globalUnfiled) ? [...project.globalUnfiled] : [],
+      globalUnfiledPos: project.globalUnfiledPos ? structuredClone(project.globalUnfiledPos) : {},
     },
     true
   );
@@ -188,6 +192,8 @@ export function createStore() {
       assets: content.assets,
       pages: content.pages,
       nodes: content.nodes,
+      globalUnfiled: content.globalUnfiled ?? [],
+      globalUnfiledPos: content.globalUnfiledPos ?? {},
     };
   }
 
@@ -462,20 +468,120 @@ export function createStore() {
     return nodeId;
   }
 
-  function addUnfiled(pageId?: string): string | null {
+  function cleanupPosMaps(draft: ProjectContent, removedIds: Iterable<string>): void {
+    const dead = new Set(removedIds);
+    for (const p of draft.pages) {
+      if (!p.unfiledPos) continue;
+      for (const id of Object.keys(p.unfiledPos)) {
+        if (dead.has(id) || !p.unfiled.includes(id)) {
+          delete p.unfiledPos[id];
+        }
+      }
+    }
+    if (draft.globalUnfiledPos) {
+      const gList = draft.globalUnfiled ?? [];
+      for (const id of Object.keys(draft.globalUnfiledPos)) {
+        if (dead.has(id) || !gList.includes(id)) {
+          delete draft.globalUnfiledPos[id];
+        }
+      }
+    }
+  }
+
+  function addUnfiled(pageId?: string, pos?: FreeformPos): string | null {
     const targetPageId = pageId || activePage().id;
     if (!findPage(content, targetPageId)) return null;
     const nodeId = uid('nd');
     commit(
-      '新增节点',
+      '新增游离节点',
       (draft) => {
         insertUnfiledDraft(draft, targetPageId, nodeId);
+        if (pos) {
+          const page = findPage(draft, targetPageId);
+          if (page) {
+            if (!page.unfiledPos) page.unfiledPos = {};
+            setOwn(page.unfiledPos, nodeId, {
+              x: Math.max(0, Math.round(pos.x)),
+              y: Math.max(0, Math.round(pos.y)),
+            });
+          }
+        }
         selectSingleNodeInternal(nodeId);
       },
       { nodeId }
     );
     emitFocusNodeAsync(nodeId);
     return nodeId;
+  }
+
+  function addGlobalUnfiled(pos?: FreeformPos): string | null {
+    const nodeId = uid('nd');
+    commit(
+      '新增全局游离节点',
+      (draft) => {
+        if (!draft.globalUnfiled) draft.globalUnfiled = [];
+        setOwn(draft.nodes, nodeId, {
+          id: nodeId,
+          title: '',
+          body: '',
+          time: '',
+          color: '',
+          media: [],
+          links: [],
+          children: [],
+        });
+        draft.globalUnfiled.push(nodeId);
+        if (pos) {
+          if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+          setOwn(draft.globalUnfiledPos, nodeId, {
+            x: Math.max(0, Math.round(pos.x)),
+            y: Math.max(0, Math.round(pos.y)),
+          });
+        }
+        selectSingleNodeInternal(nodeId);
+      },
+      { nodeId }
+    );
+    emitFocusNodeAsync(nodeId);
+    return nodeId;
+  }
+
+  function setUnfiledPositions(
+    targetContainerId: string,
+    positions: Readonly<Record<string, FreeformPos>>
+  ): boolean {
+    const keys = Object.keys(positions);
+    if (keys.length === 0) return false;
+    return commit('调整游离节点位置', (draft) => {
+      if (targetContainerId === GLOBAL_UNFILED_ID) {
+        if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+        const allowed = new Set(draft.globalUnfiled ?? []);
+        for (const id of keys) {
+          if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+          const p = positions[id]!;
+          setOwn(draft.globalUnfiledPos, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y)),
+          });
+        }
+        return;
+      }
+      if (targetContainerId.startsWith('unfiled:')) {
+        const pageId = targetContainerId.slice('unfiled:'.length);
+        const page = findPage(draft, pageId);
+        if (!page) return;
+        if (!page.unfiledPos) page.unfiledPos = {};
+        const allowed = new Set(page.unfiled);
+        for (const id of keys) {
+          if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+          const p = positions[id]!;
+          setOwn(page.unfiledPos, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y)),
+          });
+        }
+      }
+    });
   }
 
   function deleteNodes(ids: readonly string[]): number {
@@ -485,6 +591,7 @@ export function createStore() {
     const removedSet = new Set(removed);
     commit(label, (draft) => {
       applyDeleteNodesDraft(draft, tops, removed);
+      cleanupPosMaps(draft, removed);
       const remainingSel = selection.nodeIds.filter((id) => !removedSet.has(id));
       selection = {
         nodeId: remainingSel[0] ?? null,
@@ -499,7 +606,12 @@ export function createStore() {
     return deleteNodes([nodeId]) > 0;
   }
 
-  function moveNodes(ids: readonly string[], containerId: string, index: number): boolean {
+  function moveNodes(
+    ids: readonly string[],
+    containerId: string,
+    index: number,
+    dropPos?: FreeformPos
+  ): boolean {
     const plan = computeMovePlan(content, ids, containerId, index);
     if (!plan) return false;
     if (hasOwn(content.nodes, containerId)) {
@@ -507,6 +619,30 @@ export function createStore() {
     }
     commit('移动节点', (draft) => {
       applyMoveNodesDraft(draft, plan.tops, containerId, plan.finalList);
+      if (dropPos && plan.tops.length > 0) {
+        if (containerId === GLOBAL_UNFILED_ID) {
+          if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+          plan.tops.forEach((id, idx) => {
+            setOwn(draft.globalUnfiledPos!, id, {
+              x: Math.max(0, Math.round(dropPos.x + idx * 24)),
+              y: Math.max(0, Math.round(dropPos.y + idx * 24)),
+            });
+          });
+        } else if (containerId.startsWith('unfiled:')) {
+          const pageId = containerId.slice('unfiled:'.length);
+          const page = findPage(draft, pageId);
+          if (page) {
+            if (!page.unfiledPos) page.unfiledPos = {};
+            plan.tops.forEach((id, idx) => {
+              setOwn(page.unfiledPos!, id, {
+                x: Math.max(0, Math.round(dropPos.x + idx * 24)),
+                y: Math.max(0, Math.round(dropPos.y + idx * 24)),
+              });
+            });
+          }
+        }
+      }
+      cleanupPosMaps(draft, []);
       selection = {
         nodeId: plan.tops[0] ?? null,
         nodeIds: [...plan.tops],
@@ -516,8 +652,13 @@ export function createStore() {
     return true;
   }
 
-  function moveNode(nodeId: string, containerId: string, index: number): boolean {
-    return moveNodes([nodeId], containerId, index);
+  function moveNode(
+    nodeId: string,
+    containerId: string,
+    index: number,
+    dropPos?: FreeformPos
+  ): boolean {
+    return moveNodes([nodeId], containerId, index, dropPos);
   }
 
   const FIELD_LABELS: Record<EditableNodeField, string> = {
@@ -1105,6 +1246,8 @@ export function createStore() {
       assets: exportAssets,
       pages: content.pages,
       nodes: content.nodes,
+      globalUnfiled: content.globalUnfiled ?? [],
+      globalUnfiledPos: content.globalUnfiledPos ?? {},
     };
     return JSON.stringify(snapshot, null, 2);
   }
@@ -1235,6 +1378,8 @@ export function createStore() {
     addSibling,
     addSiblingBefore,
     addUnfiled,
+    addGlobalUnfiled,
+    setUnfiledPositions,
     deleteNodes,
     deleteNode,
     moveNodes,

@@ -60,11 +60,18 @@ export interface Axis {
   nodes: string[];
 }
 
+export interface FreeformPos {
+  x: number;
+  y: number;
+}
+
 export interface Page {
   id: string;
   title: string;
   axes: Axis[];
   unfiled: string[];
+  /** 当前页游离节点工作区中各顶层节点的 2D 坐标 */
+  unfiledPos?: Record<string, FreeformPos>;
 }
 
 /** 参与撤销栈、脏检查和三方合并的纯内容状态 */
@@ -73,6 +80,10 @@ export interface ProjectContent {
   assets: Record<string, Asset>;
   pages: Page[];
   nodes: Record<string, TimelineNode>;
+  /** 项目全局游离节点（跨页面共享） */
+  globalUnfiled?: string[];
+  /** 项目全局游离节点的 2D 坐标 */
+  globalUnfiledPos?: Record<string, FreeformPos>;
 }
 
 /** 完整的 v4 序列化项目结构 */

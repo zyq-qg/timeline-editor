@@ -167,7 +167,11 @@
   <nav class="page-tabs" id="page-tabs" aria-label="页面"></nav>
 
   <main class="workspace" id="workspace">
-    <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
+    <div class="workspace-center" id="workspace-center">
+      <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
+      <div class="unfiled-resizer" id="unfiled-resizer" role="separator" aria-orientation="horizontal" aria-label="调节游离节点工作区高度" tabindex="0"></div>
+      <section class="unfiled-workbench is-collapsed" id="unfiled-workbench" aria-label="游离节点工作区"></section>
+    </div>
     <div class="panel-resizer" id="panel-resizer" role="separator" aria-orientation="vertical" aria-label="调节属性面板宽度" tabindex="0">
       <button class="panel-collapse-btn" id="btn-panel-toggle" type="button" title="收起属性面板" aria-label="收起属性面板">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2L6.5 5L3.5 8"/></svg>

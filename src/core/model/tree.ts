@@ -3,6 +3,7 @@ import {
   DEFAULT_NODE_THEME,
   DEFAULT_VIEW_ORIENTATION,
   FORMAT,
+  GLOBAL_UNFILED_ID,
   VERSION,
   type ConnectorStyleId,
   type NodeThemeId,
@@ -48,9 +49,12 @@ export function emptyProject(nowIso?: string, viewDefaults?: ViewDefaults): Proj
         title: '页面一',
         axes: [{ id: axisId, title: '主时间轴', nodes: [] }],
         unfiled: [],
+        unfiledPos: {},
       },
     ],
     nodes: {},
+    globalUnfiled: [],
+    globalUnfiledPos: {},
   };
 }
 
@@ -106,11 +110,12 @@ export interface NodeLocation {
   axisId: string | null;
   pageId: string;
   unfiled: boolean;
+  globalUnfiled?: boolean;
 }
 
-/** 显式栈定位节点所在的父列表、下标、所属轴或未归类区 */
+/** 显式栈定位节点所在的父列表、下标、所属轴、页面未归类区或项目全局游离区 */
 export function locateNode(
-  content: Pick<ProjectContent, 'pages' | 'nodes'>,
+  content: Pick<ProjectContent, 'pages' | 'nodes' | 'globalUnfiled'>,
   targetId: string | null | undefined
 ): NodeLocation | null {
   if (!targetId || !hasOwn(content.nodes, targetId)) return null;
@@ -121,30 +126,11 @@ export function locateNode(
     axisId: string | null;
     pageId: string;
     unfiled: boolean;
+    globalUnfiled?: boolean;
   };
 
-  for (const page of content.pages) {
-    const stack: Frame[] = [];
-    for (let i = page.axes.length - 1; i >= 0; i--) {
-      const ax = page.axes[i];
-      if (ax) {
-        stack.push({
-          list: ax.nodes,
-          parentId: null,
-          axisId: ax.id,
-          pageId: page.id,
-          unfiled: false,
-        });
-      }
-    }
-    stack.push({
-      list: page.unfiled,
-      parentId: null,
-      axisId: null,
-      pageId: page.id,
-      unfiled: true,
-    });
-
+  const scanStack = (initial: Frame[]): NodeLocation | null => {
+    const stack = initial;
     const seen = new Set<string>();
     let steps = 0;
     while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
@@ -158,6 +144,7 @@ export function locateNode(
           axisId: frame.axisId,
           pageId: frame.pageId,
           unfiled: frame.unfiled,
+          globalUnfiled: frame.globalUnfiled,
         };
       }
       for (let i = frame.list.length - 1; i >= 0; i--) {
@@ -172,6 +159,7 @@ export function locateNode(
             axisId: frame.axisId,
             pageId: frame.pageId,
             unfiled: frame.unfiled,
+            globalUnfiled: frame.globalUnfiled,
           });
         }
       }
@@ -179,6 +167,46 @@ export function locateNode(
     if (stack.length > 0) {
       throw new Error(TRAVERSAL_LIMIT_ERROR);
     }
+    return null;
+  };
+
+  for (const page of content.pages) {
+    const frames: Frame[] = [];
+    for (let i = page.axes.length - 1; i >= 0; i--) {
+      const ax = page.axes[i];
+      if (ax) {
+        frames.push({
+          list: ax.nodes,
+          parentId: null,
+          axisId: ax.id,
+          pageId: page.id,
+          unfiled: false,
+        });
+      }
+    }
+    frames.push({
+      list: page.unfiled,
+      parentId: null,
+      axisId: null,
+      pageId: page.id,
+      unfiled: true,
+    });
+    const hit = scanStack(frames);
+    if (hit) return hit;
+  }
+
+  if (Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0) {
+    const firstPageId = content.pages[0]?.id ?? '';
+    return scanStack([
+      {
+        list: content.globalUnfiled,
+        parentId: null,
+        axisId: null,
+        pageId: firstPageId,
+        unfiled: true,
+        globalUnfiled: true,
+      },
+    ]);
   }
   return null;
 }
@@ -188,10 +216,16 @@ export function unfiledContainerId(pageId: string): string {
 }
 
 export function containerList(
-  content: Pick<ProjectContent, 'pages' | 'nodes'>,
+  content: Pick<ProjectContent, 'pages' | 'nodes' | 'globalUnfiled'>,
   containerId: string | null | undefined
 ): string[] | null {
   if (!containerId) return null;
+  if (containerId === GLOBAL_UNFILED_ID) {
+    if (!content.globalUnfiled) {
+      content.globalUnfiled = [];
+    }
+    return content.globalUnfiled;
+  }
   if (containerId.startsWith('unfiled:')) {
     const pageId = containerId.slice('unfiled:'.length);
     const page = findPage(content, pageId);
@@ -400,6 +434,7 @@ export function nextPageTitle(content: Pick<ProjectContent, 'pages'>): string {
 export function isInitialBlankProject(content: ProjectContent): boolean {
   if (Object.keys(content.nodes).length > 0) return false;
   if (Object.keys(content.assets).length > 0) return false;
+  if (Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0) return false;
   if (content.pages.length !== 1) return false;
   const page = content.pages[0];
   if (!page || page.title !== '页面一' || page.unfiled.length > 0) return false;

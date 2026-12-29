@@ -967,8 +967,8 @@ async function main(): Promise<void> {
             `return {` +
             `  count: page.unfiled.length,` +
             `  body: uid ? TL.store.findNode(uid)?.body ?? '' : '',` +
-            `  sectionVisible: !!document.querySelector('.axis-unfiled'),` +
-            `  sectionTitle: document.querySelector('.axis-unfiled .unfiled-title')?.textContent ?? '',` +
+            `  sectionVisible: !!document.querySelector('#unfiled-workbench li.node'),` +
+            `  sectionTitle: document.querySelector('#unfiled-workbench .unfiled-label')?.textContent ?? '',` +
             `  toast: toast?.textContent ?? '',` +
             `  isWarn: toast?.classList.contains('toast-warn') ?? false,` +
             `};`,
@@ -976,7 +976,7 @@ async function main(): Promise<void> {
         assert.strictEqual(unfiled.count, 1);
         assert.strictEqual(unfiled.body, '空白画布粘入内容');
         assert.strictEqual(unfiled.sectionVisible, true);
-        assert.strictEqual(unfiled.sectionTitle, '未归类');
+        assert.strictEqual(unfiled.sectionTitle, '游离工作区');
         assert.match(unfiled.toast, /未归类/);
         assert.strictEqual(unfiled.isWarn, true);
       });

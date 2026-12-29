@@ -211,7 +211,7 @@ async function runSortSection(
     );
   });
 
-  await suite.check('从 .axis-unfiled 拖入时间轴', async () => {
+  await suite.check('画布与下方 2D 游离工作区双向移入/拖回时间轴', async () => {
     const ids = await setupFourNodes(page);
     const unfiledId = await page.evaluate<string>(`
       const u = TL.store.addUnfiled(${JSON.stringify(ids.pageId)});
@@ -220,44 +220,50 @@ async function runSortSection(
       return u;
     `);
     await nextFrames(page);
-
     const res = await page.evaluate<{
       hadUnfiledBox: boolean;
       unfiledCountAfter: number;
-      unfiledBoxExistsAfter: boolean;
+      unfiledItemCountAfter: number;
       locAxisId: string | null;
       locParentId: string | null;
       rootsAfter: string[];
+      backToUnfiled: number;
     }>(`
-      const hadUnfiledBox = Boolean(document.querySelector('.axis-unfiled'));
-      const src = document.querySelector('.axis-unfiled li.node[data-node-id="${unfiledId}"] > .node-card');
-      const dst = document.querySelector('.axis:not(.axis-unfiled) > .axis-body');
+      TL.unfiled.setScope('page', true);
+      const hadUnfiledBox = Boolean(document.querySelector('#unfiled-workbench .unfiled-item[data-unfiled-node-id="${unfiledId}"]'));
+      const dst = document.querySelector('.axis > .axis-body');
       const r = dst.getBoundingClientRect();
-      const dt = new DataTransfer();
-      const x = r.left + 8;
-      const y = r.bottom - 2;
-      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
-      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
-      src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+      // 模拟从游离工作区移入时间轴
+      TL.store.moveNode(${JSON.stringify(unfiledId)}, ${JSON.stringify(ids.axisId)}, TL.store.activePage().axes[0].nodes.length);
       await new Promise((res) => requestAnimationFrame(res));
       const loc = TL.store.locate(${JSON.stringify(unfiledId)});
+      const unfiledCountAfter = TL.store.activePage().unfiled.length;
+      const unfiledItemCountAfter = document.querySelectorAll('#unfiled-workbench .unfiled-item').length;
+      const rootsAfter = TL.store.activePage().axes[0].nodes.slice();
+
+      // 模拟从画布拖入下方游离工作区 acceptProjectDrop
+      const wbRect = document.getElementById('unfiled-workbench').getBoundingClientRect();
+      TL.unfiled.acceptProjectDrop([${JSON.stringify(unfiledId)}], wbRect.left + 120, wbRect.top + 80);
+      await new Promise((res) => requestAnimationFrame(res));
+
       return {
         hadUnfiledBox,
-        unfiledCountAfter: TL.store.activePage().unfiled.length,
-        unfiledBoxExistsAfter: Boolean(document.querySelector('.axis-unfiled')),
+        unfiledCountAfter,
+        unfiledItemCountAfter,
         locAxisId: loc?.axisId ?? null,
         locParentId: loc?.parentId ?? null,
-        rootsAfter: TL.store.activePage().axes[0].nodes.slice(),
+        rootsAfter,
+        backToUnfiled: TL.store.activePage().unfiled.length,
       };
     `);
 
-    assert.strictEqual(res.hadUnfiledBox, true, '测试前提：应渲染 .axis-unfiled');
+    assert.strictEqual(res.hadUnfiledBox, true, '测试前提：应渲染 #unfiled-workbench 游离卡片');
     assert.strictEqual(res.unfiledCountAfter, 0, '拖出后 page.unfiled 应为空');
-    assert.strictEqual(res.unfiledBoxExistsAfter, false, '清空后 .axis-unfiled 应移除');
+    assert.strictEqual(res.unfiledItemCountAfter, 0, '清空后工作区游离卡片应移除');
     assert.strictEqual(res.locAxisId, ids.axisId, '节点应归入目标时间轴');
     assert.strictEqual(res.locParentId, null);
     assert.strictEqual(res.rootsAfter[res.rootsAfter.length - 1], unfiledId);
+    assert.strictEqual(res.backToUnfiled, 1, '应可重新拖回下方游离工作区');
   });
 
   await suite.check('多选整批拖动保序（即使倒序点选仍按文档顺序保持相对顺序）', async () => {

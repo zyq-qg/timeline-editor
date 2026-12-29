@@ -725,11 +725,167 @@ button:disabled { cursor: default; opacity: 0.4; }
   position: relative;
 }
 
+.workspace-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  --unfiled-h: 240px;
+}
+
 .canvas {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: 28px 36px 48px;
+}
+.canvas.is-drop-from-unfiled {
+  box-shadow: inset 0 0 0 2px #4a7ebb;
+}
+
+.unfiled-resizer {
+  position: relative;
+  height: 5px;
+  flex: none;
+  background: var(--line);
+  cursor: row-resize;
+  z-index: 10;
+  border-top: 1px solid var(--line-strong);
+}
+.unfiled-resizer:hover,
+.unfiled-resizer:focus-visible,
+body.is-resizing-unfiled .unfiled-resizer {
+  background: #c7d9ee;
+  outline: none;
+}
+.workspace-center.is-unfiled-collapsed .unfiled-resizer {
+  height: 1px;
+  cursor: default;
+}
+body.is-resizing-unfiled {
+  cursor: row-resize !important;
+  user-select: none !important;
+}
+
+.unfiled-workbench {
+  flex: none;
+  height: var(--unfiled-h, 240px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  min-height: 0;
+  position: relative;
+}
+.unfiled-workbench.is-collapsed {
+  height: auto;
+}
+.unfiled-workbench.is-collapsed .unfiled-extra-bar,
+.unfiled-workbench.is-collapsed .unfiled-board {
+  display: none;
+}
+.unfiled-workbench.is-drop-target {
+  box-shadow: inset 0 0 0 2px #4a7ebb;
+  background: #f0f6fd;
+}
+
+.unfiled-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  min-height: 36px;
+}
+.unfiled-header-left,
+.unfiled-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.unfiled-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.unfiled-scope-seg .seg-btn {
+  padding: 2px 9px;
+  font-size: 12px;
+}
+.unfiled-scope-btn.is-active {
+  background: var(--select);
+  color: #fff;
+  border-color: var(--select);
+}
+.unfiled-extra-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  flex: none;
+}
+.unfiled-board {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+.unfiled-stage {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+  background-image: radial-gradient(var(--line-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.unfiled-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  overflow: visible;
+}
+.snap-guide {
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.snap-guide-align {
+  stroke: #e05a47;
+}
+.snap-guide-gap {
+  stroke: #3b82f6;
+  stroke-dasharray: 3 2;
+}
+.unfiled-item {
+  position: absolute;
+  z-index: 2;
+  cursor: grab;
+}
+.unfiled-item.is-dragging-freeform {
+  z-index: 15;
+  cursor: grabbing;
+  opacity: 0.92;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+  border-radius: var(--radius);
+}
+.unfiled-item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.unfiled-empty {
+  padding: 28px 20px;
+  color: var(--text-3);
+  font-size: 13px;
 }
 
 /* 缩放三层：sizer 撑出滚动范围，stage 负责 transform。 */

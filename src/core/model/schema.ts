@@ -8,6 +8,7 @@ import { emptyProject, findAxis } from './tree.ts';
 import type {
   Asset,
   Axis,
+  FreeformPos,
   LinkRef,
   MediaRef,
   Page,
@@ -298,7 +299,37 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
         }
       }
 
-      pages.push({ id: pageId, title: pageTitle, axes, unfiled });
+      const unfiledPos: Record<string, FreeformPos> = {};
+      if (isPlainObject(rp.unfiledPos)) {
+        for (const nid of unfiled) {
+          if (!hasOwn(rp.unfiledPos, nid)) continue;
+          const pos = rp.unfiledPos[nid];
+          if (isPlainObject(pos) && typeof pos.x === 'number' && Number.isFinite(pos.x) && typeof pos.y === 'number' && Number.isFinite(pos.y)) {
+            setOwn(unfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
+          }
+        }
+      }
+
+      pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos });
+    }
+  }
+
+  const globalUnfiled: string[] = [];
+  if (Array.isArray(raw.globalUnfiled)) {
+    for (const nid of raw.globalUnfiled) {
+      if (typeof nid === 'string' && hasOwn(nodes, nid)) {
+        globalUnfiled.push(nid);
+      }
+    }
+  }
+  const globalUnfiledPos: Record<string, FreeformPos> = {};
+  if (isPlainObject(raw.globalUnfiledPos)) {
+    for (const nid of globalUnfiled) {
+      if (!hasOwn(raw.globalUnfiledPos, nid)) continue;
+      const pos = raw.globalUnfiledPos[nid];
+      if (isPlainObject(pos) && typeof pos.x === 'number' && Number.isFinite(pos.x) && typeof pos.y === 'number' && Number.isFinite(pos.y)) {
+        setOwn(globalUnfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
+      }
     }
   }
 
@@ -343,6 +374,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     }
     traverseRoots(page.unfiled);
   }
+  traverseRoots(globalUnfiled);
 
   // 6. Orphan node recovery (including disconnected subtrees & disconnected cycle detection)
   const allNodeIds = Object.keys(nodes);
@@ -476,6 +508,8 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
       assets,
       pages,
       nodes,
+      globalUnfiled,
+      globalUnfiledPos,
     },
     warnings,
   };

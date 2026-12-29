@@ -243,6 +243,7 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
   }
 
   // Pages & Axes（顺序敏感）
+  if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
   if (a.pages.length !== b.pages.length) return false;
   for (let pi = 0; pi < a.pages.length; pi++) {
     const pa = a.pages[pi];
@@ -416,6 +417,12 @@ export function indexProject(project: ProjectContent | null | undefined): Projec
       if (nid) setOwn(idx.placements, nid, { container: `page:${pg.id}:unfiled`, index: ni });
     }
   }
+  const gList = Array.isArray(project.globalUnfiled) ? project.globalUnfiled.slice() : [];
+  setOwn(idx.containers, 'globalUnfiled', gList);
+  for (let gi = 0; gi < gList.length; gi++) {
+    const nid = gList[gi];
+    if (nid) setOwn(idx.placements, nid, { container: 'globalUnfiled', index: gi });
+  }
   setOwn(idx.containers, 'pages', pageIds);
 
   for (const id of Object.keys(project.nodes)) {
@@ -525,7 +532,8 @@ function repairTreeStructure(
   pages: Page[],
   nodes: Record<string, TimelineNode>,
   warnings: string[],
-  handledOrphans: ReadonlySet<string> = new Set()
+  handledOrphans: ReadonlySet<string> = new Set(),
+  globalUnfiled: string[] = []
 ): void {
   // 1. 确保至少有一页，且每页至少有一条时间轴
   const usedPageIds = new Set<string>();
@@ -578,6 +586,8 @@ function repairTreeStructure(
     }
     pg.unfiled = dedupeList(pg.unfiled);
   }
+  const dedupedGlobal = dedupeList(globalUnfiled);
+  globalUnfiled.splice(0, globalUnfiled.length, ...dedupedGlobal);
   const allNodeIds = Object.keys(nodes);
   for (const id of allNodeIds) {
     const node = nodes[id];
@@ -614,6 +624,9 @@ function repairTreeStructure(
       visitFrom(ax.nodes);
     }
     visitFrom(pg.unfiled);
+  }
+  if (globalUnfiled.length > 0) {
+    visitFrom(globalUnfiled);
   }
 
   // 4. 恢复孤儿节点并断开并发移动产生的独立环（因入度 <= 1，每断开一条边必将环转为树）
@@ -1362,7 +1375,31 @@ export function mergeProjects(
   }
 
   // 消除重复挂载、悬空引用、并发移动产生的环与孤儿节点，并兜底至少一页每页一轴
-  repairTreeStructure(pages, nodes, warnings, handledOrphans);
+  const globalUnfiled = (
+    hasOwn(mergedLists, 'globalUnfiled') ? (mergedLists['globalUnfiled'] ?? []) : []
+  ).filter((nid) => isKept('node', nid));
+  repairTreeStructure(pages, nodes, warnings, handledOrphans, globalUnfiled);
+
+  // 合并各页游离坐标与项目全局游离坐标（draft 优先，缺失回退 local）
+  for (const pg of pages) {
+    const localPg = local.pages.find((p) => p.id === pg.id);
+    const draftPg = draft.pages.find((p) => p.id === pg.id);
+    const mergedPos: Record<string, { x: number; y: number }> = {};
+    for (const nid of pg.unfiled) {
+      const pos =
+        (draftPg?.unfiledPos && hasOwn(draftPg.unfiledPos, nid) ? draftPg.unfiledPos[nid] : undefined) ??
+        (localPg?.unfiledPos && hasOwn(localPg.unfiledPos, nid) ? localPg.unfiledPos[nid] : undefined);
+      if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
+    }
+    pg.unfiledPos = mergedPos;
+  }
+  const globalUnfiledPos: Record<string, { x: number; y: number }> = {};
+  for (const nid of globalUnfiled) {
+    const pos =
+      (draft.globalUnfiledPos && hasOwn(draft.globalUnfiledPos, nid) ? draft.globalUnfiledPos[nid] : undefined) ??
+      (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : undefined);
+    if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
+  }
 
   // 只保留仍被节点引用的素材（与 store.serialize 剪枝一致）
   const usedAssets = new Set<string>();
@@ -1456,6 +1493,8 @@ export function mergeProjects(
     assets,
     pages,
     nodes,
+    globalUnfiled,
+    globalUnfiledPos,
   };
 
   const checked = normalizeProject(assembled);

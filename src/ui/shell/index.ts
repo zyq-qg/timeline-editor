@@ -14,3 +14,8 @@ export {
   type TopbarPopoversOptions,
 } from './topbar-popovers.ts';
 export { createPanelResizer, type PanelResizerApi } from './panel-resizer.ts';
+export {
+  createUnfiledResizer,
+  type UnfiledLayoutState,
+  type UnfiledResizerApi,
+} from './unfiled-resizer.ts';

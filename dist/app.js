@@ -1015,6 +1015,7 @@ var TimelineApp = (() => {
     FONT_EXTENSIONS: () => FONT_EXTENSIONS,
     FONT_MIME_MAP: () => FONT_MIME_MAP,
     FORMAT: () => FORMAT,
+    GLOBAL_UNFILED_ID: () => GLOBAL_UNFILED_ID,
     InvalidSettingsError: () => InvalidSettingsError,
     LINK_LABEL: () => LINK_LABEL,
     LINK_LABEL_RE: () => LINK_LABEL_RE,
@@ -1073,9 +1074,11 @@ var TimelineApp = (() => {
     colorChoicesForTheme: () => colorChoicesForTheme,
     colorLabelsForTheme: () => colorLabelsForTheme,
     comboFromEvent: () => comboFromEvent,
+    computeAutoTidyPositions: () => computeAutoTidyPositions,
     computeDeleteAxisPlan: () => computeDeleteAxisPlan,
     computeDeletePagePlan: () => computeDeletePagePlan,
     computeDeletePlan: () => computeDeletePlan,
+    computeFreeformSnap: () => computeFreeformSnap,
     computeMovePlan: () => computeMovePlan,
     computePrintTypographyPt: () => computePrintTypographyPt,
     connectorStyle: () => connectorStyle,
@@ -1111,6 +1114,7 @@ var TimelineApp = (() => {
     extractClipboardData: () => extractClipboardData,
     findAxis: () => findAxis,
     findInlineRefs: () => findInlineRefs,
+    findNextFreeSlot: () => findNextFreeSlot,
     findNode: () => findNode,
     findPage: () => findPage,
     findShortcutConflict: () => findShortcutConflict,
@@ -1300,6 +1304,7 @@ var TimelineApp = (() => {
   var ASSET_STORAGE_POLICIES = ["threshold", "ask", "copy", "link"];
   var DEFAULT_ASSET_STORAGE_POLICY = "threshold";
   var DEFAULT_ASSET_THRESHOLD_MB = 50;
+  var GLOBAL_UNFILED_ID = "unfiled:__global__";
 
   // node_modules/nanoid/index.browser.js
   var random = (bytes) => crypto.getRandomValues(new Uint8Array(bytes));
@@ -1574,10 +1579,13 @@ var TimelineApp = (() => {
           id: pageId,
           title: "页面一",
           axes: [{ id: axisId, title: "主时间轴", nodes: [] }],
-          unfiled: []
+          unfiled: [],
+          unfiledPos: {}
         }
       ],
-      nodes: {}
+      nodes: {},
+      globalUnfiled: [],
+      globalUnfiledPos: {}
     };
   }
   function createEmptyNode(id = uid("nd")) {
@@ -1614,27 +1622,8 @@ var TimelineApp = (() => {
   }
   function locateNode(content, targetId) {
     if (!targetId || !hasOwn(content.nodes, targetId)) return null;
-    for (const page of content.pages) {
-      const stack = [];
-      for (let i = page.axes.length - 1; i >= 0; i--) {
-        const ax = page.axes[i];
-        if (ax) {
-          stack.push({
-            list: ax.nodes,
-            parentId: null,
-            axisId: ax.id,
-            pageId: page.id,
-            unfiled: false
-          });
-        }
-      }
-      stack.push({
-        list: page.unfiled,
-        parentId: null,
-        axisId: null,
-        pageId: page.id,
-        unfiled: true
-      });
+    const scanStack = (initial) => {
+      const stack = initial;
       const seen = /* @__PURE__ */ new Set();
       let steps = 0;
       while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS) {
@@ -1647,7 +1636,8 @@ var TimelineApp = (() => {
             parentId: frame.parentId,
             axisId: frame.axisId,
             pageId: frame.pageId,
-            unfiled: frame.unfiled
+            unfiled: frame.unfiled,
+            globalUnfiled: frame.globalUnfiled
           };
         }
         for (let i = frame.list.length - 1; i >= 0; i--) {
@@ -1661,7 +1651,8 @@ var TimelineApp = (() => {
               parentId: childId,
               axisId: frame.axisId,
               pageId: frame.pageId,
-              unfiled: frame.unfiled
+              unfiled: frame.unfiled,
+              globalUnfiled: frame.globalUnfiled
             });
           }
         }
@@ -1669,6 +1660,44 @@ var TimelineApp = (() => {
       if (stack.length > 0) {
         throw new Error(TRAVERSAL_LIMIT_ERROR);
       }
+      return null;
+    };
+    for (const page of content.pages) {
+      const frames = [];
+      for (let i = page.axes.length - 1; i >= 0; i--) {
+        const ax = page.axes[i];
+        if (ax) {
+          frames.push({
+            list: ax.nodes,
+            parentId: null,
+            axisId: ax.id,
+            pageId: page.id,
+            unfiled: false
+          });
+        }
+      }
+      frames.push({
+        list: page.unfiled,
+        parentId: null,
+        axisId: null,
+        pageId: page.id,
+        unfiled: true
+      });
+      const hit = scanStack(frames);
+      if (hit) return hit;
+    }
+    if (Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0) {
+      const firstPageId = content.pages[0]?.id ?? "";
+      return scanStack([
+        {
+          list: content.globalUnfiled,
+          parentId: null,
+          axisId: null,
+          pageId: firstPageId,
+          unfiled: true,
+          globalUnfiled: true
+        }
+      ]);
     }
     return null;
   }
@@ -1677,6 +1706,12 @@ var TimelineApp = (() => {
   }
   function containerList(content, containerId) {
     if (!containerId) return null;
+    if (containerId === GLOBAL_UNFILED_ID) {
+      if (!content.globalUnfiled) {
+        content.globalUnfiled = [];
+      }
+      return content.globalUnfiled;
+    }
     if (containerId.startsWith("unfiled:")) {
       const pageId = containerId.slice("unfiled:".length);
       const page = findPage(content, pageId);
@@ -1845,6 +1880,7 @@ var TimelineApp = (() => {
   function isInitialBlankProject(content) {
     if (Object.keys(content.nodes).length > 0) return false;
     if (Object.keys(content.assets).length > 0) return false;
+    if (Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0) return false;
     if (content.pages.length !== 1) return false;
     const page = content.pages[0];
     if (!page || page.title !== "页面一" || page.unfiled.length > 0) return false;
@@ -2695,7 +2731,35 @@ var TimelineApp = (() => {
             }
           }
         }
-        pages.push({ id: pageId, title: pageTitle, axes, unfiled });
+        const unfiledPos = {};
+        if (isPlainObject2(rp.unfiledPos)) {
+          for (const nid of unfiled) {
+            if (!hasOwn(rp.unfiledPos, nid)) continue;
+            const pos = rp.unfiledPos[nid];
+            if (isPlainObject2(pos) && typeof pos.x === "number" && Number.isFinite(pos.x) && typeof pos.y === "number" && Number.isFinite(pos.y)) {
+              setOwn(unfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
+            }
+          }
+        }
+        pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos });
+      }
+    }
+    const globalUnfiled = [];
+    if (Array.isArray(raw.globalUnfiled)) {
+      for (const nid of raw.globalUnfiled) {
+        if (typeof nid === "string" && hasOwn(nodes, nid)) {
+          globalUnfiled.push(nid);
+        }
+      }
+    }
+    const globalUnfiledPos = {};
+    if (isPlainObject2(raw.globalUnfiledPos)) {
+      for (const nid of globalUnfiled) {
+        if (!hasOwn(raw.globalUnfiledPos, nid)) continue;
+        const pos = raw.globalUnfiledPos[nid];
+        if (isPlainObject2(pos) && typeof pos.x === "number" && Number.isFinite(pos.x) && typeof pos.y === "number" && Number.isFinite(pos.y)) {
+          setOwn(globalUnfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
+        }
       }
     }
     if (pages.length === 0) {
@@ -2735,6 +2799,7 @@ var TimelineApp = (() => {
       }
       traverseRoots(page.unfiled);
     }
+    traverseRoots(globalUnfiled);
     const allNodeIds = Object.keys(nodes);
     const unvisitedIds = allNodeIds.filter((id) => !visited.has(id));
     if (unvisitedIds.length > 0) {
@@ -2849,7 +2914,9 @@ var TimelineApp = (() => {
         viewState,
         assets,
         pages,
-        nodes
+        nodes,
+        globalUnfiled,
+        globalUnfiledPos
       },
       warnings
     };
@@ -3347,7 +3414,9 @@ var TimelineApp = (() => {
         meta: structuredClone(project.meta),
         assets: structuredClone(project.assets),
         pages: structuredClone(project.pages),
-        nodes: structuredClone(project.nodes)
+        nodes: structuredClone(project.nodes),
+        globalUnfiled: Array.isArray(project.globalUnfiled) ? [...project.globalUnfiled] : [],
+        globalUnfiledPos: project.globalUnfiledPos ? structuredClone(project.globalUnfiledPos) : {}
       },
       true
     );
@@ -3393,7 +3462,9 @@ var TimelineApp = (() => {
         viewState,
         assets: content.assets,
         pages: content.pages,
-        nodes: content.nodes
+        nodes: content.nodes,
+        globalUnfiled: content.globalUnfiled ?? [],
+        globalUnfiledPos: content.globalUnfiledPos ?? {}
       };
     }
     function isDirty() {
@@ -3624,20 +3695,114 @@ var TimelineApp = (() => {
       emitFocusNodeAsync(nodeId);
       return nodeId;
     }
-    function addUnfiled(pageId) {
+    function cleanupPosMaps(draft, removedIds) {
+      const dead = new Set(removedIds);
+      for (const p of draft.pages) {
+        if (!p.unfiledPos) continue;
+        for (const id of Object.keys(p.unfiledPos)) {
+          if (dead.has(id) || !p.unfiled.includes(id)) {
+            delete p.unfiledPos[id];
+          }
+        }
+      }
+      if (draft.globalUnfiledPos) {
+        const gList = draft.globalUnfiled ?? [];
+        for (const id of Object.keys(draft.globalUnfiledPos)) {
+          if (dead.has(id) || !gList.includes(id)) {
+            delete draft.globalUnfiledPos[id];
+          }
+        }
+      }
+    }
+    function addUnfiled(pageId, pos) {
       const targetPageId = pageId || activePage().id;
       if (!findPage(content, targetPageId)) return null;
       const nodeId = uid("nd");
       commit(
-        "新增节点",
+        "新增游离节点",
         (draft) => {
           insertUnfiledDraft(draft, targetPageId, nodeId);
+          if (pos) {
+            const page = findPage(draft, targetPageId);
+            if (page) {
+              if (!page.unfiledPos) page.unfiledPos = {};
+              setOwn(page.unfiledPos, nodeId, {
+                x: Math.max(0, Math.round(pos.x)),
+                y: Math.max(0, Math.round(pos.y))
+              });
+            }
+          }
           selectSingleNodeInternal(nodeId);
         },
         { nodeId }
       );
       emitFocusNodeAsync(nodeId);
       return nodeId;
+    }
+    function addGlobalUnfiled(pos) {
+      const nodeId = uid("nd");
+      commit(
+        "新增全局游离节点",
+        (draft) => {
+          if (!draft.globalUnfiled) draft.globalUnfiled = [];
+          setOwn(draft.nodes, nodeId, {
+            id: nodeId,
+            title: "",
+            body: "",
+            time: "",
+            color: "",
+            media: [],
+            links: [],
+            children: []
+          });
+          draft.globalUnfiled.push(nodeId);
+          if (pos) {
+            if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+            setOwn(draft.globalUnfiledPos, nodeId, {
+              x: Math.max(0, Math.round(pos.x)),
+              y: Math.max(0, Math.round(pos.y))
+            });
+          }
+          selectSingleNodeInternal(nodeId);
+        },
+        { nodeId }
+      );
+      emitFocusNodeAsync(nodeId);
+      return nodeId;
+    }
+    function setUnfiledPositions(targetContainerId, positions) {
+      const keys = Object.keys(positions);
+      if (keys.length === 0) return false;
+      return commit("调整游离节点位置", (draft) => {
+        if (targetContainerId === GLOBAL_UNFILED_ID) {
+          if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+          const allowed = new Set(draft.globalUnfiled ?? []);
+          for (const id of keys) {
+            if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+            const p = positions[id];
+            setOwn(draft.globalUnfiledPos, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+          return;
+        }
+        if (targetContainerId.startsWith("unfiled:")) {
+          const pageId = targetContainerId.slice("unfiled:".length);
+          const page = findPage(draft, pageId);
+          if (!page) return;
+          if (!page.unfiledPos) page.unfiledPos = {};
+          const allowed = new Set(page.unfiled);
+          for (const id of keys) {
+            if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+            const p = positions[id];
+            setOwn(page.unfiledPos, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+        }
+      });
     }
     function deleteNodes(ids) {
       const { tops, removed } = computeDeletePlan(content, ids);
@@ -3646,6 +3811,7 @@ var TimelineApp = (() => {
       const removedSet = new Set(removed);
       commit(label, (draft) => {
         applyDeleteNodesDraft(draft, tops, removed);
+        cleanupPosMaps(draft, removed);
         const remainingSel = selection.nodeIds.filter((id) => !removedSet.has(id));
         selection = {
           nodeId: remainingSel[0] ?? null,
@@ -3658,7 +3824,7 @@ var TimelineApp = (() => {
     function deleteNode(nodeId) {
       return deleteNodes([nodeId]) > 0;
     }
-    function moveNodes(ids, containerId, index) {
+    function moveNodes(ids, containerId, index, dropPos) {
       const plan = computeMovePlan(content, ids, containerId, index);
       if (!plan) return false;
       if (hasOwn(content.nodes, containerId)) {
@@ -3666,6 +3832,30 @@ var TimelineApp = (() => {
       }
       commit("移动节点", (draft) => {
         applyMoveNodesDraft(draft, plan.tops, containerId, plan.finalList);
+        if (dropPos && plan.tops.length > 0) {
+          if (containerId === GLOBAL_UNFILED_ID) {
+            if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+            plan.tops.forEach((id, idx) => {
+              setOwn(draft.globalUnfiledPos, id, {
+                x: Math.max(0, Math.round(dropPos.x + idx * 24)),
+                y: Math.max(0, Math.round(dropPos.y + idx * 24))
+              });
+            });
+          } else if (containerId.startsWith("unfiled:")) {
+            const pageId = containerId.slice("unfiled:".length);
+            const page = findPage(draft, pageId);
+            if (page) {
+              if (!page.unfiledPos) page.unfiledPos = {};
+              plan.tops.forEach((id, idx) => {
+                setOwn(page.unfiledPos, id, {
+                  x: Math.max(0, Math.round(dropPos.x + idx * 24)),
+                  y: Math.max(0, Math.round(dropPos.y + idx * 24))
+                });
+              });
+            }
+          }
+        }
+        cleanupPosMaps(draft, []);
         selection = {
           nodeId: plan.tops[0] ?? null,
           nodeIds: [...plan.tops],
@@ -3674,8 +3864,8 @@ var TimelineApp = (() => {
       });
       return true;
     }
-    function moveNode(nodeId, containerId, index) {
-      return moveNodes([nodeId], containerId, index);
+    function moveNode(nodeId, containerId, index, dropPos) {
+      return moveNodes([nodeId], containerId, index, dropPos);
     }
     const FIELD_LABELS2 = {
       title: "修改标题",
@@ -4158,7 +4348,9 @@ var TimelineApp = (() => {
         viewState,
         assets: exportAssets,
         pages: content.pages,
-        nodes: content.nodes
+        nodes: content.nodes,
+        globalUnfiled: content.globalUnfiled ?? [],
+        globalUnfiledPos: content.globalUnfiledPos ?? {}
       };
       return JSON.stringify(snapshot, null, 2);
     }
@@ -4268,6 +4460,8 @@ var TimelineApp = (() => {
       addSibling,
       addSiblingBefore,
       addUnfiled,
+      addGlobalUnfiled,
+      setUnfiledPositions,
       deleteNodes,
       deleteNode,
       moveNodes,
@@ -4323,6 +4517,170 @@ var TimelineApp = (() => {
       markUnsaved,
       subscribe
     };
+  }
+
+  // src/core/layout/snap-guides.ts
+  function spansOverlap(a1, a2, b1, b2) {
+    return Math.max(a1, b1) < Math.min(a2, b2);
+  }
+  function computeFreeformSnap(moving, peers, opts) {
+    const threshold = opts?.threshold ?? 6;
+    const defaultGap = opts?.defaultGap ?? 20;
+    const minPad = opts?.minPad ?? 16;
+    const baseX = Math.max(minPad, Math.round(moving.x));
+    const baseY = Math.max(minPad, Math.round(moving.y));
+    if (opts?.disableSnap || peers.length === 0) {
+      return { x: baseX, y: baseY, snappedX: false, snappedY: false, guides: [] };
+    }
+    let bestX = null;
+    let bestY = null;
+    const tryX = (targetX, guideCoord, fromY, toY, kind) => {
+      const clampedX = Math.max(minPad, targetX);
+      const dist = Math.abs(baseX - clampedX);
+      if (dist > threshold) return;
+      if (!bestX || dist < bestX.dist || dist === bestX.dist && kind === "align" && bestX.guide.kind === "gap") {
+        bestX = {
+          pos: clampedX,
+          dist,
+          guide: {
+            orientation: "v",
+            coord: Math.round(guideCoord),
+            from: Math.round(Math.min(fromY, toY)),
+            to: Math.round(Math.max(fromY, toY)),
+            kind
+          }
+        };
+      }
+    };
+    const tryY = (targetY, guideCoord, fromX, toX, kind) => {
+      const clampedY = Math.max(minPad, targetY);
+      const dist = Math.abs(baseY - clampedY);
+      if (dist > threshold) return;
+      if (!bestY || dist < bestY.dist || dist === bestY.dist && kind === "align" && bestY.guide.kind === "gap") {
+        bestY = {
+          pos: clampedY,
+          dist,
+          guide: {
+            orientation: "h",
+            coord: Math.round(guideCoord),
+            from: Math.round(Math.min(fromX, toX)),
+            to: Math.round(Math.max(fromX, toX)),
+            kind
+          }
+        };
+      }
+    };
+    const mw = moving.width;
+    const mh = moving.height;
+    const mLeft = baseX;
+    const mRight = baseX + mw;
+    const mTop = baseY;
+    const mBottom = baseY + mh;
+    for (const peer of peers) {
+      const pLeft = peer.x;
+      const pRight = peer.x + peer.width;
+      const pCx = peer.x + peer.width / 2;
+      const pTop = peer.y;
+      const pBottom = peer.y + peer.height;
+      const pCy = peer.y + peer.height / 2;
+      const spanFromY = Math.min(mTop, pTop) - 8;
+      const spanToY = Math.max(mBottom, pBottom) + 8;
+      const spanFromX = Math.min(mLeft, pLeft) - 8;
+      const spanToX = Math.max(mRight, pRight) + 8;
+      tryX(pLeft, pLeft, spanFromY, spanToY, "align");
+      tryX(pRight, pRight, spanFromY, spanToY, "align");
+      tryX(pCx - mw / 2, pCx, spanFromY, spanToY, "align");
+      tryX(pRight - mw, pRight, spanFromY, spanToY, "align");
+      tryX(pLeft - mw, pLeft, spanFromY, spanToY, "align");
+      tryY(pTop, pTop, spanFromX, spanToX, "align");
+      tryY(pBottom, pBottom, spanFromX, spanToX, "align");
+      tryY(pCy - mh / 2, pCy, spanFromX, spanToX, "align");
+      tryY(pBottom - mh, pBottom, spanFromX, spanToX, "align");
+      tryY(pTop - mh, pTop, spanFromX, spanToX, "align");
+      if (spansOverlap(mTop, mBottom, pTop, pBottom)) {
+        const midY = (Math.max(mTop, pTop) + Math.min(mBottom, pBottom)) / 2;
+        tryX(pRight + defaultGap, pRight + defaultGap / 2, midY - 12, midY + 12, "gap");
+        tryX(pLeft - defaultGap - mw, pLeft - defaultGap / 2, midY - 12, midY + 12, "gap");
+      }
+      if (spansOverlap(mLeft, mRight, pLeft, pRight)) {
+        const midX = (Math.max(mLeft, pLeft) + Math.min(mRight, pRight)) / 2;
+        tryY(pBottom + defaultGap, pBottom + defaultGap / 2, midX - 12, midX + 12, "gap");
+        tryY(pTop - defaultGap - mh, pTop - defaultGap / 2, midX - 12, midX + 12, "gap");
+      }
+    }
+    if (peers.length >= 2) {
+      const rowPeers = peers.filter((p) => spansOverlap(mTop, mBottom, p.y, p.y + p.height)).sort((a, b) => a.x - b.x);
+      for (let i = 0; i < rowPeers.length - 1; i++) {
+        const a = rowPeers[i];
+        const b = rowPeers[i + 1];
+        const gapAB = b.x - (a.x + a.width);
+        if (gapAB < 4) continue;
+        const midY = Math.max(mTop, a.y, b.y) + 12;
+        tryX(b.x + b.width + gapAB, b.x + b.width + gapAB / 2, midY - 10, midY + 10, "gap");
+        tryX(a.x - gapAB - mw, a.x - gapAB / 2, midY - 10, midY + 10, "gap");
+        const avail = b.x - (a.x + a.width) - mw;
+        if (avail >= 8) {
+          const centeredX = a.x + a.width + avail / 2;
+          tryX(centeredX, centeredX + mw / 2, midY - 12, midY + 12, "gap");
+        }
+      }
+      const colPeers = peers.filter((p) => spansOverlap(mLeft, mRight, p.x, p.x + p.width)).sort((a, b) => a.y - b.y);
+      for (let i = 0; i < colPeers.length - 1; i++) {
+        const a = colPeers[i];
+        const b = colPeers[i + 1];
+        const gapAB = b.y - (a.y + a.height);
+        if (gapAB < 4) continue;
+        const midX = Math.max(mLeft, a.x, b.x) + 12;
+        tryY(b.y + b.height + gapAB, b.y + b.height + gapAB / 2, midX - 10, midX + 10, "gap");
+        tryY(a.y - gapAB - mh, a.y - gapAB / 2, midX - 10, midX + 10, "gap");
+      }
+    }
+    const guides = [];
+    const finalX = bestX ? bestX.pos : baseX;
+    const finalY = bestY ? bestY.pos : baseY;
+    if (bestX) guides.push(bestX.guide);
+    if (bestY) guides.push(bestY.guide);
+    return {
+      x: Math.round(finalX),
+      y: Math.round(finalY),
+      snappedX: bestX !== null,
+      snappedY: bestY !== null,
+      guides
+    };
+  }
+  function computeAutoTidyPositions(cards, containerWidth, gap = 20, padding = 20) {
+    const result = {};
+    const usableWidth = Math.max(260, containerWidth - padding * 2);
+    let cursorX = padding;
+    let cursorY = padding;
+    let rowHeight = 0;
+    for (const card of cards) {
+      const w = Math.max(120, Math.ceil(card.width || 180));
+      const h2 = Math.max(48, Math.ceil(card.height || 72));
+      if (cursorX > padding && cursorX + w - padding > usableWidth) {
+        cursorX = padding;
+        cursorY += rowHeight + gap;
+        rowHeight = 0;
+      }
+      result[card.id] = { x: cursorX, y: cursorY };
+      cursorX += w + gap;
+      if (h2 > rowHeight) rowHeight = h2;
+    }
+    return result;
+  }
+  function findNextFreeSlot(existing, cardWidth = 180, cardHeight = 76, containerWidth = 860, gap = 20, padding = 20) {
+    if (existing.length === 0) return { x: padding, y: padding };
+    const maxX = Math.max(padding + cardWidth, containerWidth - padding - cardWidth);
+    for (let y = padding; y < padding + 2400; y += Math.max(44, Math.round(cardHeight * 0.6))) {
+      for (let x = padding; x <= maxX; x += cardWidth + gap) {
+        const collides = existing.some(
+          (box) => x < box.x + box.width + gap / 2 && x + cardWidth + gap / 2 > box.x && y < box.y + box.height + gap / 2 && y + cardHeight + gap / 2 > box.y
+        );
+        if (!collides) return { x, y };
+      }
+    }
+    const lowest = existing.reduce((m, b) => Math.max(m, b.y + b.height), padding);
+    return { x: padding, y: lowest + gap };
   }
 
   // src/core/search/search.ts
@@ -4438,6 +4796,42 @@ var TimelineApp = (() => {
         scanRoots(page, axis, axis.nodes);
       }
       scanRoots(page, null, page.unfiled);
+    }
+    if (scope !== "page" && Array.isArray(content.globalUnfiled) && content.globalUnfiled.length > 0 && content.pages[0]) {
+      const gPage = content.pages[0];
+      const stack = [];
+      for (let i = content.globalUnfiled.length - 1; i >= 0; i--) {
+        const rootId = content.globalUnfiled[i];
+        if (rootId) stack.push(rootId);
+      }
+      let steps = 0;
+      while (stack.length > 0 && steps++ < MAX_TRAVERSAL_STEPS2) {
+        const id = stack.pop();
+        if (!id || seen.has(id) || !hasOwn(content.nodes, id)) continue;
+        seen.add(id);
+        const node = findNode(content, id);
+        if (!node) continue;
+        const hit = matchNode(content, node, words);
+        if (hit) {
+          const path = nodePath(content, id);
+          const ancestors = path ? path.split(" › ") : [];
+          ancestors.pop();
+          found.push({
+            nodeId: id,
+            node,
+            page: gPage,
+            axis: null,
+            fields: hit.fields,
+            score: hit.score,
+            path,
+            where: ["项目全局游离", ...ancestors].join(" › ")
+          });
+        }
+        for (let i = node.children.length - 1; i >= 0; i--) {
+          const childId = node.children[i];
+          if (childId) stack.push(childId);
+        }
+      }
     }
     if (found.length > 1) {
       const orderMap = buildDocOrderMap(content);
@@ -5014,6 +5408,7 @@ var TimelineApp = (() => {
         return false;
       }
     }
+    if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
     if (a.pages.length !== b.pages.length) return false;
     for (let pi = 0; pi < a.pages.length; pi++) {
       const pa = a.pages[pi];
@@ -5157,6 +5552,12 @@ var TimelineApp = (() => {
         if (nid) setOwn(idx.placements, nid, { container: `page:${pg.id}:unfiled`, index: ni });
       }
     }
+    const gList = Array.isArray(project.globalUnfiled) ? project.globalUnfiled.slice() : [];
+    setOwn(idx.containers, "globalUnfiled", gList);
+    for (let gi = 0; gi < gList.length; gi++) {
+      const nid = gList[gi];
+      if (nid) setOwn(idx.placements, nid, { container: "globalUnfiled", index: gi });
+    }
     setOwn(idx.containers, "pages", pageIds);
     for (const id of Object.keys(project.nodes)) {
       const node = project.nodes[id];
@@ -5244,7 +5645,7 @@ var TimelineApp = (() => {
     if (m?.[1]) return { type: "node", id: m[1] };
     return null;
   }
-  function repairTreeStructure(pages, nodes, warnings, handledOrphans = /* @__PURE__ */ new Set()) {
+  function repairTreeStructure(pages, nodes, warnings, handledOrphans = /* @__PURE__ */ new Set(), globalUnfiled = []) {
     const usedPageIds = /* @__PURE__ */ new Set();
     const uniquePages = [];
     for (const pg of pages) {
@@ -5291,6 +5692,8 @@ var TimelineApp = (() => {
       }
       pg.unfiled = dedupeList(pg.unfiled);
     }
+    const dedupedGlobal = dedupeList(globalUnfiled);
+    globalUnfiled.splice(0, globalUnfiled.length, ...dedupedGlobal);
     const allNodeIds = Object.keys(nodes);
     for (const id of allNodeIds) {
       const node = nodes[id];
@@ -5324,6 +5727,9 @@ var TimelineApp = (() => {
         visitFrom(ax.nodes);
       }
       visitFrom(pg.unfiled);
+    }
+    if (globalUnfiled.length > 0) {
+      visitFrom(globalUnfiled);
     }
     const firstPage = pages[0];
     if (visited.size < allNodeIds.length) {
@@ -5950,7 +6356,23 @@ var TimelineApp = (() => {
         `节点「${title}」${isMoved ? "移入" : "原所在"}的${ownerLabel}已删除，已移入「${firstPage.title || "未命名"}」的未归类区`
       );
     }
-    repairTreeStructure(pages, nodes, warnings, handledOrphans);
+    const globalUnfiled = (hasOwn(mergedLists, "globalUnfiled") ? mergedLists["globalUnfiled"] ?? [] : []).filter((nid) => isKept("node", nid));
+    repairTreeStructure(pages, nodes, warnings, handledOrphans, globalUnfiled);
+    for (const pg of pages) {
+      const localPg = local.pages.find((p) => p.id === pg.id);
+      const draftPg = draft.pages.find((p) => p.id === pg.id);
+      const mergedPos = {};
+      for (const nid of pg.unfiled) {
+        const pos = (draftPg?.unfiledPos && hasOwn(draftPg.unfiledPos, nid) ? draftPg.unfiledPos[nid] : void 0) ?? (localPg?.unfiledPos && hasOwn(localPg.unfiledPos, nid) ? localPg.unfiledPos[nid] : void 0);
+        if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
+      }
+      pg.unfiledPos = mergedPos;
+    }
+    const globalUnfiledPos = {};
+    for (const nid of globalUnfiled) {
+      const pos = (draft.globalUnfiledPos && hasOwn(draft.globalUnfiledPos, nid) ? draft.globalUnfiledPos[nid] : void 0) ?? (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : void 0);
+      if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
+    }
     const usedAssets = /* @__PURE__ */ new Set();
     for (const nid of Object.keys(nodes)) {
       const node = nodes[nid];
@@ -6018,7 +6440,9 @@ var TimelineApp = (() => {
       viewState,
       assets,
       pages,
-      nodes
+      nodes,
+      globalUnfiled,
+      globalUnfiledPos
     };
     const checked = normalizeProject(assembled);
     return {
@@ -10811,6 +11235,18 @@ ${annotation}` : annotation;
           disabled: !store.clipboard,
           onClick: () => deps.pasteAt({ nodeId })
         },
+        {
+          label: "移入游离区（当前页）",
+          onClick: () => {
+            store.moveNodes(ids, store.unfiledId(store.activePage().id), Number.MAX_SAFE_INTEGER);
+          }
+        },
+        {
+          label: "移入游离区（项目全局）",
+          onClick: () => {
+            store.moveNodes(ids, "unfiled:__global__", Number.MAX_SAFE_INTEGER);
+          }
+        },
         { separator: true },
         {
           label: many ? `删除 ${ids.length} 个节点` : "删除",
@@ -10893,6 +11329,18 @@ ${annotation}` : annotation;
           label: "新增时间轴",
           onClick: () => {
             store.addAxis(page.id);
+          }
+        },
+        {
+          label: "新增游离节点（当前页）",
+          onClick: () => {
+            store.addUnfiled(page.id);
+          }
+        },
+        {
+          label: "新增游离节点（项目全局）",
+          onClick: () => {
+            store.addGlobalUnfiled();
           }
         },
         {
@@ -12462,7 +12910,7 @@ ${annotation}` : annotation;
     }
     return value.replace(/["\\]/g, "\\$&");
   }
-  function attachCanvasDnd(canvasEl, store, onScrolled) {
+  function attachCanvasDnd(canvasEl, store, onScrolled, external) {
     let draggingId = null;
     let draggingIds = [];
     let marker = null;
@@ -12704,9 +13152,15 @@ ${annotation}` : annotation;
         event.dataTransfer.setData("text/plain", nodeId);
       }
     }
-    function onDragEnd() {
+    function onDragEnd(event) {
+      const ids = draggingIds.slice();
+      const hadNodeDrag = Boolean(draggingId && ids.length > 0);
       clearAxisDragging();
       clearDragging();
+      if (hadNodeDrag && external?.onExternalDrop && event.clientX !== 0 && event.clientY !== 0) {
+        external.onExternalDrop(ids, event.clientX, event.clientY);
+      }
+      external?.onExternalDragEnd?.();
     }
     function onDragOver(event) {
       if (draggingAxisId) {
@@ -12779,11 +13233,35 @@ ${annotation}` : annotation;
       if (!target) return;
       store.moveNodes(ids, target.containerId, target.index);
     }
+    function onWindowDragOverExternal(event) {
+      if (!draggingId || !external?.onExternalDragOver) return;
+      if (canvasEl.contains(event.target)) {
+        external.onExternalDragEnd?.();
+        return;
+      }
+      if (external.onExternalDragOver(event.clientX, event.clientY)) {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      }
+    }
+    function onWindowDropExternal(event) {
+      if (!draggingId || !external?.onExternalDrop) return;
+      if (canvasEl.contains(event.target)) return;
+      const ids = draggingIds.slice();
+      if (external.onExternalDrop(ids, event.clientX, event.clientY)) {
+        event.preventDefault();
+        stopAutoScroll();
+        clearDragging();
+        external.onExternalDragEnd?.();
+      }
+    }
     canvasEl.addEventListener("dragstart", onDragStart);
     canvasEl.addEventListener("dragend", onDragEnd);
     canvasEl.addEventListener("dragover", onDragOver);
     canvasEl.addEventListener("dragleave", onDragLeave);
     canvasEl.addEventListener("drop", onDrop);
+    window.addEventListener("dragover", onWindowDragOverExternal);
+    window.addEventListener("drop", onWindowDropExternal);
     return () => {
       stopAutoScroll();
       clearAxisDragging();
@@ -12793,6 +13271,8 @@ ${annotation}` : annotation;
       canvasEl.removeEventListener("dragover", onDragOver);
       canvasEl.removeEventListener("dragleave", onDragLeave);
       canvasEl.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragover", onWindowDragOverExternal);
+      window.removeEventListener("drop", onWindowDropExternal);
     };
   }
 
@@ -12830,7 +13310,7 @@ ${annotation}` : annotation;
       nodeElMap,
       onScheduleConnectors: () => connectors.schedule()
     };
-    const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule());
+    const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule(), opts.externalDnd);
     function renderAxis(axis, orientation) {
       const selected = store.selection.axisId === axis.id;
       const isFav = store.isFavoriteAxis(axis.id);
@@ -13286,8 +13766,6 @@ ${annotation}` : annotation;
       for (const axis of page.axes) {
         wrap2.appendChild(renderAxis(axis, orientation));
       }
-      const unfiled = renderUnfiled(page, orientation);
-      if (unfiled) wrap2.appendChild(unfiled);
       wrap2.appendChild(
         h(
           "button",
@@ -16409,6 +16887,698 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/ui/shell/unfiled-resizer.ts
+  var STORAGE_KEY2 = "timeline-edit.ui.unfiledLayout";
+  var DEFAULT_HEIGHT = 240;
+  var MIN_HEIGHT = 140;
+  var MAX_RATIO2 = 0.65;
+  var COLLAPSE_THRESHOLD2 = 72;
+  function loadState() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY2);
+      if (!raw) return { height: DEFAULT_HEIGHT, collapsed: true };
+      const parsed = JSON.parse(raw);
+      const height = parsed && typeof parsed.height === "number" && Number.isFinite(parsed.height) ? parsed.height : DEFAULT_HEIGHT;
+      const collapsed = parsed && typeof parsed.collapsed === "boolean" ? parsed.collapsed : true;
+      return { height, collapsed };
+    } catch {
+      return { height: DEFAULT_HEIGHT, collapsed: true };
+    }
+  }
+  function saveState(state) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY2, JSON.stringify(state));
+    } catch {
+    }
+  }
+  function createUnfiledResizer(centerEl, resizerEl, workbenchEl) {
+    const initial = loadState();
+    let height = initial.height;
+    let collapsed = initial.collapsed;
+    let dragging = false;
+    let activePointerId = null;
+    function maxHeight() {
+      const h2 = centerEl.clientHeight || window.innerHeight;
+      return Math.max(MIN_HEIGHT, Math.floor(h2 * MAX_RATIO2));
+    }
+    function clampHeight(val) {
+      return Math.max(MIN_HEIGHT, Math.min(maxHeight(), Math.round(val)));
+    }
+    function apply() {
+      height = clampHeight(height);
+      centerEl.style.setProperty("--unfiled-h", `${height}px`);
+      workbenchEl.classList.toggle("is-collapsed", collapsed);
+      centerEl.classList.toggle("is-unfiled-collapsed", collapsed);
+      resizerEl.setAttribute("aria-valuemin", String(MIN_HEIGHT));
+      resizerEl.setAttribute("aria-valuemax", String(maxHeight()));
+      resizerEl.setAttribute("aria-valuenow", String(collapsed ? 0 : height));
+    }
+    function save() {
+      saveState({ height, collapsed });
+    }
+    function onPointerDown(ev) {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      dragging = true;
+      activePointerId = ev.pointerId;
+      document.body.classList.add("is-resizing-unfiled");
+      try {
+        resizerEl.setPointerCapture(ev.pointerId);
+      } catch {
+      }
+    }
+    function onPointerMove(ev) {
+      if (!dragging || ev.pointerId !== activePointerId) return;
+      const rawH = centerEl.getBoundingClientRect().bottom - ev.clientY;
+      if (rawH < COLLAPSE_THRESHOLD2) {
+        collapsed = true;
+      } else {
+        collapsed = false;
+        height = clampHeight(rawH);
+      }
+      apply();
+    }
+    function onPointerEnd(ev) {
+      if (!dragging || ev.pointerId !== activePointerId) return;
+      dragging = false;
+      activePointerId = null;
+      document.body.classList.remove("is-resizing-unfiled");
+      try {
+        resizerEl.releasePointerCapture(ev.pointerId);
+      } catch {
+      }
+      save();
+    }
+    function onDblClick() {
+      collapsed = false;
+      height = DEFAULT_HEIGHT;
+      apply();
+      save();
+    }
+    function onKeyDown(ev) {
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        collapsed = false;
+        height = clampHeight(height + 24);
+        apply();
+        save();
+      } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        height = clampHeight(height - 24);
+        apply();
+        save();
+      } else if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        collapsed = !collapsed;
+        apply();
+        save();
+      }
+    }
+    resizerEl.addEventListener("pointerdown", onPointerDown);
+    resizerEl.addEventListener("pointermove", onPointerMove);
+    resizerEl.addEventListener("pointerup", onPointerEnd);
+    resizerEl.addEventListener("pointercancel", onPointerEnd);
+    resizerEl.addEventListener("dblclick", onDblClick);
+    resizerEl.addEventListener("keydown", onKeyDown);
+    apply();
+    return {
+      setCollapsed(next) {
+        if (collapsed === next) return;
+        collapsed = next;
+        apply();
+        save();
+      },
+      setHeight(next) {
+        height = clampHeight(next);
+        collapsed = false;
+        apply();
+        save();
+      },
+      getState() {
+        return { height, collapsed };
+      },
+      destroy() {
+        resizerEl.removeEventListener("pointerdown", onPointerDown);
+        resizerEl.removeEventListener("pointermove", onPointerMove);
+        resizerEl.removeEventListener("pointerup", onPointerEnd);
+        resizerEl.removeEventListener("pointercancel", onPointerEnd);
+        resizerEl.removeEventListener("dblclick", onDblClick);
+        resizerEl.removeEventListener("keydown", onKeyDown);
+        document.body.classList.remove("is-resizing-unfiled");
+      }
+    };
+  }
+
+  // src/ui/unfiled/unfiled-workbench.ts
+  function createUnfiledWorkbench(opts) {
+    const { workbenchEl, canvasEl, store, assets, rename, resizer, hooks } = opts;
+    let scope = "page";
+    let knowledgeAdapter = null;
+    let hoverExpandTimer = null;
+    const nodeElMap = /* @__PURE__ */ new Map();
+    const cardCtx = {
+      store,
+      assets,
+      hooks,
+      rename,
+      nodeElMap,
+      onScheduleConnectors: () => {
+      }
+    };
+    let headerEl = null;
+    let extraBarEl = null;
+    let boardEl = null;
+    let stageEl = null;
+    let guidesEl = null;
+    let scopePageBtn = null;
+    let scopeGlobalBtn = null;
+    let scopeKnowledgeBtn = null;
+    let toggleBtn = null;
+    function ensureScaffold() {
+      if (headerEl && boardEl && stageEl && guidesEl) return;
+      scopePageBtn = h(
+        "button",
+        {
+          class: "seg-btn unfiled-scope-btn is-active",
+          type: "button",
+          dataset: { scope: "page" },
+          onclick: () => setScope("page", true)
+        },
+        "当前页 (0)"
+      );
+      scopeGlobalBtn = h(
+        "button",
+        {
+          class: "seg-btn unfiled-scope-btn",
+          type: "button",
+          dataset: { scope: "global" },
+          onclick: () => setScope("global", true)
+        },
+        "项目全局 (0)"
+      );
+      scopeKnowledgeBtn = h(
+        "button",
+        {
+          class: "seg-btn unfiled-scope-btn",
+          type: "button",
+          dataset: { scope: "knowledge" },
+          hidden: true,
+          onclick: () => setScope("knowledge", true)
+        },
+        "知识库 (0)"
+      );
+      toggleBtn = h(
+        "button",
+        {
+          class: "btn btn-small unfiled-toggle-btn",
+          type: "button",
+          "data-action": "toggle-unfiled",
+          onclick: () => {
+            if (!resizer) return;
+            resizer.setCollapsed(!resizer.getState().collapsed);
+            syncToggleLabel();
+          }
+        },
+        "展开"
+      );
+      headerEl = h("div", { class: "unfiled-header" }, [
+        h("div", { class: "unfiled-header-left" }, [
+          h("span", { class: "unfiled-label" }, "游离工作区"),
+          h("span", { class: "seg unfiled-scope-seg", role: "tablist", "aria-label": "游离节点作用域" }, [
+            scopePageBtn,
+            scopeGlobalBtn,
+            scopeKnowledgeBtn
+          ])
+        ]),
+        h("div", { class: "unfiled-header-actions" }, [
+          h(
+            "button",
+            {
+              class: "btn btn-small btn-primary",
+              type: "button",
+              "data-action": "add-unfiled",
+              title: "在当前游离工作区新建节点",
+              onclick: () => {
+                addNodeInActiveScope();
+              }
+            },
+            "＋ 新建游离节点"
+          ),
+          h(
+            "button",
+            {
+              class: "btn btn-small",
+              type: "button",
+              "data-action": "tidy-unfiled",
+              title: "按实际卡片尺寸自动对齐整理排布",
+              onclick: () => {
+                autoTidyActiveScope();
+              }
+            },
+            "自动整理"
+          ),
+          toggleBtn
+        ])
+      ]);
+      extraBarEl = h("div", { class: "unfiled-extra-bar", hidden: true });
+      guidesEl = svgEl("svg", { class: "unfiled-guides", "aria-hidden": "true" });
+      stageEl = h("div", { class: "unfiled-stage" }, [guidesEl]);
+      boardEl = h(
+        "div",
+        {
+          class: "unfiled-board",
+          onclick: (ev) => {
+            if (ev.target instanceof Element && ev.target.closest(".node-card, button, a, input, textarea, select")) {
+              return;
+            }
+            store.select(null);
+          }
+        },
+        [stageEl]
+      );
+      clear(workbenchEl);
+      workbenchEl.append(headerEl, extraBarEl, boardEl);
+    }
+    function syncToggleLabel() {
+      if (!toggleBtn || !resizer) return;
+      const collapsed = resizer.getState().collapsed;
+      toggleBtn.textContent = collapsed ? "展开" : "收起";
+      toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+    }
+    function getActiveContainerId() {
+      if (scope === "global") return GLOBAL_UNFILED_ID;
+      return store.unfiledId(store.activePage().id);
+    }
+    function getScopeIdsAndPos() {
+      if (scope === "global") {
+        return {
+          ids: store.content.globalUnfiled ?? [],
+          posMap: store.content.globalUnfiledPos ?? {},
+          containerId: GLOBAL_UNFILED_ID
+        };
+      }
+      const page = store.activePage();
+      return {
+        ids: page.unfiled,
+        posMap: page.unfiledPos ?? {},
+        containerId: store.unfiledId(page.id)
+      };
+    }
+    function renderGuides(guides) {
+      if (!guidesEl || !stageEl) return;
+      clear(guidesEl);
+      if (guides.length === 0) return;
+      const w = Math.max(stageEl.scrollWidth, stageEl.clientWidth, 1);
+      const hPx = Math.max(stageEl.scrollHeight, stageEl.clientHeight, 1);
+      guidesEl.setAttribute("viewBox", `0 0 ${w} ${hPx}`);
+      guidesEl.style.width = `${w}px`;
+      guidesEl.style.height = `${hPx}px`;
+      for (const g of guides) {
+        const attrs = g.orientation === "v" ? {
+          x1: String(g.coord + 0.5),
+          y1: String(Math.max(0, g.from)),
+          x2: String(g.coord + 0.5),
+          y2: String(Math.max(0, g.to)),
+          class: `snap-guide snap-guide-${g.kind}`
+        } : {
+          x1: String(Math.max(0, g.from)),
+          y1: String(g.coord + 0.5),
+          x2: String(Math.max(0, g.to)),
+          y2: String(g.coord + 0.5),
+          class: `snap-guide snap-guide-${g.kind}`
+        };
+        guidesEl.appendChild(svgEl("line", attrs));
+      }
+    }
+    function measurePeerBoxes(excludeId) {
+      if (!stageEl) return [];
+      const boxes = [];
+      const items = stageEl.querySelectorAll(":scope > .unfiled-item");
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
+        const id = el.dataset.unfiledNodeId || "";
+        if (!id || id === excludeId) continue;
+        const x = parseFloat(el.style.left) || el.offsetLeft || 0;
+        const y = parseFloat(el.style.top) || el.offsetTop || 0;
+        boxes.push({
+          id,
+          x,
+          y,
+          width: Math.max(el.offsetWidth, 120),
+          height: Math.max(el.offsetHeight, 44)
+        });
+      }
+      return boxes;
+    }
+    function syncStageSize() {
+      if (!stageEl || !boardEl) return;
+      let maxX = boardEl.clientWidth || 640;
+      let maxY = Math.max(boardEl.clientHeight || 160, 140);
+      const items = stageEl.querySelectorAll(":scope > .unfiled-item");
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
+        const right = (parseFloat(el.style.left) || 0) + el.offsetWidth + 48;
+        const bottom = (parseFloat(el.style.top) || 0) + el.offsetHeight + 48;
+        if (right > maxX) maxX = right;
+        if (bottom > maxY) maxY = bottom;
+      }
+      stageEl.style.width = `${Math.ceil(maxX)}px`;
+      stageEl.style.height = `${Math.ceil(maxY)}px`;
+      if (guidesEl) {
+        guidesEl.setAttribute("viewBox", `0 0 ${Math.ceil(maxX)} ${Math.ceil(maxY)}`);
+        guidesEl.style.width = `${Math.ceil(maxX)}px`;
+        guidesEl.style.height = `${Math.ceil(maxY)}px`;
+      }
+    }
+    function attachItemDrag(itemEl, nodeId, containerId) {
+      let pointerId = null;
+      let startX = 0;
+      let startY = 0;
+      let originLeft = 0;
+      let originTop = 0;
+      let moved = false;
+      let lastPos = { x: 20, y: 20 };
+      const onDown = (ev) => {
+        if (ev.button !== 0 || ev.pointerType === "touch") return;
+        if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea, select, .rename-input, .thumb")) {
+          return;
+        }
+        const rootCard = directCardOf2(itemEl.querySelector("li.node"));
+        if (rootCard && !rootCard.contains(ev.target)) return;
+        pointerId = ev.pointerId;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        originLeft = parseFloat(itemEl.style.left) || 20;
+        originTop = parseFloat(itemEl.style.top) || 20;
+        moved = false;
+        lastPos = { x: originLeft, y: originTop };
+        try {
+          itemEl.setPointerCapture(ev.pointerId);
+        } catch {
+        }
+      };
+      const onMove = (ev) => {
+        if (pointerId === null || ev.pointerId !== pointerId) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        if (!moved) {
+          moved = true;
+          itemEl.classList.add("is-dragging-freeform");
+        }
+        const canvasRect = canvasEl.getBoundingClientRect();
+        const insideCanvas = ev.clientX >= canvasRect.left && ev.clientX <= canvasRect.right && ev.clientY >= canvasRect.top && ev.clientY <= canvasRect.bottom;
+        canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
+        const peers = measurePeerBoxes(nodeId);
+        const snap = computeFreeformSnap(
+          {
+            x: originLeft + dx,
+            y: originTop + dy,
+            width: Math.max(itemEl.offsetWidth, 120),
+            height: Math.max(itemEl.offsetHeight, 44)
+          },
+          peers,
+          { disableSnap: ev.altKey }
+        );
+        lastPos = { x: snap.x, y: snap.y };
+        itemEl.style.left = `${snap.x}px`;
+        itemEl.style.top = `${snap.y}px`;
+        renderGuides(insideCanvas ? [] : snap.guides);
+        syncStageSize();
+      };
+      const onUp = (ev) => {
+        if (pointerId === null || ev.pointerId !== pointerId) return;
+        const wasMoved = moved;
+        pointerId = null;
+        moved = false;
+        itemEl.classList.remove("is-dragging-freeform");
+        canvasEl.classList.remove("is-drop-from-unfiled");
+        renderGuides([]);
+        try {
+          itemEl.releasePointerCapture(ev.pointerId);
+        } catch {
+        }
+        if (!wasMoved) return;
+        const canvasRect = canvasEl.getBoundingClientRect();
+        const droppedOnCanvas = ev.clientX >= canvasRect.left && ev.clientX <= canvasRect.right && ev.clientY >= canvasRect.top && ev.clientY <= canvasRect.bottom;
+        if (droppedOnCanvas && opts.onCrossDropToCanvas) {
+          const accepted = opts.onCrossDropToCanvas(nodeId, ev.clientX, ev.clientY);
+          if (accepted) return;
+        }
+        if (lastPos.x !== originLeft || lastPos.y !== originTop) {
+          store.setUnfiledPositions(containerId, { [nodeId]: lastPos });
+        }
+      };
+      itemEl.addEventListener("pointerdown", onDown);
+      itemEl.addEventListener("pointermove", onMove);
+      itemEl.addEventListener("pointerup", onUp);
+      itemEl.addEventListener("pointercancel", onUp);
+    }
+    function render() {
+      ensureScaffold();
+      if (!stageEl || !guidesEl || !extraBarEl) return;
+      const pageCount = store.activePage().unfiled.length;
+      const globalCount = (store.content.globalUnfiled ?? []).length;
+      if (scopePageBtn) {
+        scopePageBtn.textContent = `当前页 (${pageCount})`;
+        scopePageBtn.classList.toggle("is-active", scope === "page");
+      }
+      if (scopeGlobalBtn) {
+        scopeGlobalBtn.textContent = `项目全局 (${globalCount})`;
+        scopeGlobalBtn.classList.toggle("is-active", scope === "global");
+      }
+      if (scopeKnowledgeBtn) {
+        if (knowledgeAdapter) {
+          scopeKnowledgeBtn.hidden = false;
+          scopeKnowledgeBtn.textContent = `知识库 (${knowledgeAdapter.getCount()})`;
+          scopeKnowledgeBtn.classList.toggle("is-active", scope === "knowledge");
+        } else {
+          scopeKnowledgeBtn.hidden = true;
+        }
+      }
+      workbenchEl.dataset.scope = scope;
+      syncToggleLabel();
+      nodeElMap.clear();
+      clear(stageEl);
+      stageEl.appendChild(guidesEl);
+      renderGuides([]);
+      if (scope === "knowledge" && knowledgeAdapter) {
+        const extra = knowledgeAdapter.renderToolbarExtra();
+        clear(extraBarEl);
+        if (extra) {
+          extraBarEl.hidden = false;
+          extraBarEl.appendChild(extra);
+        } else {
+          extraBarEl.hidden = true;
+        }
+        knowledgeAdapter.renderBoard(stageEl, guidesEl, () => {
+          opts.onSelectionSync?.();
+        });
+        syncStageSize();
+        return;
+      }
+      extraBarEl.hidden = true;
+      clear(extraBarEl);
+      const { ids, posMap, containerId } = getScopeIdsAndPos();
+      if (ids.length === 0) {
+        stageEl.appendChild(
+          h(
+            "div",
+            { class: "unfiled-empty" },
+            scope === "global" ? "项目全局游离区为空：点「＋ 新建游离节点」暂存跨页灵感，或把画布上的节点拖到这里中转。" : "当前页游离区为空：点「＋ 新建游离节点」自由记录，拖动卡片时会自动出现智能对齐线。"
+          )
+        );
+        syncStageSize();
+        return;
+      }
+      const placedBoxes = [];
+      const boardW = boardEl?.clientWidth || 860;
+      ids.forEach((nid, index) => {
+        const savedPos = hasOwn(posMap, nid) ? posMap[nid] : void 0;
+        const pos = savedPos ?? findNextFreeSlot(placedBoxes, 190, 78, boardW, 20, 20);
+        placedBoxes.push({ id: nid, x: pos.x, y: pos.y, width: 190, height: 78 });
+        const listEl = h(
+          "ol",
+          { class: "unfiled-item-list" },
+          [renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), true)]
+        );
+        const itemEl = h(
+          "div",
+          {
+            class: "unfiled-item",
+            dataset: {
+              unfiledNodeId: nid,
+              containerId
+            },
+            style: {
+              left: `${pos.x}px`,
+              top: `${pos.y}px`
+            }
+          },
+          [listEl]
+        );
+        attachItemDrag(itemEl, nid, containerId);
+        stageEl.appendChild(itemEl);
+      });
+      syncStageSize();
+      syncSelectionClasses();
+    }
+    function patchNode(nodeId) {
+      const li = nodeElMap.get(nodeId);
+      if (!li || !li.isConnected) return false;
+      patchNodeCard(cardCtx, nodeId);
+      syncStageSize();
+      return true;
+    }
+    function syncSelectionClasses() {
+      const sel = store.selection;
+      for (const [id, li] of nodeElMap) {
+        const card = directCardOf2(li);
+        if (!card) continue;
+        const selected = sel.nodeIds.includes(id);
+        const isPrimary = sel.nodeId === id;
+        card.classList.toggle("is-selected", selected);
+        card.classList.toggle("is-primary", isPrimary);
+        card.setAttribute("aria-selected", selected ? "true" : "false");
+      }
+    }
+    function setScope(next, expand = false) {
+      if (next === "knowledge" && !knowledgeAdapter) return;
+      scope = next;
+      if (expand && resizer) {
+        resizer.setCollapsed(false);
+      }
+      render();
+    }
+    function revealNode(nodeId) {
+      const page = store.activePage();
+      if (page.unfiled.includes(nodeId)) {
+        scope = "page";
+      } else if ((store.content.globalUnfiled ?? []).includes(nodeId)) {
+        scope = "global";
+      } else {
+        const loc = store.locate(nodeId);
+        if (loc && loc.globalUnfiled) {
+          scope = "global";
+        } else if (loc && loc.unfiled) {
+          scope = "page";
+        } else {
+          return false;
+        }
+      }
+      if (resizer) resizer.setCollapsed(false);
+      render();
+      const item = stageEl?.querySelector(`.unfiled-item[data-unfiled-node-id="${nodeId}"]`);
+      if (item) {
+        item.scrollIntoView({ block: "nearest", inline: "nearest" });
+        return true;
+      }
+      return false;
+    }
+    function addNodeInActiveScope() {
+      if (resizer) resizer.setCollapsed(false);
+      if (scope === "knowledge" && knowledgeAdapter) {
+        const id2 = knowledgeAdapter.addNode();
+        render();
+        return id2;
+      }
+      const existing = measurePeerBoxes();
+      const pos = findNextFreeSlot(existing, 190, 78, boardEl?.clientWidth || 860, 20, 20);
+      const id = scope === "global" ? store.addGlobalUnfiled(pos) : store.addUnfiled(store.activePage().id, pos);
+      render();
+      return id;
+    }
+    function autoTidyActiveScope() {
+      if (resizer) resizer.setCollapsed(false);
+      const width = boardEl?.clientWidth || 860;
+      if (scope === "knowledge" && knowledgeAdapter) {
+        knowledgeAdapter.autoTidy(width);
+        render();
+        return;
+      }
+      const { ids, containerId } = getScopeIdsAndPos();
+      if (ids.length === 0 || !stageEl) return;
+      const cards = ids.map((id) => {
+        const el = stageEl.querySelector(`.unfiled-item[data-unfiled-node-id="${id}"]`);
+        return {
+          id,
+          width: el ? Math.max(el.offsetWidth, 140) : 190,
+          height: el ? Math.max(el.offsetHeight, 56) : 78
+        };
+      });
+      const positions = computeAutoTidyPositions(cards, width, 20, 20);
+      store.setUnfiledPositions(containerId, positions);
+    }
+    function setDropHover(active, _clientX, _clientY) {
+      workbenchEl.classList.toggle("is-drop-target", active);
+      if (active && resizer?.getState().collapsed) {
+        if (!hoverExpandTimer) {
+          hoverExpandTimer = setTimeout(() => {
+            hoverExpandTimer = null;
+            resizer.setCollapsed(false);
+            render();
+          }, 300);
+        }
+      } else if (!active && hoverExpandTimer) {
+        clearTimeout(hoverExpandTimer);
+        hoverExpandTimer = null;
+      }
+    }
+    function clearDropHighlight() {
+      setDropHover(false);
+      renderGuides([]);
+    }
+    function acceptProjectDrop(nodeIds, clientX, clientY) {
+      const wbRect = workbenchEl.getBoundingClientRect();
+      if (clientY < wbRect.top || clientY > wbRect.bottom || clientX < wbRect.left || clientX > wbRect.right) {
+        return false;
+      }
+      if (resizer?.getState().collapsed) {
+        resizer.setCollapsed(false);
+      }
+      const boardRect = boardEl?.getBoundingClientRect() ?? wbRect;
+      const rawX = Math.max(16, Math.round(clientX - boardRect.left + (boardEl?.scrollLeft ?? 0) - 80));
+      const rawY = Math.max(16, Math.round(clientY - boardRect.top + (boardEl?.scrollTop ?? 0) - 24));
+      const dropPos = { x: rawX, y: rawY };
+      if (scope === "knowledge" && knowledgeAdapter?.onDropFromProject) {
+        knowledgeAdapter.onDropFromProject(nodeIds, dropPos);
+        render();
+        return true;
+      }
+      const containerId = getActiveContainerId();
+      const ok = store.moveNodes(nodeIds, containerId, Number.MAX_SAFE_INTEGER, dropPos);
+      if (ok) render();
+      return ok;
+    }
+    ensureScaffold();
+    function destroy() {
+      if (hoverExpandTimer) {
+        clearTimeout(hoverExpandTimer);
+        hoverExpandTimer = null;
+      }
+      nodeElMap.clear();
+    }
+    return {
+      render,
+      patchNode,
+      syncSelectionClasses,
+      setScope,
+      getScope: () => scope,
+      getActiveContainerId,
+      revealNode,
+      addNodeInActiveScope,
+      autoTidyActiveScope,
+      setKnowledgeAdapter: (adapter) => {
+        knowledgeAdapter = adapter;
+        render();
+      },
+      acceptProjectDrop,
+      clearDropHighlight,
+      setDropHover,
+      destroy
+    };
+  }
+
   // src/ui/controller/app-controller.ts
   function defaultShortcutsProvider() {
     return defaultShortcutBindings();
@@ -16429,6 +17599,9 @@ ${annotation}` : annotation;
     const toastEl = document.getElementById("toast");
     const printPreviewEl = document.getElementById("print-preview");
     const workspaceEl = document.getElementById("workspace");
+    const workspaceCenterEl = document.getElementById("workspace-center");
+    const unfiledResizerEl = document.getElementById("unfiled-resizer");
+    const unfiledWorkbenchEl = document.getElementById("unfiled-workbench");
     const resizerEl = document.getElementById("panel-resizer");
     const panelToggleBtn = document.getElementById("btn-panel-toggle");
     if (!canvasEl || !panelEl || !tabsEl || !toastEl) {
@@ -16486,6 +17659,8 @@ ${annotation}` : annotation;
     let topbarStatus;
     let topbarPopovers;
     let panelResizer = null;
+    let unfiledResizer = null;
+    let unfiledWorkbench = null;
     let searchModal;
     let focusKeeper;
     let panel;
@@ -16788,8 +17963,12 @@ ${annotation}` : annotation;
       onGotoAxis: (axisId) => gotoAxis(store, canvasView, axisId)
     });
     panelResizer = workspaceEl && resizerEl && panelToggleBtn ? createPanelResizer(workspaceEl, resizerEl, panelToggleBtn, panelEl) : null;
+    unfiledResizer = workspaceCenterEl && unfiledResizerEl && unfiledWorkbenchEl ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledWorkbenchEl) : null;
     searchModal = createSearchModal(store, (nodeId) => {
-      gotoNode(store, canvasView, nodeId);
+      if (!gotoNode(store, canvasView, nodeId)) {
+        store.select(nodeId);
+      }
+      unfiledWorkbench?.revealNode(nodeId);
     });
     canvasView = createCanvasView({
       canvasEl,
@@ -16797,10 +17976,56 @@ ${annotation}` : annotation;
       store,
       assets,
       hooks,
+      externalDnd: {
+        onExternalDragOver: (clientX, clientY) => {
+          if (!unfiledWorkbenchEl || !unfiledWorkbench) return false;
+          const rect = unfiledWorkbenchEl.getBoundingClientRect();
+          const over = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+          unfiledWorkbench.setDropHover(over, clientX, clientY);
+          return over;
+        },
+        onExternalDrop: (nodeIds, clientX, clientY) => {
+          if (!unfiledWorkbench) return false;
+          return unfiledWorkbench.acceptProjectDrop(nodeIds, clientX, clientY);
+        },
+        onExternalDragEnd: () => {
+          unfiledWorkbench?.clearDropHighlight();
+        }
+      },
       onZoomChange: () => {
         topbarStatus.render(lastInfo);
       }
     });
+    unfiledWorkbench = unfiledWorkbenchEl ? createUnfiledWorkbench({
+      workbenchEl: unfiledWorkbenchEl,
+      canvasEl,
+      store,
+      assets,
+      rename: canvasView.rename,
+      resizer: unfiledResizer,
+      hooks,
+      onCrossDropToCanvas: (nodeId, clientX, clientY) => {
+        const hit = document.elementFromPoint(clientX, clientY);
+        const targetNodeEl = hit instanceof Element ? hit.closest("li.node[data-node-id]") : null;
+        if (targetNodeEl && canvasEl.contains(targetNodeEl)) {
+          const targetId = targetNodeEl.dataset.nodeId;
+          if (targetId && targetId !== nodeId) {
+            const loc = store.locate(targetId);
+            if (loc) {
+              const containerId = loc.parentId || loc.axisId;
+              if (containerId) {
+                return store.moveNode(nodeId, containerId, loc.index + 1);
+              }
+            }
+          }
+        }
+        const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
+        const axisId = axisEl?.dataset.axisId || store.activePage().axes[0]?.id;
+        if (!axisId) return false;
+        const list2 = store.containerList(axisId);
+        return store.moveNode(nodeId, axisId, list2 ? list2.length : 0);
+      }
+    }) : null;
     focusKeeper = createFocusKeeper(panelEl, canvasEl, store);
     panel = createPropertyPanel({
       panelEl,
@@ -16820,8 +18045,10 @@ ${annotation}` : annotation;
       lastInfo = nextInfo;
       if (nextInfo.origin === "panel" && nextInfo.nodeId && nextInfo.field !== "color") {
         const patched = canvasView.patchNode(nextInfo.nodeId);
-        if (!patched) {
+        const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
+        if (!patched && !patchedUnfiled) {
           canvasView.renderFull();
+          unfiledWorkbench?.render();
         }
         topbarStatus.render(nextInfo);
         focusKeeper.syncTypingHint();
@@ -16832,6 +18059,7 @@ ${annotation}` : annotation;
       }
       if (nextInfo.origin === "select") {
         canvasView.syncSelectionClasses();
+        unfiledWorkbench?.syncSelectionClasses();
         topbarStatus.render(nextInfo);
         const snap = focusKeeper.capture();
         panel.render();
@@ -16843,6 +18071,7 @@ ${annotation}` : annotation;
         return;
       }
       canvasView.renderFull();
+      unfiledWorkbench?.render();
       tabs.render();
       topbarStatus.render(nextInfo);
       if (nextInfo.origin !== "panel" || nextInfo.field === "color") {
@@ -17114,6 +18343,8 @@ ${annotation}` : annotation;
       for (const off of unbinders) off();
       topbarPopovers.destroy();
       panelResizer?.destroy();
+      unfiledWorkbench?.destroy();
+      unfiledResizer?.destroy();
       tabs.destroy?.();
       topbarStatus.destroy?.();
       keyboardPaste.destroy();
@@ -17136,6 +18367,8 @@ ${annotation}` : annotation;
       topbarStatus,
       topbarPopovers,
       panelResizer,
+      unfiledResizer,
+      unfiledWorkbench,
       searchModal,
       canvasView,
       focusKeeper,
@@ -27606,6 +28839,8 @@ ${annotation}` : annotation;
       search: controller.searchModal,
       zoom: controller.canvasView.zoom,
       canvas: controller.canvasView,
+      unfiled: controller.unfiledWorkbench,
+      unfiledResizer: controller.unfiledResizer,
       panel: controller.panel,
       actions: controller.actions,
       core: core_exports,

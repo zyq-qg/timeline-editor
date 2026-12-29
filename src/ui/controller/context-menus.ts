@@ -139,6 +139,18 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
         disabled: !store.clipboard,
         onClick: () => deps.pasteAt({ nodeId }),
       },
+      {
+        label: '移入游离区（当前页）',
+        onClick: () => {
+          store.moveNodes(ids, store.unfiledId(store.activePage().id), Number.MAX_SAFE_INTEGER);
+        },
+      },
+      {
+        label: '移入游离区（项目全局）',
+        onClick: () => {
+          store.moveNodes(ids, 'unfiled:__global__', Number.MAX_SAFE_INTEGER);
+        },
+      },
       { separator: true },
       {
         label: many ? `删除 ${ids.length} 个节点` : '删除',
@@ -230,6 +242,18 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
         label: '新增时间轴',
         onClick: () => {
           store.addAxis(page.id);
+        },
+      },
+      {
+        label: '新增游离节点（当前页）',
+        onClick: () => {
+          store.addUnfiled(page.id);
+        },
+      },
+      {
+        label: '新增游离节点（项目全局）',
+        onClick: () => {
+          store.addGlobalUnfiled();
         },
       },
       {

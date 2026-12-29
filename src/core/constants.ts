@@ -115,3 +115,5 @@ export const ASSET_STORAGE_POLICIES = ['threshold', 'ask', 'copy', 'link'] as co
 export type AssetStoragePolicy = (typeof ASSET_STORAGE_POLICIES)[number];
 export const DEFAULT_ASSET_STORAGE_POLICY: AssetStoragePolicy = 'threshold';
 export const DEFAULT_ASSET_THRESHOLD_MB = 50;
+
+export const GLOBAL_UNFILED_ID = 'unfiled:__global__' as const;

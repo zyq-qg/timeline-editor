@@ -21,12 +21,15 @@ import {
   createToast,
   createTopbarAndStatus,
   createTopbarPopovers,
+  createUnfiledResizer,
   type PageTabsApi,
   type PanelResizerApi,
   type SearchModalApi,
   type TopbarPopoversApi,
   type TopbarStatusApi,
+  type UnfiledResizerApi,
 } from '../shell/index.ts';
+import { createUnfiledWorkbench, type UnfiledWorkbenchApi } from '../unfiled/index.ts';
 import type {
   AssetRuntimeProvider,
   ContextMenuApi,
@@ -114,6 +117,8 @@ export interface AppController {
   readonly topbarStatus: TopbarStatusApi;
   readonly topbarPopovers: TopbarPopoversApi;
   readonly panelResizer: PanelResizerApi | null;
+  readonly unfiledResizer: UnfiledResizerApi | null;
+  readonly unfiledWorkbench: UnfiledWorkbenchApi | null;
   readonly searchModal: SearchModalApi;
   readonly canvasView: CanvasViewApi;
   readonly focusKeeper: FocusKeeper;
@@ -147,6 +152,9 @@ export function createAppController(): AppController {
   const toastEl = document.getElementById('toast');
   const printPreviewEl = document.getElementById('print-preview');
   const workspaceEl = document.getElementById('workspace');
+  const workspaceCenterEl = document.getElementById('workspace-center');
+  const unfiledResizerEl = document.getElementById('unfiled-resizer');
+  const unfiledWorkbenchEl = document.getElementById('unfiled-workbench');
   const resizerEl = document.getElementById('panel-resizer');
   const panelToggleBtn = document.getElementById('btn-panel-toggle');
 
@@ -216,6 +224,8 @@ export function createAppController(): AppController {
   let topbarStatus!: TopbarStatusApi;
   let topbarPopovers!: TopbarPopoversApi;
   let panelResizer: PanelResizerApi | null = null;
+  let unfiledResizer: UnfiledResizerApi | null = null;
+  let unfiledWorkbench: UnfiledWorkbenchApi | null = null;
   let searchModal!: SearchModalApi;
   let focusKeeper!: FocusKeeper;
   let panel!: PropertyPanel;
@@ -567,8 +577,15 @@ export function createAppController(): AppController {
     workspaceEl && resizerEl && panelToggleBtn
       ? createPanelResizer(workspaceEl, resizerEl, panelToggleBtn, panelEl)
       : null;
+  unfiledResizer =
+    workspaceCenterEl && unfiledResizerEl && unfiledWorkbenchEl
+      ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledWorkbenchEl)
+      : null;
   searchModal = createSearchModal(store, (nodeId) => {
-    gotoNode(store, canvasView, nodeId);
+    if (!gotoNode(store, canvasView, nodeId)) {
+      store.select(nodeId);
+    }
+    unfiledWorkbench?.revealNode(nodeId);
   });
   canvasView = createCanvasView({
     canvasEl,
@@ -576,10 +593,58 @@ export function createAppController(): AppController {
     store,
     assets,
     hooks,
+    externalDnd: {
+      onExternalDragOver: (clientX, clientY) => {
+        if (!unfiledWorkbenchEl || !unfiledWorkbench) return false;
+        const rect = unfiledWorkbenchEl.getBoundingClientRect();
+        const over = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+        unfiledWorkbench.setDropHover(over, clientX, clientY);
+        return over;
+      },
+      onExternalDrop: (nodeIds, clientX, clientY) => {
+        if (!unfiledWorkbench) return false;
+        return unfiledWorkbench.acceptProjectDrop(nodeIds, clientX, clientY);
+      },
+      onExternalDragEnd: () => {
+        unfiledWorkbench?.clearDropHighlight();
+      },
+    },
     onZoomChange: () => {
       topbarStatus.render(lastInfo);
     },
   });
+  unfiledWorkbench = unfiledWorkbenchEl
+    ? createUnfiledWorkbench({
+        workbenchEl: unfiledWorkbenchEl,
+        canvasEl,
+        store,
+        assets,
+        rename: canvasView.rename,
+        resizer: unfiledResizer,
+        hooks,
+        onCrossDropToCanvas: (nodeId, clientX, clientY) => {
+          const hit = document.elementFromPoint(clientX, clientY);
+          const targetNodeEl = hit instanceof Element ? hit.closest<HTMLElement>('li.node[data-node-id]') : null;
+          if (targetNodeEl && canvasEl.contains(targetNodeEl)) {
+            const targetId = targetNodeEl.dataset.nodeId;
+            if (targetId && targetId !== nodeId) {
+              const loc = store.locate(targetId);
+              if (loc) {
+                const containerId = loc.parentId || loc.axisId;
+                if (containerId) {
+                  return store.moveNode(nodeId, containerId, loc.index + 1);
+                }
+              }
+            }
+          }
+          const axisEl = hit instanceof Element ? hit.closest<HTMLElement>('.axis[data-axis-id]') : null;
+          const axisId = axisEl?.dataset.axisId || store.activePage().axes[0]?.id;
+          if (!axisId) return false;
+          const list = store.containerList(axisId);
+          return store.moveNode(nodeId, axisId, list ? list.length : 0);
+        },
+      })
+    : null;
   focusKeeper = createFocusKeeper(panelEl, canvasEl, store);
   panel = createPropertyPanel({
     panelEl,
@@ -606,8 +671,10 @@ export function createAppController(): AppController {
 
     if (nextInfo.origin === 'panel' && nextInfo.nodeId && nextInfo.field !== 'color') {
       const patched = canvasView.patchNode(nextInfo.nodeId);
-      if (!patched) {
+      const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
+      if (!patched && !patchedUnfiled) {
         canvasView.renderFull();
+        unfiledWorkbench?.render();
       }
       topbarStatus.render(nextInfo);
       focusKeeper.syncTypingHint();
@@ -619,6 +686,7 @@ export function createAppController(): AppController {
 
     if (nextInfo.origin === 'select') {
       canvasView.syncSelectionClasses();
+      unfiledWorkbench?.syncSelectionClasses();
       topbarStatus.render(nextInfo);
       const snap = focusKeeper.capture();
       panel.render();
@@ -631,6 +699,7 @@ export function createAppController(): AppController {
     }
 
     canvasView.renderFull();
+    unfiledWorkbench?.render();
     tabs.render();
     topbarStatus.render(nextInfo);
 
@@ -930,6 +999,8 @@ export function createAppController(): AppController {
     for (const off of unbinders) off();
     topbarPopovers.destroy();
     panelResizer?.destroy();
+    unfiledWorkbench?.destroy();
+    unfiledResizer?.destroy();
     tabs.destroy?.();
     topbarStatus.destroy?.();
     keyboardPaste.destroy();
@@ -953,6 +1024,8 @@ export function createAppController(): AppController {
     topbarStatus,
     topbarPopovers,
     panelResizer,
+    unfiledResizer,
+    unfiledWorkbench,
     searchModal,
     canvasView,
     focusKeeper,
