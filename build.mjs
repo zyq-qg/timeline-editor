@@ -34,5 +34,10 @@ for (const cssName of ['app.css', 'print.css']) {
   }
 }
 
+const manifestSrc = path.join(__dirname, 'src/manifest.webmanifest');
+if (fs.existsSync(manifestSrc)) {
+  fs.copyFileSync(manifestSrc, path.join(distDir, 'manifest.webmanifest'));
+}
+
 const outBytes = fs.statSync(path.join(distDir, 'app.js')).size;
 console.log(`Built dist/app.js (${(outBytes / 1024).toFixed(1)} KB)`);

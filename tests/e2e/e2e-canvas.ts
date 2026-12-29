@@ -1831,6 +1831,45 @@ async function runUnfiledSection(
     assert.strictEqual(res.clonedHasMedia, true, '克隆回新项目应同步复制图片字节');
     assert.strictEqual(res.clonedChildCount, 1, '克隆回新项目应保留子节点树');
   });
+
+  await suite.check('移动端窄屏（390x844）底部胶囊条切换画布/游离区/属性抽屉及节点 ⋯ 按钮可点击', async () => {
+    await page.call('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await nextFrames(page);
+    const mobile = await page.evaluate<{
+      dockVisible: boolean;
+      hasMoreBtn: boolean;
+      panelActive: boolean;
+      unfiledActive: boolean;
+      manifestCount: number;
+    }>(`
+      const dock = document.getElementById('mobile-dock');
+      const dockVisible = Boolean(dock && getComputedStyle(dock).display !== 'none');
+      const hasMoreBtn = Boolean(document.querySelector('.node-more-btn'));
+      dock?.querySelector('[data-mobile-view="panel"]')?.click();
+      const panelActive = document.body.classList.contains('mobile-view-panel');
+      dock?.querySelector('[data-mobile-view="unfiled"]')?.click();
+      const unfiledActive = document.body.classList.contains('mobile-view-unfiled');
+      dock?.querySelector('[data-mobile-view="canvas"]')?.click();
+      const manifestCount = document.querySelectorAll('link[rel="manifest"]').length;
+      return { dockVisible, hasMoreBtn, panelActive, unfiledActive, manifestCount };
+    `);
+    await page.call('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    assert.strictEqual(mobile.dockVisible, true, '窄屏下应显示底部切换胶囊条');
+    assert.strictEqual(mobile.hasMoreBtn, true, '节点卡片应包含触屏 ⋯ 操作按钮');
+    assert.strictEqual(mobile.panelActive, true);
+    assert.strictEqual(mobile.unfiledActive, true);
+    assert.strictEqual(mobile.manifestCount, 0, 'file:// 离线模式下不得挂载 manifest 避免 CORS 报错');
+  });
 }
 
 async function main(): Promise<void> {

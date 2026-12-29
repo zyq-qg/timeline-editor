@@ -457,23 +457,136 @@ export function attachCanvasDnd(
     }
   }
 
+  // 触屏 Pointer Events 长按（280ms）起拖支持（桌面鼠标仍走原生 dragstart 零延迟拖拽）
+  const TOUCH_HOLD_MS = 280;
+  let touchTimer: ReturnType<typeof setTimeout> | null = null;
+  let touchPointerId: number | null = null;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchDragging = false;
+  let touchNodeId: string | null = null;
+
+  function cancelTouchHold(): void {
+    if (touchTimer !== null) {
+      clearTimeout(touchTimer);
+      touchTimer = null;
+    }
+  }
+
+  function clearTouchDrag(): void {
+    cancelTouchHold();
+    if (touchDragging) {
+      clearDragging();
+      external?.onExternalDragEnd?.();
+    }
+    touchDragging = false;
+    touchPointerId = null;
+    touchNodeId = null;
+  }
+
+  function onTouchPointerDown(event: PointerEvent): void {
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+    if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, .node-toggle')) {
+      return;
+    }
+    const li = closestWithData(event.target, 'nodeId');
+    const nodeId = li?.dataset.nodeId;
+    if (!li || !nodeId) return;
+    touchPointerId = event.pointerId;
+    touchNodeId = nodeId;
+    touchStartX = event.clientX;
+    touchStartY = event.clientY;
+    cancelTouchHold();
+    touchTimer = setTimeout(() => {
+      touchTimer = null;
+      if (!touchNodeId) return;
+      touchDragging = true;
+      draggingId = touchNodeId;
+      const selected = store.selectedIds();
+      draggingIds = selected.includes(touchNodeId) ? selected : [touchNodeId];
+      for (const id of draggingIds) {
+        const item = canvasEl.querySelector<HTMLElement>(`li.node[data-node-id="${escapeAttrValue(id)}"]`);
+        if (item) directCardOf(item).classList.add('dragging');
+      }
+      canvasEl.classList.add('drag-active');
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        /* 无震动支持 */
+      }
+    }, TOUCH_HOLD_MS);
+  }
+
+  function onTouchPointerMove(event: PointerEvent): void {
+    if (touchPointerId === null || event.pointerId !== touchPointerId) return;
+    if (!touchDragging) {
+      if (Math.hypot(event.clientX - touchStartX, event.clientY - touchStartY) > 10) {
+        clearTouchDrag();
+      }
+      return;
+    }
+    event.preventDefault();
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    if (hit && !canvasEl.contains(hit) && external?.onExternalDragOver?.(event.clientX, event.clientY)) {
+      clearMarker();
+      return;
+    }
+    external?.onExternalDragEnd?.();
+    const fakeEvent = {
+      target: hit ?? event.target,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      altKey: false,
+    } as unknown as DragEvent;
+    const candidate = candidateAt(fakeEvent);
+    if (candidate) showMarker(candidate);
+    else clearMarker();
+  }
+
+  function onTouchPointerUp(event: PointerEvent): void {
+    if (touchPointerId === null || event.pointerId !== touchPointerId) return;
+    if (!touchDragging) {
+      clearTouchDrag();
+      return;
+    }
+    const ids = draggingIds.slice();
+    const target = marker;
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    clearTouchDrag();
+    if (hit && !canvasEl.contains(hit) && external?.onExternalDrop?.(ids, event.clientX, event.clientY)) {
+      return;
+    }
+    if (target) {
+      store.moveNodes(ids, target.containerId, target.index);
+    }
+  }
+
   canvasEl.addEventListener('dragstart', onDragStart);
   canvasEl.addEventListener('dragend', onDragEnd);
   canvasEl.addEventListener('dragover', onDragOver);
   canvasEl.addEventListener('dragleave', onDragLeave);
   canvasEl.addEventListener('drop', onDrop);
+  canvasEl.addEventListener('pointerdown', onTouchPointerDown);
+  canvasEl.addEventListener('pointermove', onTouchPointerMove, { passive: false });
+  canvasEl.addEventListener('pointerup', onTouchPointerUp);
+  canvasEl.addEventListener('pointercancel', clearTouchDrag);
   window.addEventListener('dragover', onWindowDragOverExternal);
   window.addEventListener('drop', onWindowDropExternal);
 
   return () => {
     stopAutoScroll();
     clearAxisDragging();
+    clearTouchDrag();
     clearDragging();
     canvasEl.removeEventListener('dragstart', onDragStart);
     canvasEl.removeEventListener('dragend', onDragEnd);
     canvasEl.removeEventListener('dragover', onDragOver);
     canvasEl.removeEventListener('dragleave', onDragLeave);
     canvasEl.removeEventListener('drop', onDrop);
+    canvasEl.removeEventListener('pointerdown', onTouchPointerDown);
+    canvasEl.removeEventListener('pointermove', onTouchPointerMove);
+    canvasEl.removeEventListener('pointerup', onTouchPointerUp);
+    canvasEl.removeEventListener('pointercancel', clearTouchDrag);
     window.removeEventListener('dragover', onWindowDragOverExternal);
     window.removeEventListener('drop', onWindowDropExternal);
   };

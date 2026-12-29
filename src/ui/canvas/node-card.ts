@@ -306,6 +306,23 @@ export function buildNodeCard(
     [
       depth === 0 ? h('span', { class: 'node-anchor' }) : null,
       h(
+        'button',
+        {
+          class: 'node-more-btn',
+          type: 'button',
+          title: '更多操作',
+          'aria-label': '节点更多操作',
+          onclick: (event: MouseEvent) => {
+            event.stopPropagation();
+            if (!store.selection.nodeIds.includes(nodeId)) {
+              store.select(nodeId);
+            }
+            ctx.hooks.onOpenNodeContextMenu(event, nodeId);
+          },
+        },
+        '⋯'
+      ),
+      h(
         'div',
         {
           class: `node-title${node.title ? '' : ' is-empty'}`,

@@ -12315,12 +12315,57 @@ ${annotation}` : annotation;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? target.clientWidth : 1;
       target.scrollLeft += delta * unit;
     }
+    let pinchStartDist = 0;
+    let pinchStartScale = 1;
+    let pinchAnchorX = 0;
+    let pinchAnchorY = 0;
+    function touchDist(t1, t2) {
+      return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    }
+    function onTouchStart(ev) {
+      if (ev.touches.length === 2) {
+        const t1 = ev.touches[0];
+        const t2 = ev.touches[1];
+        pinchStartDist = touchDist(t1, t2);
+        pinchStartScale = scale;
+        const rect = canvasEl.getBoundingClientRect();
+        const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+        const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+        pinchAnchorX = (canvasEl.scrollLeft + midX) / scale;
+        pinchAnchorY = (canvasEl.scrollTop + midY) / scale;
+      }
+    }
+    function onTouchMove(ev) {
+      if (ev.touches.length !== 2 || pinchStartDist <= 0) return;
+      ev.preventDefault();
+      const t1 = ev.touches[0];
+      const t2 = ev.touches[1];
+      const nextScale = set2(pinchStartScale * (touchDist(t1, t2) / pinchStartDist));
+      const rect = canvasEl.getBoundingClientRect();
+      const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+      const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      canvasEl.scrollLeft = Math.max(0, pinchAnchorX * nextScale - midX);
+      canvasEl.scrollTop = Math.max(0, pinchAnchorY * nextScale - midY);
+    }
+    function onTouchEnd(ev) {
+      if (ev.touches.length < 2) {
+        pinchStartDist = 0;
+      }
+    }
     canvasEl.addEventListener("wheel", altWheelToHorizontal, { passive: false });
     panelEl?.addEventListener("wheel", altWheelToHorizontal, { passive: false });
+    canvasEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    canvasEl.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvasEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    canvasEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     syncSizer();
     function destroy() {
       canvasEl.removeEventListener("wheel", altWheelToHorizontal);
       panelEl?.removeEventListener("wheel", altWheelToHorizontal);
+      canvasEl.removeEventListener("touchstart", onTouchStart);
+      canvasEl.removeEventListener("touchmove", onTouchMove);
+      canvasEl.removeEventListener("touchend", onTouchEnd);
+      canvasEl.removeEventListener("touchcancel", onTouchEnd);
     }
     return {
       get: get2,
@@ -13223,6 +13268,23 @@ ${annotation}` : annotation;
       [
         depth === 0 ? h("span", { class: "node-anchor" }) : null,
         h(
+          "button",
+          {
+            class: "node-more-btn",
+            type: "button",
+            title: "更多操作",
+            "aria-label": "节点更多操作",
+            onclick: (event) => {
+              event.stopPropagation();
+              if (!store.selection.nodeIds.includes(nodeId)) {
+                store.select(nodeId);
+              }
+              ctx.hooks.onOpenNodeContextMenu(event, nodeId);
+            }
+          },
+          "⋯"
+        ),
+        h(
           "div",
           {
             class: `node-title${node.title ? "" : " is-empty"}`,
@@ -13716,22 +13778,127 @@ ${annotation}` : annotation;
         external.onExternalDragEnd?.();
       }
     }
+    const TOUCH_HOLD_MS = 280;
+    let touchTimer = null;
+    let touchPointerId = null;
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchDragging = false;
+    let touchNodeId = null;
+    function cancelTouchHold() {
+      if (touchTimer !== null) {
+        clearTimeout(touchTimer);
+        touchTimer = null;
+      }
+    }
+    function clearTouchDrag() {
+      cancelTouchHold();
+      if (touchDragging) {
+        clearDragging();
+        external?.onExternalDragEnd?.();
+      }
+      touchDragging = false;
+      touchPointerId = null;
+      touchNodeId = null;
+    }
+    function onTouchPointerDown(event) {
+      if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+      if (event.target instanceof Element && event.target.closest("button, a, input, textarea, select, .node-toggle")) {
+        return;
+      }
+      const li = closestWithData(event.target, "nodeId");
+      const nodeId = li?.dataset.nodeId;
+      if (!li || !nodeId) return;
+      touchPointerId = event.pointerId;
+      touchNodeId = nodeId;
+      touchStartX = event.clientX;
+      touchStartY = event.clientY;
+      cancelTouchHold();
+      touchTimer = setTimeout(() => {
+        touchTimer = null;
+        if (!touchNodeId) return;
+        touchDragging = true;
+        draggingId = touchNodeId;
+        const selected = store.selectedIds();
+        draggingIds = selected.includes(touchNodeId) ? selected : [touchNodeId];
+        for (const id of draggingIds) {
+          const item = canvasEl.querySelector(`li.node[data-node-id="${escapeAttrValue2(id)}"]`);
+          if (item) directCardOf3(item).classList.add("dragging");
+        }
+        canvasEl.classList.add("drag-active");
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+        }
+      }, TOUCH_HOLD_MS);
+    }
+    function onTouchPointerMove(event) {
+      if (touchPointerId === null || event.pointerId !== touchPointerId) return;
+      if (!touchDragging) {
+        if (Math.hypot(event.clientX - touchStartX, event.clientY - touchStartY) > 10) {
+          clearTouchDrag();
+        }
+        return;
+      }
+      event.preventDefault();
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      if (hit && !canvasEl.contains(hit) && external?.onExternalDragOver?.(event.clientX, event.clientY)) {
+        clearMarker();
+        return;
+      }
+      external?.onExternalDragEnd?.();
+      const fakeEvent = {
+        target: hit ?? event.target,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        altKey: false
+      };
+      const candidate = candidateAt(fakeEvent);
+      if (candidate) showMarker(candidate);
+      else clearMarker();
+    }
+    function onTouchPointerUp(event) {
+      if (touchPointerId === null || event.pointerId !== touchPointerId) return;
+      if (!touchDragging) {
+        clearTouchDrag();
+        return;
+      }
+      const ids = draggingIds.slice();
+      const target = marker;
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      clearTouchDrag();
+      if (hit && !canvasEl.contains(hit) && external?.onExternalDrop?.(ids, event.clientX, event.clientY)) {
+        return;
+      }
+      if (target) {
+        store.moveNodes(ids, target.containerId, target.index);
+      }
+    }
     canvasEl.addEventListener("dragstart", onDragStart);
     canvasEl.addEventListener("dragend", onDragEnd);
     canvasEl.addEventListener("dragover", onDragOver);
     canvasEl.addEventListener("dragleave", onDragLeave);
     canvasEl.addEventListener("drop", onDrop);
+    canvasEl.addEventListener("pointerdown", onTouchPointerDown);
+    canvasEl.addEventListener("pointermove", onTouchPointerMove, { passive: false });
+    canvasEl.addEventListener("pointerup", onTouchPointerUp);
+    canvasEl.addEventListener("pointercancel", clearTouchDrag);
     window.addEventListener("dragover", onWindowDragOverExternal);
     window.addEventListener("drop", onWindowDropExternal);
     return () => {
       stopAutoScroll();
       clearAxisDragging();
+      clearTouchDrag();
       clearDragging();
       canvasEl.removeEventListener("dragstart", onDragStart);
       canvasEl.removeEventListener("dragend", onDragEnd);
       canvasEl.removeEventListener("dragover", onDragOver);
       canvasEl.removeEventListener("dragleave", onDragLeave);
       canvasEl.removeEventListener("drop", onDrop);
+      canvasEl.removeEventListener("pointerdown", onTouchPointerDown);
+      canvasEl.removeEventListener("pointermove", onTouchPointerMove);
+      canvasEl.removeEventListener("pointerup", onTouchPointerUp);
+      canvasEl.removeEventListener("pointercancel", clearTouchDrag);
       window.removeEventListener("dragover", onWindowDragOverExternal);
       window.removeEventListener("drop", onWindowDropExternal);
     };
@@ -30031,10 +30198,41 @@ ${annotation}` : annotation;
   // src/app.ts
   enablePatches();
   window.TLCore = core_exports;
+  function mountMobileDock() {
+    const dock = document.getElementById("mobile-dock");
+    if (!dock) return;
+    const buttons = Array.from(dock.querySelectorAll("[data-mobile-view]"));
+    const setView = (view) => {
+      document.body.classList.remove("mobile-view-canvas", "mobile-view-unfiled", "mobile-view-panel");
+      document.body.classList.add(`mobile-view-${view}`);
+      for (const btn of buttons) {
+        btn.classList.toggle("is-active", btn.dataset.mobileView === view);
+      }
+    };
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => {
+        const v = btn.dataset.mobileView;
+        if (v === "canvas" || v === "unfiled" || v === "panel") {
+          setView(v);
+        }
+      });
+    }
+  }
+  function mountLanManifestIfServed() {
+    if (location.protocol !== "http:" && location.protocol !== "https:") return;
+    if (!document.querySelector('meta[name="tl-lan-server"]')) return;
+    if (document.querySelector('link[rel="manifest"]')) return;
+    const link2 = document.createElement("link");
+    link2.rel = "manifest";
+    link2.href = "manifest.webmanifest";
+    document.head.appendChild(link2);
+  }
   function bootstrapApp() {
     if (typeof document === "undefined" || !document.getElementById("canvas")) {
       return null;
     }
+    mountLanManifestIfServed();
+    mountMobileDock();
     const controller = createAppController();
     const installed = installFeatures(controller);
     const tlGlobal = {

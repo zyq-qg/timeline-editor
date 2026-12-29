@@ -132,8 +132,55 @@ export function createZoomController(
     target.scrollLeft += delta * unit;
   }
 
+  // 双指捏合缩放（Touch Events，以双指中心点为视口锚点补偿滚动位置）
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let pinchAnchorX = 0;
+  let pinchAnchorY = 0;
+
+  function touchDist(t1: Touch, t2: Touch): number {
+    return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+  }
+
+  function onTouchStart(ev: TouchEvent): void {
+    if (ev.touches.length === 2) {
+      const t1 = ev.touches[0]!;
+      const t2 = ev.touches[1]!;
+      pinchStartDist = touchDist(t1, t2);
+      pinchStartScale = scale;
+      const rect = canvasEl.getBoundingClientRect();
+      const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+      const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      pinchAnchorX = (canvasEl.scrollLeft + midX) / scale;
+      pinchAnchorY = (canvasEl.scrollTop + midY) / scale;
+    }
+  }
+
+  function onTouchMove(ev: TouchEvent): void {
+    if (ev.touches.length !== 2 || pinchStartDist <= 0) return;
+    ev.preventDefault();
+    const t1 = ev.touches[0]!;
+    const t2 = ev.touches[1]!;
+    const nextScale = set(pinchStartScale * (touchDist(t1, t2) / pinchStartDist));
+    const rect = canvasEl.getBoundingClientRect();
+    const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+    const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+    canvasEl.scrollLeft = Math.max(0, pinchAnchorX * nextScale - midX);
+    canvasEl.scrollTop = Math.max(0, pinchAnchorY * nextScale - midY);
+  }
+
+  function onTouchEnd(ev: TouchEvent): void {
+    if (ev.touches.length < 2) {
+      pinchStartDist = 0;
+    }
+  }
+
   canvasEl.addEventListener('wheel', altWheelToHorizontal, { passive: false });
   panelEl?.addEventListener('wheel', altWheelToHorizontal, { passive: false });
+  canvasEl.addEventListener('touchstart', onTouchStart, { passive: true });
+  canvasEl.addEventListener('touchmove', onTouchMove, { passive: false });
+  canvasEl.addEventListener('touchend', onTouchEnd, { passive: true });
+  canvasEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
   // 初始化缩放层与 data-scale 属性
   syncSizer();
@@ -141,6 +188,10 @@ export function createZoomController(
   function destroy(): void {
     canvasEl.removeEventListener('wheel', altWheelToHorizontal);
     panelEl?.removeEventListener('wheel', altWheelToHorizontal);
+    canvasEl.removeEventListener('touchstart', onTouchStart);
+    canvasEl.removeEventListener('touchmove', onTouchMove);
+    canvasEl.removeEventListener('touchend', onTouchEnd);
+    canvasEl.removeEventListener('touchcancel', onTouchEnd);
   }
 
   return {

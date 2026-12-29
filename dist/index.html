@@ -189,6 +189,13 @@
     </div>
   </footer>
 
+  <!-- 移动端/窄屏底部快捷切换胶囊条（仅 <= 820px 显示） -->
+  <nav class="mobile-dock" id="mobile-dock" aria-label="移动端视图切换">
+    <button class="mobile-dock-btn is-active" type="button" data-mobile-view="canvas">画布</button>
+    <button class="mobile-dock-btn" type="button" data-mobile-view="unfiled">游离区</button>
+    <button class="mobile-dock-btn" type="button" data-mobile-view="panel">属性</button>
+  </nav>
+
   <!-- 打印视图：平时隐藏，生成后覆盖整个窗口 -->
   <section class="print-preview" id="print-preview" hidden>
     <div class="print-toolbar">
