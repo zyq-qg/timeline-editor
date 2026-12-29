@@ -1832,7 +1832,81 @@ async function runUnfiledSection(
     assert.strictEqual(res.clonedChildCount, 1, '克隆回新项目应保留子节点树');
   });
 
-  await suite.check('移动端窄屏（390x844）底部胶囊条切换画布/游离区/属性抽屉及节点 ⋯ 按钮可点击', async () => {
+  await suite.check('v2.1.0 三套外观切换、空白轴新手引导、顶栏单击改项目名、拉框多选与移动端（390px）零溢出适配', async () => {
+    // 1. 空白轴引导卡点击创建首个节点 & 顶栏单击改项目名
+    const uxRes = await page.evaluate<{
+      nodeAfterEmptyBtn: number;
+      renamedTitle: string;
+      dirtyDotActive: boolean;
+      warmAppearance: string;
+      darkAppearance: string;
+      gridEnabled: boolean;
+    }>(`
+      TL.store.reset();
+      const emptyBtn = document.querySelector('.axis-empty-btn');
+      emptyBtn?.click();
+      const nodeAfterEmptyBtn = TL.store.nodeCount();
+
+      // 单击顶栏项目名就地重命名
+      const pname = document.getElementById('project-name');
+      pname?.click();
+      const inp = pname?.querySelector('input');
+      if (inp) {
+        inp.value = '我的故事板项目';
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }
+      const renamedTitle = TL.store.project.meta.title;
+      const dirtyDotActive = Boolean(document.getElementById('project-dirty-dot')?.classList.contains('is-dirty'));
+
+      // 切换暖纸 / 深色外观与画布点阵，最后还原为浅色
+      document.querySelector('#view-menu-popover [data-appearance-opt="warm"]')?.click();
+      const warmAppearance = document.documentElement.dataset.appearance || '';
+      document.querySelector('#view-menu-popover [data-appearance-opt="dark"]')?.click();
+      const darkAppearance = document.documentElement.dataset.appearance || '';
+      document.getElementById('btn-canvas-grid-toggle')?.click();
+      const gridEnabled = document.body.classList.contains('has-canvas-grid');
+      document.getElementById('btn-canvas-grid-toggle')?.click();
+      document.querySelector('#view-menu-popover [data-appearance-opt="light"]')?.click();
+
+      return { nodeAfterEmptyBtn, renamedTitle, dirtyDotActive, warmAppearance, darkAppearance, gridEnabled };
+    `);
+    assert.strictEqual(uxRes.nodeAfterEmptyBtn, 1, '点击空白轴引导按钮应直接创建首个节点');
+    assert.strictEqual(uxRes.renamedTitle, '我的故事板项目', '单击顶栏项目名应支持就地改名');
+    assert.strictEqual(uxRes.dirtyDotActive, true, '修改后顶栏保存状态圆点应标亮为未保存态');
+    assert.strictEqual(uxRes.warmAppearance, 'warm');
+    assert.strictEqual(uxRes.darkAppearance, 'dark');
+    assert.strictEqual(uxRes.gridEnabled, true);
+
+    // 2. 画布空白处鼠标拉框多选两个节点
+    await page.evaluate(`
+      const ax = TL.store.activePage().axes[0].id;
+      TL.store.addNodeToAxis(ax);
+      TL.store.select(null);
+      return true;
+    `);
+    await nextFrames(page);
+    const box = await page.evaluate<{ x1: number; y1: number; x2: number; y2: number }>(`
+      const cards = Array.from(document.querySelectorAll('.node-card'));
+      const r0 = cards[0].getBoundingClientRect();
+      const r1 = cards[1].getBoundingClientRect();
+      return {
+        x1: Math.min(r0.left, r1.left) - 18,
+        y1: Math.min(r0.top, r1.top) - 18,
+        x2: Math.max(r0.right, r1.right) + 18,
+        y2: Math.max(r0.bottom, r1.bottom) + 18,
+      };
+    `);
+    await page.evaluate(`
+      const canvas = document.getElementById('canvas');
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: ${box.x1}, clientY: ${box.y1}, bubbles: true }));
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: ${box.x2}, clientY: ${box.y2}, bubbles: true }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: ${box.x2}, clientY: ${box.y2}, bubbles: true }));
+      return true;
+    `);
+    const marqueeSelected = await page.evaluate<number>('return TL.store.selectedIds().length;');
+    assert.strictEqual(marqueeSelected, 2, '鼠标拉框应一次性多选框内全部节点');
+
+    // 3. 移动端窄屏（390x844）顶栏零横向溢出、⋯ 更多菜单、遮罩收起与底部胶囊条
     await page.call('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,
@@ -1843,20 +1917,44 @@ async function runUnfiledSection(
     const mobile = await page.evaluate<{
       dockVisible: boolean;
       hasMoreBtn: boolean;
+      topbarNoOverflow: boolean;
+      mobileMoreVisible: boolean;
+      morePopoverOpened: boolean;
       panelActive: boolean;
+      closedByBackdrop: boolean;
       unfiledActive: boolean;
       manifestCount: number;
     }>(`
+      const topbar = document.getElementById('topbar');
+      const topbarNoOverflow = Boolean(topbar && topbar.scrollWidth <= topbar.clientWidth + 2);
+      const moreTrigger = document.getElementById('btn-mobile-more');
+      const mobileMoreVisible = Boolean(moreTrigger && getComputedStyle(moreTrigger).display !== 'none');
+      moreTrigger?.click();
+      const morePopoverOpened = !document.getElementById('mobile-more-popover')?.hidden;
+      moreTrigger?.click();
+
       const dock = document.getElementById('mobile-dock');
       const dockVisible = Boolean(dock && getComputedStyle(dock).display !== 'none');
       const hasMoreBtn = Boolean(document.querySelector('.node-more-btn'));
       dock?.querySelector('[data-mobile-view="panel"]')?.click();
       const panelActive = document.body.classList.contains('mobile-view-panel');
+      document.getElementById('mobile-backdrop')?.click();
+      const closedByBackdrop = document.body.classList.contains('mobile-view-canvas');
       dock?.querySelector('[data-mobile-view="unfiled"]')?.click();
       const unfiledActive = document.body.classList.contains('mobile-view-unfiled');
       dock?.querySelector('[data-mobile-view="canvas"]')?.click();
       const manifestCount = document.querySelectorAll('link[rel="manifest"]').length;
-      return { dockVisible, hasMoreBtn, panelActive, unfiledActive, manifestCount };
+      return {
+        dockVisible,
+        hasMoreBtn,
+        topbarNoOverflow,
+        mobileMoreVisible,
+        morePopoverOpened,
+        panelActive,
+        closedByBackdrop,
+        unfiledActive,
+        manifestCount,
+      };
     `);
     await page.call('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -1864,9 +1962,13 @@ async function runUnfiledSection(
       deviceScaleFactor: 1,
       mobile: false,
     });
+    assert.strictEqual(mobile.topbarNoOverflow, true, '手机 390px 顶栏不得出现横向溢出');
+    assert.strictEqual(mobile.mobileMoreVisible, true, '手机端应展示顶栏 ⋯ 更多菜单按钮');
+    assert.strictEqual(mobile.morePopoverOpened, true, '点击 ⋯ 应展开移动端工具弹层');
     assert.strictEqual(mobile.dockVisible, true, '窄屏下应显示底部切换胶囊条');
     assert.strictEqual(mobile.hasMoreBtn, true, '节点卡片应包含触屏 ⋯ 操作按钮');
     assert.strictEqual(mobile.panelActive, true);
+    assert.strictEqual(mobile.closedByBackdrop, true, '点击抽屉半透明遮罩应平滑收起回到画布');
     assert.strictEqual(mobile.unfiledActive, true);
     assert.strictEqual(mobile.manifestCount, 0, 'file:// 离线模式下不得挂载 manifest 避免 CORS 报错');
   });

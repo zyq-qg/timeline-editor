@@ -16,6 +16,7 @@ import {
   type NodeCardContext,
 } from './node-card.ts';
 import { createInlineRename, type InlineRenameApi } from './rename.ts';
+import { attachCanvasPanAndMarquee } from './pan-marquee.ts';
 import { createZoomController, type ZoomController } from './zoom.ts';
 
 export interface CanvasViewOptions {
@@ -89,6 +90,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
   };
 
   const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule(), opts.externalDnd);
+  const panMarquee = attachCanvasPanAndMarquee(canvasEl, store);
 
   function renderAxis(axis: Axis, orientation: ViewOrientation): HTMLElement {
     const selected = store.selection.axisId === axis.id;
@@ -102,7 +104,28 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     );
 
     if (axis.nodes.length === 0) {
-      body.appendChild(h('li', { class: 'axis-empty' }, '还没有节点'));
+      body.appendChild(
+        h('li', { class: 'axis-empty' }, [
+          h('span', { class: 'axis-empty-title' }, '还没有节点'),
+          h(
+            'button',
+            {
+              class: 'btn btn-small btn-primary axis-empty-btn',
+              type: 'button',
+              onclick: (event: MouseEvent) => {
+                event.stopPropagation();
+                store.addNodeToAxis(axis.id);
+              },
+            },
+            '＋ 新建首个节点'
+          ),
+          h(
+            'span',
+            { class: 'axis-empty-hint' },
+            '也可按 Ctrl+V 粘贴缩进文本直接建树'
+          ),
+        ])
+      );
     }
 
     const head = h(
@@ -814,6 +837,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
   }
 
   function onBlankClick(event: MouseEvent): void {
+    if (panMarquee.recentlyDragged) return;
     if (event.target instanceof Element) {
       if (event.target.closest('.node-card, .axis-head, button, a, input, textarea, select')) {
         return;
@@ -837,6 +861,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
   function destroy(): void {
     rename.cancelActive();
+    panMarquee.destroy();
     detachDnd();
     connectors.destroy();
     zoom.destroy();

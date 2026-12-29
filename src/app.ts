@@ -11,6 +11,8 @@ function mountMobileDock(): void {
   const dock = document.getElementById('mobile-dock');
   if (!dock) return;
   const buttons = Array.from(dock.querySelectorAll<HTMLButtonElement>('[data-mobile-view]'));
+  const backdrop = document.getElementById('mobile-backdrop');
+  const closeBtn = document.getElementById('btn-mobile-drawer-close');
   const setView = (view: 'canvas' | 'unfiled' | 'panel'): void => {
     document.body.classList.remove('mobile-view-canvas', 'mobile-view-unfiled', 'mobile-view-panel');
     document.body.classList.add(`mobile-view-${view}`);
@@ -26,6 +28,8 @@ function mountMobileDock(): void {
       }
     });
   }
+  backdrop?.addEventListener('click', () => setView('canvas'));
+  closeBtn?.addEventListener('click', () => setView('canvas'));
 }
 
 function mountLanManifestIfServed(): void {

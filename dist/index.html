@@ -11,7 +11,10 @@
   <header class="topbar" id="topbar">
     <div class="topbar-group topbar-start">
       <button class="btn topbar-menu-btn" type="button" id="btn-file-menu" aria-haspopup="true" aria-expanded="false" title="文件与项目操作">文件<span class="caret" aria-hidden="true">▾</span></button>
-      <span class="project-name" id="project-name">未命名项目</span>
+      <span class="project-name-wrap">
+        <span class="project-dirty-dot" id="project-dirty-dot" aria-hidden="true" title="已保存"></span>
+        <span class="project-name" id="project-name" tabindex="0" title="点击直接修改项目名称">未命名项目</span>
+      </span>
       <button class="btn topbar-save-btn" type="button" id="btn-save" title="保存（Ctrl+S）">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 2.5h8.2L13.5 4.8V13a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8Z"/>
@@ -90,8 +93,43 @@
         </svg>
       </button>
       <button class="btn topbar-collab-btn" type="button" id="btn-collab" hidden title="局域网扫码协作与在线设备">协作</button>
+      <button class="btn topbar-icon-btn topbar-mobile-more-btn" type="button" id="btn-mobile-more" aria-haspopup="true" aria-expanded="false" title="更多视图与工具" aria-label="更多功能">⋯</button>
     </div>
   </header>
+
+  <div class="topbar-popover popover-mobile-more" id="mobile-more-popover" role="dialog" aria-label="更多工具" hidden>
+    <div class="popover-section">
+      <span class="popover-section-label">排列方向</span>
+      <span class="seg seg-full" role="group" aria-label="移动端视图方向">
+        <button class="seg-btn" type="button" data-mobile-action="view-vertical">纵向</button>
+        <button class="seg-btn" type="button" data-mobile-action="view-horizontal">横向</button>
+        <button class="seg-btn" type="button" data-mobile-action="view-fishbone">鱼骨图</button>
+      </span>
+    </div>
+    <div class="popover-section">
+      <span class="popover-section-label">界面外观</span>
+      <span class="seg seg-full" role="group" aria-label="移动端界面外观">
+        <button class="seg-btn" type="button" data-appearance-opt="light">浅色</button>
+        <button class="seg-btn" type="button" data-appearance-opt="warm">暖纸</button>
+        <button class="seg-btn" type="button" data-appearance-opt="dark">深色</button>
+      </span>
+    </div>
+    <div class="popover-section">
+      <span class="popover-section-label">缩放</span>
+      <span class="seg seg-full" role="group" aria-label="移动端缩放">
+        <button class="seg-btn" type="button" data-mobile-action="zoom-out">－ 缩小</button>
+        <button class="seg-btn" type="button" data-mobile-action="zoom-reset">100%</button>
+        <button class="seg-btn" type="button" data-mobile-action="zoom-in">＋ 放大</button>
+        <button class="seg-btn" type="button" data-mobile-action="zoom-fit">适应</button>
+      </span>
+    </div>
+    <div class="popover-sep" role="separator"></div>
+    <button class="popover-item" type="button" data-mobile-action="search"><span class="popover-label">全文搜索…</span></button>
+    <button class="popover-item" type="button" data-mobile-action="favorites"><span class="popover-label">已收藏的时间轴…</span></button>
+    <button class="popover-item" type="button" data-mobile-action="theme"><span class="popover-label">节点配色主题…</span></button>
+    <button class="popover-item" type="button" data-mobile-action="settings"><span class="popover-label">应用设置…</span></button>
+    <button class="popover-item" type="button" data-mobile-action="help"><span class="popover-label">功能帮助与快捷键…</span></button>
+  </div>
 
   <div class="topbar-popover popover-menu" id="file-menu-popover" role="menu" aria-label="文件菜单" hidden>
     <button class="popover-item" type="button" role="menuitem" id="btn-new" title="新建项目（Ctrl+Shift+P）"><span class="popover-label">新建项目</span><span class="popover-shortcut" data-sc="project.new">Ctrl+Shift+P</span></button>
@@ -155,6 +193,19 @@
         <span class="popover-arrow" aria-hidden="true">▸</span>
       </span>
     </button>
+    <div class="popover-sep" role="separator"></div>
+    <div class="popover-section">
+      <span class="popover-section-label">界面外观</span>
+      <span class="seg seg-full" role="group" aria-label="界面外观">
+        <button class="seg-btn" type="button" data-appearance-opt="light">浅色</button>
+        <button class="seg-btn" type="button" data-appearance-opt="warm">暖纸</button>
+        <button class="seg-btn" type="button" data-appearance-opt="dark">深色</button>
+      </span>
+    </div>
+    <button class="popover-item" type="button" role="menuitemcheckbox" aria-checked="false" id="btn-canvas-grid-toggle">
+      <span class="popover-label">画布背景点阵</span>
+      <span class="popover-check" id="canvas-grid-check-mark" aria-hidden="true">✓</span>
+    </button>
   </div>
 
   <div class="topbar-popover popover-favorites" id="favorites-popover" role="dialog" aria-label="已收藏的时间轴" hidden></div>
@@ -168,6 +219,7 @@
   <nav class="page-tabs" id="page-tabs" aria-label="页面"></nav>
 
   <main class="workspace" id="workspace">
+    <div class="mobile-drawer-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
     <div class="workspace-center" id="workspace-center">
       <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
       <div class="unfiled-resizer" id="unfiled-resizer" role="separator" aria-orientation="horizontal" aria-label="调节游离节点工作区高度" tabindex="0"></div>
@@ -179,6 +231,7 @@
       </button>
     </div>
     <aside class="panel" id="panel" aria-label="属性"></aside>
+    <button class="mobile-drawer-close" id="btn-mobile-drawer-close" type="button" title="收起抽屉" aria-label="收起抽屉">×</button>
   </main>
 
   <footer class="statusbar">

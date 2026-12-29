@@ -1,6 +1,6 @@
 {
   "name": "timeline-edit",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "private": true,
   "description": "多时间轴图文故事板编排工具（离线单页，支持 file:// 直接打开）",
   "type": "module",

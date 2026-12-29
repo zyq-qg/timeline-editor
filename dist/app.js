@@ -14216,6 +14216,182 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/ui/canvas/pan-marquee.ts
+  function isEditableElement(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.isContentEditable) return true;
+    const tag2 = el.tagName;
+    return tag2 === "INPUT" || tag2 === "TEXTAREA" || tag2 === "SELECT";
+  }
+  function attachCanvasPanAndMarquee(canvasEl, store) {
+    let spaceDown = false;
+    let lastDragEndAt = 0;
+    let mode = "none";
+    let activePointerId = -1;
+    let startClientX = 0;
+    let startClientY = 0;
+    let startScrollLeft = 0;
+    let startScrollTop = 0;
+    let marqueeActive = false;
+    let marqueeAdditive = false;
+    let baseSelectedIds = [];
+    let marqueeBox = null;
+    function removeMarqueeBox() {
+      if (marqueeBox && marqueeBox.parentNode) {
+        marqueeBox.parentNode.removeChild(marqueeBox);
+      }
+      marqueeBox = null;
+    }
+    function applySelection(ids) {
+      if (ids.length === 0) {
+        store.select(null);
+        return;
+      }
+      store.select(ids[0]);
+      for (let i = 1; i < ids.length; i++) {
+        store.select(ids[i], null, { additive: true });
+      }
+    }
+    function updateMarquee(clientX, clientY) {
+      const left = Math.min(startClientX, clientX);
+      const top = Math.min(startClientY, clientY);
+      const right = Math.max(startClientX, clientX);
+      const bottom = Math.max(startClientY, clientY);
+      if (!marqueeBox) {
+        marqueeBox = h("div", { class: "canvas-marquee", "aria-hidden": "true" });
+        document.body.appendChild(marqueeBox);
+      }
+      marqueeBox.style.left = `${Math.round(left)}px`;
+      marqueeBox.style.top = `${Math.round(top)}px`;
+      marqueeBox.style.width = `${Math.max(1, Math.round(right - left))}px`;
+      marqueeBox.style.height = `${Math.max(1, Math.round(bottom - top))}px`;
+      const hit = marqueeAdditive ? [...baseSelectedIds] : [];
+      const seen = new Set(hit);
+      const cards = canvasEl.querySelectorAll(".node-card[data-node-id]");
+      for (let i = 0; i < cards.length; i++) {
+        const card = cards[i];
+        const nid = card.dataset.nodeId;
+        if (!nid || seen.has(nid)) continue;
+        const r = card.getBoundingClientRect();
+        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+          seen.add(nid);
+          hit.push(nid);
+        }
+      }
+      applySelection(hit);
+    }
+    function onKeyDown(ev) {
+      if (ev.code !== "Space" || ev.repeat) return;
+      if (isEditableElement(ev.target) || isEditableElement(document.activeElement)) return;
+      spaceDown = true;
+      canvasEl.classList.add("is-pan-ready");
+    }
+    function onKeyUp(ev) {
+      if (ev.code !== "Space") return;
+      spaceDown = false;
+      canvasEl.classList.remove("is-pan-ready");
+    }
+    function onWindowBlur() {
+      spaceDown = false;
+      canvasEl.classList.remove("is-pan-ready", "is-panning");
+      removeMarqueeBox();
+      mode = "none";
+      activePointerId = -1;
+      marqueeActive = false;
+    }
+    function onPointerDown(ev) {
+      if (ev.pointerType !== "mouse") return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (ev.button === 1 || ev.button === 0 && spaceDown) {
+        if (ev.button === 0 && target?.closest("input, textarea, select")) return;
+        ev.preventDefault();
+        mode = "pan";
+        activePointerId = ev.pointerId;
+        startClientX = ev.clientX;
+        startClientY = ev.clientY;
+        startScrollLeft = canvasEl.scrollLeft;
+        startScrollTop = canvasEl.scrollTop;
+        canvasEl.classList.add("is-panning");
+        try {
+          canvasEl.setPointerCapture(ev.pointerId);
+        } catch {
+        }
+        return;
+      }
+      if (ev.button !== 0) return;
+      if (target && target.closest(
+        ".node-card, .axis-head, .axis-empty, .add-axis, .alt-adder, button, a, input, textarea, select"
+      )) {
+        return;
+      }
+      mode = "marquee";
+      activePointerId = ev.pointerId;
+      startClientX = ev.clientX;
+      startClientY = ev.clientY;
+      marqueeActive = false;
+      marqueeAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+      baseSelectedIds = marqueeAdditive ? store.selectedIds() : [];
+    }
+    function onPointerMove(ev) {
+      if (mode === "none" || ev.pointerId !== activePointerId) return;
+      if (mode === "pan") {
+        ev.preventDefault();
+        const dx = ev.clientX - startClientX;
+        const dy = ev.clientY - startClientY;
+        canvasEl.scrollLeft = Math.max(0, startScrollLeft - dx);
+        canvasEl.scrollTop = Math.max(0, startScrollTop - dy);
+        return;
+      }
+      if (mode === "marquee") {
+        const dist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
+        if (!marqueeActive && dist < 6) return;
+        marqueeActive = true;
+        ev.preventDefault();
+        updateMarquee(ev.clientX, ev.clientY);
+      }
+    }
+    function finishPointer(ev) {
+      if (mode === "none" || ev.pointerId !== activePointerId) return;
+      if (mode === "pan") {
+        canvasEl.classList.remove("is-panning");
+        lastDragEndAt = Date.now();
+        try {
+          canvasEl.releasePointerCapture(ev.pointerId);
+        } catch {
+        }
+      } else if (mode === "marquee" && marqueeActive) {
+        lastDragEndAt = Date.now();
+        removeMarqueeBox();
+      }
+      mode = "none";
+      activePointerId = -1;
+      marqueeActive = false;
+    }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
+    canvasEl.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finishPointer);
+    window.addEventListener("pointercancel", finishPointer);
+    return {
+      get recentlyDragged() {
+        return Date.now() - lastDragEndAt < 180;
+      },
+      destroy() {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onWindowBlur);
+        canvasEl.removeEventListener("pointerdown", onPointerDown);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finishPointer);
+        window.removeEventListener("pointercancel", finishPointer);
+        canvasEl.classList.remove("is-pan-ready", "is-panning");
+        removeMarqueeBox();
+      }
+    };
+  }
+
   // src/ui/canvas/canvas-view.ts
   function escapeAttrValue3(value) {
     if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
@@ -14251,6 +14427,7 @@ ${annotation}` : annotation;
       onScheduleConnectors: () => connectors.schedule()
     };
     const detachDnd = attachCanvasDnd(canvasEl, store, () => connectors.schedule(), opts.externalDnd);
+    const panMarquee = attachCanvasPanAndMarquee(canvasEl, store);
     function renderAxis(axis, orientation) {
       const selected = store.selection.axisId === axis.id;
       const isFav = store.isFavoriteAxis(axis.id);
@@ -14262,7 +14439,28 @@ ${annotation}` : annotation;
         )
       );
       if (axis.nodes.length === 0) {
-        body.appendChild(h("li", { class: "axis-empty" }, "还没有节点"));
+        body.appendChild(
+          h("li", { class: "axis-empty" }, [
+            h("span", { class: "axis-empty-title" }, "还没有节点"),
+            h(
+              "button",
+              {
+                class: "btn btn-small btn-primary axis-empty-btn",
+                type: "button",
+                onclick: (event) => {
+                  event.stopPropagation();
+                  store.addNodeToAxis(axis.id);
+                }
+              },
+              "＋ 新建首个节点"
+            ),
+            h(
+              "span",
+              { class: "axis-empty-hint" },
+              "也可按 Ctrl+V 粘贴缩进文本直接建树"
+            )
+          ])
+        );
       }
       const head = h(
         "div",
@@ -14833,6 +15031,7 @@ ${annotation}` : annotation;
       return el && el.isConnected ? el : null;
     }
     function onBlankClick(event) {
+      if (panMarquee.recentlyDragged) return;
       if (event.target instanceof Element) {
         if (event.target.closest(".node-card, .axis-head, button, a, input, textarea, select")) {
           return;
@@ -14853,6 +15052,7 @@ ${annotation}` : annotation;
     canvasEl.addEventListener("contextmenu", onBlankContextMenu);
     function destroy() {
       rename.cancelActive();
+      panMarquee.destroy();
       detachDnd();
       connectors.destroy();
       zoom.destroy();
@@ -16718,6 +16918,11 @@ ${annotation}` : annotation;
       getZoomPercent
     } = opts;
     const projectNameEl = document.getElementById("project-name");
+    const projectDirtyDotEl = document.getElementById("project-dirty-dot");
+    const mobileDockPanelBtn = document.querySelector(
+      '#mobile-dock [data-mobile-view="panel"]'
+    );
+    let renamingProjectTitle = false;
     const btnNew = document.getElementById("btn-new");
     const btnOpen = document.getElementById("btn-open");
     const btnSave = document.getElementById("btn-save");
@@ -16963,9 +17168,18 @@ ${annotation}` : annotation;
         draftsAutoBadge.hidden = !(getHasAutoDraft ? getHasAutoDraft() : false);
       }
       const fileName = getFileName();
-      if (projectNameEl) {
+      if (projectNameEl && !renamingProjectTitle) {
         projectNameEl.textContent = store.project.meta.title || "未命名项目";
-        projectNameEl.title = fileName ? `当前文件：${fileName}` : "尚未保存到文件";
+        projectNameEl.title = fileName ? `当前文件：${fileName}（点击修改项目名称）` : "尚未保存到文件（点击修改项目名称）";
+      }
+      if (projectDirtyDotEl) {
+        projectDirtyDotEl.classList.toggle("is-dirty", Boolean(lastInfo.dirty));
+        projectDirtyDotEl.title = lastInfo.dirty ? "有未保存的修改" : "已保存";
+      }
+      if (mobileDockPanelBtn) {
+        const selCount = store.selectedIds().length;
+        mobileDockPanelBtn.textContent = selCount > 0 ? `属性 · ${selCount}` : "属性";
+        mobileDockPanelBtn.classList.toggle("has-selection", selCount > 0);
       }
       syncUndoRedoTitles();
       syncZoomLabel();
@@ -17041,10 +17255,63 @@ ${annotation}` : annotation;
       saveTipsHidden(false);
       renderStatusTips();
     }
+    function startProjectRename() {
+      if (!projectNameEl || renamingProjectTitle) return;
+      renamingProjectTitle = true;
+      const current2 = store.project.meta.title || "未命名项目";
+      const input = h("input", {
+        class: "project-name-input",
+        type: "text",
+        value: current2,
+        "aria-label": "项目名称"
+      });
+      clear(projectNameEl);
+      projectNameEl.appendChild(input);
+      input.focus();
+      input.select();
+      let finished = false;
+      const finish = (commit) => {
+        if (finished) return;
+        finished = true;
+        renamingProjectTitle = false;
+        if (commit) {
+          const nextTitle = input.value.trim() || "未命名项目";
+          if (nextTitle !== current2) {
+            store.setProjectTitle(nextTitle, "action");
+          }
+        }
+        renderToolbar();
+      };
+      input.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+    }
+    function onProjectNameClick() {
+      startProjectRename();
+    }
+    function onProjectNameKeyDown(ev) {
+      if (renamingProjectTitle) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        startProjectRename();
+      }
+    }
+    projectNameEl?.addEventListener("click", onProjectNameClick);
+    projectNameEl?.addEventListener("keydown", onProjectNameKeyDown);
     btnTipsClose?.addEventListener("click", onCloseTipsClick);
     btnTipsShow?.addEventListener("click", onShowTipsClick);
     syncShortcutTitles();
     function destroy() {
+      projectNameEl?.removeEventListener("click", onProjectNameClick);
+      projectNameEl?.removeEventListener("keydown", onProjectNameKeyDown);
       btnTipsClose?.removeEventListener("click", onCloseTipsClick);
       btnTipsShow?.removeEventListener("click", onShowTipsClick);
     }
@@ -17295,7 +17562,8 @@ ${annotation}` : annotation;
     const specs = [
       { key: "file", triggerId: "btn-file-menu", popoverId: "file-menu-popover", align: "left" },
       { key: "view", triggerId: "btn-view-menu", popoverId: "view-menu-popover", align: "left" },
-      { key: "favorites", triggerId: "btn-favorites", popoverId: "favorites-popover", align: "right" }
+      { key: "favorites", triggerId: "btn-favorites", popoverId: "favorites-popover", align: "right" },
+      { key: "mobileMore", triggerId: "btn-mobile-more", popoverId: "mobile-more-popover", align: "right" }
     ];
     for (const spec of specs) {
       const trigger = document.getElementById(spec.triggerId);
@@ -17369,7 +17637,11 @@ ${annotation}` : annotation;
       close();
     }
     function positionPopover(entry) {
-      const triggerRect = entry.trigger.getBoundingClientRect();
+      let triggerRect = entry.trigger.getBoundingClientRect();
+      if (triggerRect.width === 0 && triggerRect.height === 0) {
+        const fallback = document.getElementById("btn-mobile-more");
+        if (fallback) triggerRect = fallback.getBoundingClientRect();
+      }
       const popRect = entry.popover.getBoundingClientRect();
       const rawLeft = entry.align === "right" ? triggerRect.right - popRect.width : triggerRect.left;
       const rawTop = triggerRect.bottom + POPOVER_OFFSET_Y;
@@ -17614,6 +17886,67 @@ ${annotation}` : annotation;
       };
       themeBtn.addEventListener("click", onThemeClick);
       unbinders.push(() => themeBtn.removeEventListener("click", onThemeClick));
+    }
+    const mobileMorePopover = entries.get("mobileMore")?.popover;
+    if (mobileMorePopover) {
+      const syncMobileViewButtons = () => {
+        const curView = store.viewState.view;
+        mobileMorePopover.querySelectorAll('[data-mobile-action^="view-"]').forEach((btn) => {
+          const target = btn.dataset.mobileAction?.replace("view-", "");
+          btn.classList.toggle("is-active", target === curView);
+        });
+      };
+      const mobileMoreTrigger = entries.get("mobileMore")?.trigger;
+      if (mobileMoreTrigger) {
+        mobileMoreTrigger.addEventListener("click", syncMobileViewButtons);
+        unbinders.push(() => mobileMoreTrigger.removeEventListener("click", syncMobileViewButtons));
+      }
+      const onMobileMoreClick = (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("[data-mobile-action]") : null;
+        if (!btn) return;
+        const action = btn.dataset.mobileAction;
+        close();
+        switch (action) {
+          case "view-vertical":
+            store.setView("vertical");
+            break;
+          case "view-horizontal":
+            store.setView("horizontal");
+            break;
+          case "view-fishbone":
+            store.setView("fishbone");
+            break;
+          case "zoom-out":
+            document.getElementById("btn-zoom-out")?.click();
+            break;
+          case "zoom-reset":
+            document.getElementById("btn-zoom-reset")?.click();
+            break;
+          case "zoom-in":
+            document.getElementById("btn-zoom-in")?.click();
+            break;
+          case "zoom-fit":
+            document.getElementById("btn-zoom-fit")?.click();
+            break;
+          case "search":
+            document.getElementById("btn-search")?.click();
+            break;
+          case "favorites":
+            open("favorites");
+            break;
+          case "theme":
+            openThemeDialog();
+            break;
+          case "settings":
+            document.getElementById("btn-settings")?.click();
+            break;
+          case "help":
+            document.getElementById("btn-help")?.click();
+            break;
+        }
+      };
+      mobileMorePopover.addEventListener("click", onMobileMoreClick);
+      unbinders.push(() => mobileMorePopover.removeEventListener("click", onMobileMoreClick));
     }
     function destroy() {
       close();
@@ -31474,6 +31807,71 @@ ${annotation}` : annotation;
     let helpModal;
     let print;
     let prevAutoSaveOn = true;
+    const APPEARANCE_STORAGE_KEY = "timeline-edit.ui.appearance";
+    const CANVAS_GRID_STORAGE_KEY = "timeline-edit.ui.canvasGrid";
+    const TOUCH_HINT_STORAGE_KEY = "timeline-edit.ui.touchHintSeen";
+    function readLocalAppearance() {
+      try {
+        const v = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);
+        if (v === "light" || v === "warm" || v === "dark") return v;
+      } catch {
+      }
+      return null;
+    }
+    function readLocalCanvasGrid() {
+      try {
+        const v = window.localStorage.getItem(CANVAS_GRID_STORAGE_KEY);
+        if (v === "1") return true;
+        if (v === "0") return false;
+      } catch {
+      }
+      return null;
+    }
+    function applyAppearanceAndGrid(appearance, canvasGrid) {
+      document.documentElement.dataset.appearance = appearance;
+      document.body.classList.toggle("has-canvas-grid", canvasGrid);
+      document.querySelectorAll("[data-appearance-opt]").forEach((btn) => {
+        const active = btn.dataset.appearanceOpt === appearance;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+      const gridBtn = document.getElementById("btn-canvas-grid-toggle");
+      const gridMark = document.getElementById("canvas-grid-check-mark");
+      if (gridBtn) {
+        gridBtn.setAttribute("aria-checked", String(canvasGrid));
+        gridBtn.classList.toggle("is-checked", canvasGrid);
+      }
+      if (gridMark) {
+        gridMark.style.visibility = canvasGrid ? "visible" : "hidden";
+      }
+    }
+    function setAppearance(next) {
+      try {
+        window.localStorage.setItem(APPEARANCE_STORAGE_KEY, next);
+      } catch {
+      }
+      const curGrid = document.body.classList.contains("has-canvas-grid");
+      applyAppearanceAndGrid(next, curGrid);
+      if (workspace.status === "ready") {
+        void workspace.saveSettings((draft) => {
+          draft.preferences.appearance = next;
+        });
+      }
+    }
+    function toggleCanvasGrid() {
+      const nextGrid = !document.body.classList.contains("has-canvas-grid");
+      try {
+        window.localStorage.setItem(CANVAS_GRID_STORAGE_KEY, nextGrid ? "1" : "0");
+      } catch {
+      }
+      const curApp = document.documentElement.dataset.appearance || "light";
+      applyAppearanceAndGrid(curApp, nextGrid);
+      if (workspace.status === "ready") {
+        void workspace.saveSettings((draft) => {
+          draft.preferences.canvasGrid = nextGrid;
+        });
+      }
+    }
     function syncSettingsUi(settings) {
       const pref = settings.preferences;
       store.setViewDefaults({
@@ -31481,6 +31879,9 @@ ${annotation}` : annotation;
         connector: pref.defaultConnector,
         theme: pref.defaultTheme
       });
+      const effAppearance = workspace.status === "ready" ? pref.appearance : readLocalAppearance() ?? pref.appearance;
+      const effGrid = workspace.status === "ready" ? pref.canvasGrid : readLocalCanvasGrid() ?? pref.canvasGrid;
+      applyAppearanceAndGrid(effAppearance, effGrid);
       const nextAutoSaveOn = pref.autoSave !== false;
       if (nextAutoSaveOn !== prevAutoSaveOn) {
         prevAutoSaveOn = nextAutoSaveOn;
@@ -31642,6 +32043,22 @@ ${annotation}` : annotation;
       queueMicrotask(runCheck);
     }
     const btnAutoSaveToggle = document.getElementById("btn-autosave-toggle");
+    const appearanceButtons = Array.from(
+      document.querySelectorAll("[data-appearance-opt]")
+    );
+    const btnCanvasGridToggle = document.getElementById("btn-canvas-grid-toggle");
+    const onAppearanceClick = (ev) => {
+      const btn = ev.currentTarget;
+      const val = btn.dataset.appearanceOpt;
+      if (val === "light" || val === "warm" || val === "dark") {
+        setAppearance(val);
+      }
+    };
+    for (const btn of appearanceButtons) {
+      btn.addEventListener("click", onAppearanceClick);
+    }
+    btnCanvasGridToggle?.addEventListener("click", toggleCanvasGrid);
+    applyAppearanceAndGrid(readLocalAppearance() ?? "light", readLocalCanvasGrid() ?? false);
     const onAutoSaveToggleClick = () => {
       const nextOn = !isAutoSaveOn();
       if (!nextOn) {
@@ -31686,6 +32103,17 @@ ${annotation}` : annotation;
         controller.topbarStatus.render();
         helpModal.refreshShortcuts();
         maybeShowOnboardingHelp();
+        if (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches && dialog.openCount === 0 && !helpModal.isOpen) {
+          try {
+            if (window.localStorage.getItem(TOUCH_HINT_STORAGE_KEY) !== "1") {
+              window.localStorage.setItem(TOUCH_HINT_STORAGE_KEY, "1");
+              toast.show("触屏提示：单指滑动平移 · 双指捏合缩放 · 长按卡片拖拽排序", {
+                duration: 4500
+              });
+            }
+          } catch {
+          }
+        }
       } catch (err) {
         console.warn("应用工作空间初始化异常：", errorMessage3(err));
       } finally {
@@ -31695,6 +32123,10 @@ ${annotation}` : annotation;
     function destroy() {
       cancelAutoSaveFileTimer();
       btnAutoSaveToggle?.removeEventListener("click", onAutoSaveToggleClick);
+      for (const btn of appearanceButtons) {
+        btn.removeEventListener("click", onAppearanceClick);
+      }
+      btnCanvasGridToggle?.removeEventListener("click", toggleCanvasGrid);
       unsubStoreAutoSave?.();
       unsubStoreAutoSave = null;
       helpCloseObserver?.disconnect();
@@ -31751,6 +32183,8 @@ ${annotation}` : annotation;
     const dock = document.getElementById("mobile-dock");
     if (!dock) return;
     const buttons = Array.from(dock.querySelectorAll("[data-mobile-view]"));
+    const backdrop = document.getElementById("mobile-backdrop");
+    const closeBtn = document.getElementById("btn-mobile-drawer-close");
     const setView = (view) => {
       document.body.classList.remove("mobile-view-canvas", "mobile-view-unfiled", "mobile-view-panel");
       document.body.classList.add(`mobile-view-${view}`);
@@ -31766,6 +32200,8 @@ ${annotation}` : annotation;
         }
       });
     }
+    backdrop?.addEventListener("click", () => setView("canvas"));
+    closeBtn?.addEventListener("click", () => setView("canvas"));
   }
   function mountLanManifestIfServed() {
     if (location.protocol !== "http:" && location.protocol !== "https:") return;

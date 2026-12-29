@@ -67,6 +67,11 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
   } = opts;
 
   const projectNameEl = document.getElementById('project-name');
+  const projectDirtyDotEl = document.getElementById('project-dirty-dot');
+  const mobileDockPanelBtn = document.querySelector<HTMLButtonElement>(
+    '#mobile-dock [data-mobile-view="panel"]'
+  );
+  let renamingProjectTitle = false;
   const btnNew = document.getElementById('btn-new') as HTMLButtonElement | null;
   const btnOpen = document.getElementById('btn-open') as HTMLButtonElement | null;
   const btnSave = document.getElementById('btn-save') as HTMLButtonElement | null;
@@ -351,9 +356,20 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
     }
 
     const fileName = getFileName();
-    if (projectNameEl) {
+    if (projectNameEl && !renamingProjectTitle) {
       projectNameEl.textContent = store.project.meta.title || '未命名项目';
-      projectNameEl.title = fileName ? `当前文件：${fileName}` : '尚未保存到文件';
+      projectNameEl.title = fileName
+        ? `当前文件：${fileName}（点击修改项目名称）`
+        : '尚未保存到文件（点击修改项目名称）';
+    }
+    if (projectDirtyDotEl) {
+      projectDirtyDotEl.classList.toggle('is-dirty', Boolean(lastInfo.dirty));
+      projectDirtyDotEl.title = lastInfo.dirty ? '有未保存的修改' : '已保存';
+    }
+    if (mobileDockPanelBtn) {
+      const selCount = store.selectedIds().length;
+      mobileDockPanelBtn.textContent = selCount > 0 ? `属性 · ${selCount}` : '属性';
+      mobileDockPanelBtn.classList.toggle('has-selection', selCount > 0);
     }
 
     syncUndoRedoTitles();
@@ -443,12 +459,71 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
     renderStatusTips();
   }
 
+  function startProjectRename(): void {
+    if (!projectNameEl || renamingProjectTitle) return;
+    renamingProjectTitle = true;
+    const current = store.project.meta.title || '未命名项目';
+    const input = h('input', {
+      class: 'project-name-input',
+      type: 'text',
+      value: current,
+      'aria-label': '项目名称',
+    }) as HTMLInputElement;
+
+    clear(projectNameEl);
+    projectNameEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = (commit: boolean): void => {
+      if (finished) return;
+      finished = true;
+      renamingProjectTitle = false;
+      if (commit) {
+        const nextTitle = input.value.trim() || '未命名项目';
+        if (nextTitle !== current) {
+          store.setProjectTitle(nextTitle, 'action');
+        }
+      }
+      renderToolbar();
+    };
+
+    input.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  function onProjectNameClick(): void {
+    startProjectRename();
+  }
+
+  function onProjectNameKeyDown(ev: KeyboardEvent): void {
+    if (renamingProjectTitle) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      startProjectRename();
+    }
+  }
+
+  projectNameEl?.addEventListener('click', onProjectNameClick);
+  projectNameEl?.addEventListener('keydown', onProjectNameKeyDown);
   btnTipsClose?.addEventListener('click', onCloseTipsClick);
   btnTipsShow?.addEventListener('click', onShowTipsClick);
 
   syncShortcutTitles();
 
   function destroy(): void {
+    projectNameEl?.removeEventListener('click', onProjectNameClick);
+    projectNameEl?.removeEventListener('keydown', onProjectNameKeyDown);
     btnTipsClose?.removeEventListener('click', onCloseTipsClick);
     btnTipsShow?.removeEventListener('click', onShowTipsClick);
   }

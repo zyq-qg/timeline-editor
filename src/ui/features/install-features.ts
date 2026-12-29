@@ -1,4 +1,10 @@
-import { createKnowledgeStore, hasOwn, type AppSettings, type KnowledgeStore } from '../../core/index.ts';
+import {
+  createKnowledgeStore,
+  hasOwn,
+  type AppSettings,
+  type KnowledgeStore,
+  type UiAppearance,
+} from '../../core/index.ts';
 import {
   createDraftDb,
   type DraftDbApi,
@@ -661,6 +667,83 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   let prevAutoSaveOn = true;
 
+  const APPEARANCE_STORAGE_KEY = 'timeline-edit.ui.appearance';
+  const CANVAS_GRID_STORAGE_KEY = 'timeline-edit.ui.canvasGrid';
+  const TOUCH_HINT_STORAGE_KEY = 'timeline-edit.ui.touchHintSeen';
+
+  function readLocalAppearance(): UiAppearance | null {
+    try {
+      const v = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);
+      if (v === 'light' || v === 'warm' || v === 'dark') return v;
+    } catch {
+      /* 忽略 */
+    }
+    return null;
+  }
+
+  function readLocalCanvasGrid(): boolean | null {
+    try {
+      const v = window.localStorage.getItem(CANVAS_GRID_STORAGE_KEY);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch {
+      /* 忽略 */
+    }
+    return null;
+  }
+
+  function applyAppearanceAndGrid(appearance: UiAppearance, canvasGrid: boolean): void {
+    document.documentElement.dataset.appearance = appearance;
+    document.body.classList.toggle('has-canvas-grid', canvasGrid);
+    document
+      .querySelectorAll<HTMLButtonElement>('[data-appearance-opt]')
+      .forEach((btn) => {
+        const active = btn.dataset.appearanceOpt === appearance;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    const gridBtn = document.getElementById('btn-canvas-grid-toggle');
+    const gridMark = document.getElementById('canvas-grid-check-mark');
+    if (gridBtn) {
+      gridBtn.setAttribute('aria-checked', String(canvasGrid));
+      gridBtn.classList.toggle('is-checked', canvasGrid);
+    }
+    if (gridMark) {
+      gridMark.style.visibility = canvasGrid ? 'visible' : 'hidden';
+    }
+  }
+
+  function setAppearance(next: UiAppearance): void {
+    try {
+      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, next);
+    } catch {
+      /* 忽略 */
+    }
+    const curGrid = document.body.classList.contains('has-canvas-grid');
+    applyAppearanceAndGrid(next, curGrid);
+    if (workspace.status === 'ready') {
+      void workspace.saveSettings((draft) => {
+        draft.preferences.appearance = next;
+      });
+    }
+  }
+
+  function toggleCanvasGrid(): void {
+    const nextGrid = !document.body.classList.contains('has-canvas-grid');
+    try {
+      window.localStorage.setItem(CANVAS_GRID_STORAGE_KEY, nextGrid ? '1' : '0');
+    } catch {
+      /* 忽略 */
+    }
+    const curApp = (document.documentElement.dataset.appearance as UiAppearance) || 'light';
+    applyAppearanceAndGrid(curApp, nextGrid);
+    if (workspace.status === 'ready') {
+      void workspace.saveSettings((draft) => {
+        draft.preferences.canvasGrid = nextGrid;
+      });
+    }
+  }
+
   function syncSettingsUi(settings: AppSettings): void {
     const pref = settings.preferences;
     store.setViewDefaults({
@@ -668,6 +751,11 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       connector: pref.defaultConnector,
       theme: pref.defaultTheme,
     });
+    const effAppearance =
+      workspace.status === 'ready' ? pref.appearance : (readLocalAppearance() ?? pref.appearance);
+    const effGrid =
+      workspace.status === 'ready' ? pref.canvasGrid : (readLocalCanvasGrid() ?? pref.canvasGrid);
+    applyAppearanceAndGrid(effAppearance, effGrid);
     const nextAutoSaveOn = pref.autoSave !== false;
     if (nextAutoSaveOn !== prevAutoSaveOn) {
       prevAutoSaveOn = nextAutoSaveOn;
@@ -847,6 +935,22 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   }
 
   const btnAutoSaveToggle = document.getElementById('btn-autosave-toggle');
+  const appearanceButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-appearance-opt]')
+  );
+  const btnCanvasGridToggle = document.getElementById('btn-canvas-grid-toggle');
+  const onAppearanceClick = (ev: Event): void => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    const val = btn.dataset.appearanceOpt;
+    if (val === 'light' || val === 'warm' || val === 'dark') {
+      setAppearance(val);
+    }
+  };
+  for (const btn of appearanceButtons) {
+    btn.addEventListener('click', onAppearanceClick);
+  }
+  btnCanvasGridToggle?.addEventListener('click', toggleCanvasGrid);
+  applyAppearanceAndGrid(readLocalAppearance() ?? 'light', readLocalCanvasGrid() ?? false);
   const onAutoSaveToggleClick = (): void => {
     const nextOn = !isAutoSaveOn();
     if (!nextOn) {
@@ -892,6 +996,23 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       controller.topbarStatus.render();
       helpModal.refreshShortcuts();
       maybeShowOnboardingHelp();
+      if (
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches &&
+        dialog.openCount === 0 &&
+        !helpModal.isOpen
+      ) {
+        try {
+          if (window.localStorage.getItem(TOUCH_HINT_STORAGE_KEY) !== '1') {
+            window.localStorage.setItem(TOUCH_HINT_STORAGE_KEY, '1');
+            toast.show('触屏提示：单指滑动平移 · 双指捏合缩放 · 长按卡片拖拽排序', {
+              duration: 4500,
+            });
+          }
+        } catch {
+          /* 忽略 */
+        }
+      }
     } catch (err) {
       console.warn('应用工作空间初始化异常：', errorMessage(err));
     } finally {
@@ -902,6 +1023,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   function destroy(): void {
     cancelAutoSaveFileTimer();
     btnAutoSaveToggle?.removeEventListener('click', onAutoSaveToggleClick);
+    for (const btn of appearanceButtons) {
+      btn.removeEventListener('click', onAppearanceClick);
+    }
+    btnCanvasGridToggle?.removeEventListener('click', toggleCanvasGrid);
     unsubStoreAutoSave?.();
     unsubStoreAutoSave = null;
     helpCloseObserver?.disconnect();

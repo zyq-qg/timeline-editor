@@ -23,7 +23,7 @@ export interface TopbarPopoversApi {
   destroy(): void;
 }
 
-type PopoverKey = 'file' | 'view' | 'favorites';
+type PopoverKey = 'file' | 'view' | 'favorites' | 'mobileMore';
 
 interface PopoverEntry {
   key: PopoverKey;
@@ -50,6 +50,7 @@ export function createTopbarPopovers(opts: TopbarPopoversOptions): TopbarPopover
     { key: 'file', triggerId: 'btn-file-menu', popoverId: 'file-menu-popover', align: 'left' },
     { key: 'view', triggerId: 'btn-view-menu', popoverId: 'view-menu-popover', align: 'left' },
     { key: 'favorites', triggerId: 'btn-favorites', popoverId: 'favorites-popover', align: 'right' },
+    { key: 'mobileMore', triggerId: 'btn-mobile-more', popoverId: 'mobile-more-popover', align: 'right' },
   ];
 
   for (const spec of specs) {
@@ -136,7 +137,11 @@ export function createTopbarPopovers(opts: TopbarPopoversOptions): TopbarPopover
   }
 
   function positionPopover(entry: PopoverEntry): void {
-    const triggerRect = entry.trigger.getBoundingClientRect();
+    let triggerRect = entry.trigger.getBoundingClientRect();
+    if (triggerRect.width === 0 && triggerRect.height === 0) {
+      const fallback = document.getElementById('btn-mobile-more');
+      if (fallback) triggerRect = fallback.getBoundingClientRect();
+    }
     const popRect = entry.popover.getBoundingClientRect();
 
     const rawLeft =
@@ -438,6 +443,73 @@ export function createTopbarPopovers(opts: TopbarPopoversOptions): TopbarPopover
     };
     themeBtn.addEventListener('click', onThemeClick);
     unbinders.push(() => themeBtn.removeEventListener('click', onThemeClick));
+  }
+
+  const mobileMorePopover = entries.get('mobileMore')?.popover;
+  if (mobileMorePopover) {
+    const syncMobileViewButtons = (): void => {
+      const curView = store.viewState.view;
+      mobileMorePopover
+        .querySelectorAll<HTMLButtonElement>('[data-mobile-action^="view-"]')
+        .forEach((btn) => {
+          const target = btn.dataset.mobileAction?.replace('view-', '');
+          btn.classList.toggle('is-active', target === curView);
+        });
+    };
+    const mobileMoreTrigger = entries.get('mobileMore')?.trigger;
+    if (mobileMoreTrigger) {
+      mobileMoreTrigger.addEventListener('click', syncMobileViewButtons);
+      unbinders.push(() => mobileMoreTrigger.removeEventListener('click', syncMobileViewButtons));
+    }
+    const onMobileMoreClick = (ev: MouseEvent): void => {
+      const btn =
+        ev.target instanceof Element
+          ? ev.target.closest<HTMLButtonElement>('[data-mobile-action]')
+          : null;
+      if (!btn) return;
+      const action = btn.dataset.mobileAction;
+      close();
+      switch (action) {
+        case 'view-vertical':
+          store.setView('vertical');
+          break;
+        case 'view-horizontal':
+          store.setView('horizontal');
+          break;
+        case 'view-fishbone':
+          store.setView('fishbone');
+          break;
+        case 'zoom-out':
+          document.getElementById('btn-zoom-out')?.click();
+          break;
+        case 'zoom-reset':
+          document.getElementById('btn-zoom-reset')?.click();
+          break;
+        case 'zoom-in':
+          document.getElementById('btn-zoom-in')?.click();
+          break;
+        case 'zoom-fit':
+          document.getElementById('btn-zoom-fit')?.click();
+          break;
+        case 'search':
+          document.getElementById('btn-search')?.click();
+          break;
+        case 'favorites':
+          open('favorites');
+          break;
+        case 'theme':
+          openThemeDialog();
+          break;
+        case 'settings':
+          document.getElementById('btn-settings')?.click();
+          break;
+        case 'help':
+          document.getElementById('btn-help')?.click();
+          break;
+      }
+    };
+    mobileMorePopover.addEventListener('click', onMobileMoreClick);
+    unbinders.push(() => mobileMorePopover.removeEventListener('click', onMobileMoreClick));
   }
 
   function destroy(): void {
