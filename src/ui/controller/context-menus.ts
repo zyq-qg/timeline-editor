@@ -19,6 +19,9 @@ export interface ContextMenusDeps {
   renameAxis(axisId: string): void;
   renamePage(pageId: string): void;
   saveNodeToKnowledge?(nodeId: string): void;
+  createUnfiledCommentFromSelection?(): void;
+  findCommentContainingNode?(nodeId: string): { comment: { id: string; title: string } } | null;
+  removeNodesFromComment?(nodeIds: readonly string[]): void;
 }
 
 export interface ContextMenusApi {
@@ -141,19 +144,39 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
         onClick: () => deps.pasteAt({ nodeId }),
       },
       {
-        label: '移入游离区（当前页）',
+        label: '移入自由画板（当前页）',
         onClick: () => {
           store.moveNodes(ids, store.unfiledId(store.activePage().id), Number.MAX_SAFE_INTEGER);
         },
       },
       {
-        label: '移入游离区（项目全局）',
+        label: '移入自由画板（项目全局）',
         onClick: () => {
           store.moveNodes(ids, 'unfiled:__global__', Number.MAX_SAFE_INTEGER);
         },
       },
+      ...(() => {
+        const loc = store.locate(nodeId);
+        if (!loc || (!loc.unfiled && !loc.globalUnfiled)) return [];
+        const owning = deps.findCommentContainingNode?.(nodeId) ?? null;
+        const extra: MenuItem[] = [];
+        if (deps.createUnfiledCommentFromSelection) {
+          extra.push({
+            label: many ? `为 ${ids.length} 个节点添加备注组` : '添加备注组',
+            hint: 'C',
+            onClick: () => deps.createUnfiledCommentFromSelection?.(),
+          });
+        }
+        if (owning && deps.removeNodesFromComment) {
+          extra.push({
+            label: `移出备注组「${owning.comment.title || '备注'}」`,
+            onClick: () => deps.removeNodesFromComment?.(ids),
+          });
+        }
+        return extra;
+      })(),
       {
-        label: '存入知识库',
+        label: '存入资料库',
         onClick: () => {
           for (const id of ids) deps.saveNodeToKnowledge?.(id);
         },
@@ -252,13 +275,13 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
         },
       },
       {
-        label: '新增游离节点（当前页）',
+        label: '在自由画板新建节点（当前页）',
         onClick: () => {
           store.addUnfiled(page.id);
         },
       },
       {
-        label: '新增游离节点（项目全局）',
+        label: '在自由画板新建节点（项目全局）',
         onClick: () => {
           store.addGlobalUnfiled();
         },

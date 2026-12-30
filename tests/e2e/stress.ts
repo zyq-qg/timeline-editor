@@ -898,7 +898,7 @@ if (needBrowser) {
           };
 
           const makeBadVersionJson = (ver) => JSON.stringify({
-            format: 'timeline-edit',
+            format: 'timeline-editor',
             version: ver,
             meta: { title: '非法版本', createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z' },
             viewState: { view: 'vertical', activePage: 'pg_x', connector: 'curve', collapsed: {} },
@@ -910,7 +910,7 @@ if (needBrowser) {
           const cases = [
             { label: 'missing-file', dir: makeMemDir('empty-dir', {}) },
             { label: 'non-json-text', dir: makeMemDir('bad-json', { 'timeline.json': 'this is plain text, not json!' }) },
-            { label: 'truncated-json', dir: makeMemDir('trunc-json', { 'timeline.json': '{"format":"timeline-edit"' }) },
+            { label: 'truncated-json', dir: makeMemDir('trunc-json', { 'timeline.json': '{"format":"timeline-editor"' }) },
             { label: 'version-3', dir: makeMemDir('v3-dir', { 'timeline.json': makeBadVersionJson(3) }) },
             { label: 'version-99', dir: makeMemDir('v99-dir', { 'timeline.json': makeBadVersionJson(99) }) },
           ];

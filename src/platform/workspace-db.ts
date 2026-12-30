@@ -1,17 +1,17 @@
 /**
  * 应用级只读启动缓存（IndexedDB）：
- * 1. `timeline-edit-workspace`：保存已绑定的应用根目录句柄与上次读取成功的 settingsJson 快照。
- * 2. `timeline-edit-font-cache`：保存已上传字体的二进制缓存，供重新授权前快速恢复自定义字体显示。
+ * 1. `timeline-editor-workspace`：保存已绑定的应用根目录句柄与上次读取成功的 settingsJson 快照。
+ * 2. `timeline-editor-font-cache`：保存已上传字体的二进制缓存，供重新授权前快速恢复自定义字体显示。
  *
  * 真正生效的配置与字体仍以应用根目录下的 `settings.json` 与 `fonts/` 为准；
  * 当 IndexedDB 不可用（隐私模式、受限沙箱等）时静默降级到内存存储。
  */
 
-export const WORKSPACE_DB_NAME = 'timeline-edit-workspace';
+export const WORKSPACE_DB_NAME = 'timeline-editor-workspace';
 export const WORKSPACE_DB_VERSION = 1;
 const WORKSPACE_STORE = 'kv';
 
-export const FONT_CACHE_DB_NAME = 'timeline-edit-font-cache';
+export const FONT_CACHE_DB_NAME = 'timeline-editor-font-cache';
 export const FONT_CACHE_DB_VERSION = 1;
 const FONT_CACHE_STORE = 'fonts';
 

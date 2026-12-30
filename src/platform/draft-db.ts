@@ -101,11 +101,11 @@ interface BackupDbSchema extends DBSchema {
   };
 }
 
-const DB_NAME = 'timeline-edit';
+const DB_NAME = 'timeline-editor';
 const DB_VERSION = 1;
 const DRAFT_STORE = 'drafts';
 
-const BACKUP_DB_NAME = 'timeline-edit-backups';
+const BACKUP_DB_NAME = 'timeline-editor-backups';
 const BACKUP_DB_VERSION = 1;
 const BACKUP_STORE = 'backups';
 const BACKUP_KEY = 'latest' as const;
@@ -113,7 +113,7 @@ const BACKUP_KEY = 'latest' as const;
 const DRAFTS_DIR_NAME = 'drafts';
 const BACKUP_DIR_NAME = '_backup';
 const DRAFT_META_FILE = 'draft-meta.json';
-const MUTE_KEY = 'timeline-edit.draft.muted';
+const MUTE_KEY = 'timeline-editor.draft.muted';
 
 function isIndexedDbAvailable(): boolean {
   try {

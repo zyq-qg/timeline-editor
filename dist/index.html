@@ -222,11 +222,15 @@
     <div class="mobile-drawer-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
     <div class="workspace-center" id="workspace-center">
       <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
-      <div class="unfiled-resizer" id="unfiled-resizer" role="separator" aria-orientation="horizontal" aria-label="调节游离节点工作区高度" tabindex="0"></div>
-      <section class="unfiled-workbench is-collapsed" id="unfiled-workbench" aria-label="游离节点工作区"></section>
+      <div class="unfiled-resizer dock-resizer dock-resizer-bottom" id="unfiled-resizer" role="separator" aria-orientation="horizontal" aria-label="调节自由画板高度" tabindex="0">
+        <button class="dock-collapse-btn unfiled-collapse-btn" id="btn-unfiled-toggle" type="button" title="展开自由画板" aria-label="展开自由画板">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5L5 6.5L8 3.5"/></svg>
+        </button>
+      </div>
+      <section class="unfiled-workbench is-collapsed" id="unfiled-workbench" aria-label="自由画板"></section>
     </div>
-    <div class="panel-resizer" id="panel-resizer" role="separator" aria-orientation="vertical" aria-label="调节属性面板宽度" tabindex="0">
-      <button class="panel-collapse-btn" id="btn-panel-toggle" type="button" title="收起属性面板" aria-label="收起属性面板">
+    <div class="panel-resizer dock-resizer dock-resizer-right" id="panel-resizer" role="separator" aria-orientation="vertical" aria-label="调节属性面板宽度" tabindex="0">
+      <button class="dock-collapse-btn panel-collapse-btn" id="btn-panel-toggle" type="button" title="收起属性面板" aria-label="收起属性面板">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2L6.5 5L3.5 8"/></svg>
       </button>
     </div>
@@ -246,7 +250,7 @@
   <!-- 移动端/窄屏底部快捷切换胶囊条（仅 <= 820px 显示） -->
   <nav class="mobile-dock" id="mobile-dock" aria-label="移动端视图切换">
     <button class="mobile-dock-btn is-active" type="button" data-mobile-view="canvas">画布</button>
-    <button class="mobile-dock-btn" type="button" data-mobile-view="unfiled">游离区</button>
+    <button class="mobile-dock-btn" type="button" data-mobile-view="unfiled">自由画板</button>
     <button class="mobile-dock-btn" type="button" data-mobile-view="panel">属性</button>
   </nav>
 

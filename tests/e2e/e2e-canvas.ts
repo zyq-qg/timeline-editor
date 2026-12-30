@@ -1832,6 +1832,317 @@ async function runUnfiledSection(
     assert.strictEqual(res.clonedChildCount, 1, '克隆回新项目应保留子节点树');
   });
 
+  await suite.check('自由画板统一胶囊展开/收起、Pointer 拖拽精确落点与对齐引导线、空白处拉框多选与三作用域蓝图备注组', async () => {
+    const res = await page.evaluate<{
+      collapsedHeight: number;
+      expandedHeight: number;
+      cardDraggable: boolean;
+      guideCountDuringDrag: number;
+      draggedX: number;
+      draggedY: number;
+      marqueeSelectedCount: number;
+      commentCountAfterCreate: number;
+      gatheredClose: boolean;
+      movedTogetherDx: number;
+      afterDeleteCommentCount: number;
+      afterDeleteNodesKept: number;
+      knowledgeCommentCount: number;
+    }>(`
+      TL.store.reset();
+      const pid = TL.store.activePage().id;
+      TL.unfiled.setScope('page', true);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      // 1. 胶囊收起/展开（收起后高度必须为 0，与属性栏一致）
+      const toggle = document.getElementById('btn-unfiled-toggle');
+      const wb = document.getElementById('unfiled-workbench');
+      toggle.click();
+      await new Promise((r) => requestAnimationFrame(r));
+      const collapsedHeight = Math.round(wb.getBoundingClientRect().height);
+      toggle.click();
+      await new Promise((r) => requestAnimationFrame(r));
+      const expandedHeight = Math.round(wb.getBoundingClientRect().height);
+
+      // 2. 新建两张卡片，验证禁用原生 draggable、Pointer 拖拽落点与对齐引导线
+      const n1 = TL.store.addUnfiled(pid, { x: 40, y: 40 });
+      TL.store.setField(n1, 'title', '画板卡一');
+      const n2 = TL.store.addUnfiled(pid, { x: 340, y: 120 });
+      TL.store.setField(n2, 'title', '画板卡二');
+      TL.unfiled.render();
+      await new Promise((r) => requestAnimationFrame(r));
+
+      const item2 = document.querySelector('#unfiled-workbench .unfiled-item[data-unfiled-node-id="' + n2 + '"]');
+      const card2 = item2.querySelector('.node-card');
+      const cardDraggable = card2.draggable;
+      const r2 = card2.getBoundingClientRect();
+      const sx = r2.left + 20;
+      const sy = r2.top + 16;
+      // 拖动 n2 使 y 接近 40（与 n1 顶边对齐触发磁吸与对齐引导线）
+      card2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 11, pointerType: 'mouse', clientX: sx, clientY: sy }));
+      card2.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: 11, pointerType: 'mouse', clientX: sx - 40, clientY: sy - 78 }));
+      const guideCountDuringDrag = document.querySelectorAll('#unfiled-workbench svg.unfiled-guides line.snap-guide').length;
+      card2.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 11, pointerType: 'mouse', clientX: sx - 40, clientY: sy - 78 }));
+      const draggedPos = TL.store.activePage().unfiledPos?.[n2] ?? { x: 0, y: 0 };
+
+      // 3. 空白处拉框多选两张画板节点
+      const board = document.querySelector('#unfiled-workbench .unfiled-board');
+      const br = board.getBoundingClientRect();
+      board.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 12, pointerType: 'mouse', clientX: br.left + 4, clientY: br.top + 4 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: 12, pointerType: 'mouse', clientX: br.left + 580, clientY: br.top + 260 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 12, pointerType: 'mouse', clientX: br.left + 580, clientY: br.top + 260 }));
+      const marqueeSelectedCount = TL.store.selectedIds().length;
+
+      // 4. 拉远 n2 后为多选节点创建蓝图备注组 -> 自动聚拢并成组拖动
+      TL.store.setUnfiledPositions(TL.store.unfiledId(pid), { [n2]: { x: 520, y: 200 } });
+      TL.store.select(n1);
+      TL.store.select(n2, null, { additive: true });
+      const cmId = TL.unfiled.createCommentFromSelection();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const commentCountAfterCreate = document.querySelectorAll('#unfiled-workbench .freeform-comment').length;
+      const p1Before = TL.store.activePage().unfiledPos[n1];
+      const p2Before = TL.store.activePage().unfiledPos[n2];
+      const gatheredClose = Math.abs(p2Before.x - p1Before.x) < 280 && Math.abs(p2Before.y - p1Before.y) < 160;
+
+      // 拖动备注头整体移动 +60px
+      const frame = document.querySelector('#unfiled-workbench .freeform-comment[data-comment-id="' + cmId + '"]');
+      const head = frame.querySelector('.freeform-comment-head');
+      const hr = head.getBoundingClientRect();
+      // 先退出自动激活的标题输入框
+      const renameInput = frame.querySelector('.freeform-comment-input');
+      if (renameInput) renameInput.blur();
+      head.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 13, pointerType: 'mouse', clientX: hr.left + 14, clientY: hr.top + 10 }));
+      head.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: 13, pointerType: 'mouse', clientX: hr.left + 74, clientY: hr.top + 10 }));
+      head.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 13, pointerType: 'mouse', clientX: hr.left + 74, clientY: hr.top + 10 }));
+      const p1After = TL.store.activePage().unfiledPos[n1];
+      const movedTogetherDx = p1After.x - p1Before.x;
+
+      // 选中备注框按 Delete：仅解散备注框，完整保留节点
+      head.click();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+      const afterDeleteCommentCount = TL.store.activePage().unfiledComments?.length ?? 0;
+      const afterDeleteNodesKept = TL.store.activePage().unfiled.length;
+
+      // 5. 资料库第三作用域同样支持蓝图备注组
+      TL.unfiled.setScope('knowledge', true);
+      const k1 = TL.knowledgeStore.addNode(undefined, { x: 40, y: 40 });
+      const k2 = TL.knowledgeStore.addNode(undefined, { x: 380, y: 180 });
+      TL.knowledgeStore.selectNodes([k1, k2]);
+      TL.unfiled.render();
+      TL.unfiled.createCommentFromSelection();
+      const knowledgeCommentCount = TL.knowledgeStore.activeCategory().comments.length;
+
+      return {
+        collapsedHeight,
+        expandedHeight,
+        cardDraggable,
+        guideCountDuringDrag,
+        draggedX: draggedPos.x,
+        draggedY: draggedPos.y,
+        marqueeSelectedCount,
+        commentCountAfterCreate,
+        gatheredClose,
+        movedTogetherDx,
+        afterDeleteCommentCount,
+        afterDeleteNodesKept,
+        knowledgeCommentCount,
+      };
+    `);
+
+    assert.strictEqual(res.collapsedHeight, 0, '收起后自由画板高度应为 0（与属性栏一致）');
+    assert.ok(res.expandedHeight >= 140, `展开后自由画板高度应 >= 140，实际 ${res.expandedHeight}`);
+    assert.strictEqual(res.cardDraggable, false, '自由画板卡片必须禁用原生 HTML5 draggable 防止打断 Pointer 拖拽');
+    assert.ok(res.guideCountDuringDrag >= 1, '拖拽对齐时必须实时渲染 SVG 对齐引导线');
+    assert.strictEqual(res.draggedX, 300, `拖拽 X 应精确落到 300，实际 ${res.draggedX}`);
+    assert.strictEqual(res.draggedY, 40, `拖拽 Y 应磁吸对齐到 40，实际 ${res.draggedY}`);
+    assert.strictEqual(res.marqueeSelectedCount, 2, '空白处拉框应同时选中两张画板节点');
+    assert.strictEqual(res.commentCountAfterCreate, 1, '应渲染蓝图备注框');
+    assert.strictEqual(res.gatheredClose, true, '原本不相邻的选中节点应自动聚拢在一起');
+    assert.ok(Math.abs(res.movedTogetherDx - 60) <= 6, `拖动备注头应整组平移约 60px，实际 ${res.movedTogetherDx}`);
+    assert.strictEqual(res.afterDeleteCommentCount, 0, '按 Delete 应解散备注框');
+    assert.strictEqual(res.afterDeleteNodesKept, 2, '解散备注框必须完整保留组内节点');
+    assert.strictEqual(res.knowledgeCommentCount, 1, '资料库页签同样必须支持蓝图备注组');
+  });
+
+  await suite.check('真实鼠标交互：自由画板单击/Ctrl/Shift 多选、拖拽中途自动保存/重绘不打断不回弹、空白处与备注框右键菜单', async () => {
+    const mouseClick = async (x: number, y: number, opts?: { button?: 'left' | 'right'; modifiers?: number }) => {
+      const button = opts?.button ?? 'left';
+      const modifiers = opts?.modifiers ?? 0;
+      const buttons = button === 'right' ? 2 : 1;
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+      await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: 1, modifiers });
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1, modifiers });
+    };
+
+    // 1) 初始化 3 个当前页自由画板节点
+    const setup = await page.evaluate<{ n1: string; n2: string; n3: string }>(`
+      TL.store.reset();
+      const pid = TL.store.activePage().id;
+      TL.unfiled.setScope('page', true);
+      const n1 = TL.store.addUnfiled(pid, { x: 40, y: 40 });
+      TL.store.setField(n1, 'title', '鼠标卡一');
+      const n2 = TL.store.addUnfiled(pid, { x: 280, y: 40 });
+      TL.store.setField(n2, 'title', '鼠标卡二');
+      const n3 = TL.store.addUnfiled(pid, { x: 520, y: 40 });
+      TL.store.setField(n3, 'title', '鼠标卡三');
+      TL.store.select(null);
+      TL.unfiled.render();
+      return { n1, n2, n3 };
+    `);
+    await nextFrames(page, 2);
+
+    const getCardCenter = async (nodeId: string, scope: 'unfiled' | 'knowledge' = 'unfiled') => {
+      const attr = scope === 'knowledge' ? 'data-knowledge-node-id' : 'data-unfiled-node-id';
+      return page.evaluate<{ x: number; y: number }>(`
+        const card = document.querySelector('#unfiled-workbench [${attr}="' + ${JSON.stringify(nodeId)} + '"] .node-card');
+        const r = card.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      `);
+    };
+
+    // 2) 真实鼠标单击选中、Ctrl+Click 加选、Shift+Click 范围连选
+    const c1 = await getCardCenter(setup.n1);
+    const c2 = await getCardCenter(setup.n2);
+    const c3 = await getCardCenter(setup.n3);
+
+    await mouseClick(c1.x, c1.y);
+    await nextFrames(page);
+    const selAfterSingle = await page.evaluate<string[]>('return TL.store.selectedIds();');
+    assert.deepStrictEqual(selAfterSingle, [setup.n1], '真实鼠标单击自由画板卡片应选中该节点');
+
+    await mouseClick(c3.x, c3.y, { modifiers: 2 }); // Ctrl+Click
+    await nextFrames(page);
+    const selAfterCtrl = await page.evaluate<string[]>('return TL.store.selectedIds();');
+    assert.deepStrictEqual(selAfterCtrl, [setup.n1, setup.n3], 'Ctrl+Click 应加选自由画板多个节点');
+
+    await mouseClick(c1.x, c1.y);
+    await nextFrames(page);
+    await mouseClick(c3.x, c3.y, { modifiers: 8 }); // Shift+Click
+    await nextFrames(page);
+    const selAfterShift = await page.evaluate<string[]>('return TL.store.selectedIds();');
+    assert.deepStrictEqual(selAfterShift, [setup.n1, setup.n2, setup.n3], 'Shift+Click 应范围连续选中画板节点');
+
+    // 3) 真实鼠标拖拽节点中途遭遇 markSaved + unfiled.render()，不得被打断也不得回弹原位
+    const beforeDragN2 = await page.evaluate<{ x: number; y: number }>(
+      `return TL.store.activePage().unfiledPos[${JSON.stringify(setup.n2)}];`
+    );
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c2.x, y: c2.y });
+    await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: c2.x, y: c2.y, button: 'left', buttons: 1, clickCount: 1 });
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c2.x + 25, y: c2.y + 30, buttons: 1 });
+    await page.evaluate(`
+      // 模拟自动保存状态刷新与外部触发画板重绘
+      TL.store.markSaved('file');
+      TL.unfiled.render();
+      return true;
+    `);
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c2.x + 60, y: c2.y + 90, buttons: 1 });
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: c2.x + 60, y: c2.y + 90, button: 'left', buttons: 0, clickCount: 1 });
+    await nextFrames(page, 2);
+
+    const afterDragN2 = await page.evaluate<{ x: number; y: number }>(
+      `return TL.store.activePage().unfiledPos[${JSON.stringify(setup.n2)}];`
+    );
+    assert.ok(
+      Math.abs(afterDragN2.x - (beforeDragN2.x + 60)) <= 8 &&
+        Math.abs(afterDragN2.y - (beforeDragN2.y + 90)) <= 8,
+      `拖拽中途遭遇自动保存与重绘不应打断回弹：期望约 (${beforeDragN2.x + 60}, ${beforeDragN2.y + 90})，实际 (${afterDragN2.x}, ${afterDragN2.y})`,
+    );
+
+    // 4) 蓝图备注组在真实鼠标拖拽中途遭遇 markSaved + unfiled.render()，同样不得打断回弹
+    const groupInfo = await page.evaluate<{ cmId: string; p1Before: { x: number; y: number }; hx: number; hy: number }>(`
+      TL.store.select(${JSON.stringify(setup.n1)});
+      TL.store.select(${JSON.stringify(setup.n2)}, null, { additive: true });
+      const cmId = TL.unfiled.createCommentFromSelection();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const frame = document.querySelector('#unfiled-workbench .freeform-comment[data-comment-id="' + cmId + '"]');
+      const inp = frame.querySelector('.freeform-comment-input');
+      if (inp) inp.blur();
+      await new Promise((r) => requestAnimationFrame(r));
+      const head = document.querySelector('#unfiled-workbench .freeform-comment[data-comment-id="' + cmId + '"] .freeform-comment-head');
+      const hr = head.getBoundingClientRect();
+      return {
+        cmId,
+        p1Before: TL.store.activePage().unfiledPos[${JSON.stringify(setup.n1)}],
+        hx: Math.round(hr.left + 20),
+        hy: Math.round(hr.top + 10),
+      };
+    `);
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: groupInfo.hx, y: groupInfo.hy });
+    await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: groupInfo.hx, y: groupInfo.hy, button: 'left', buttons: 1, clickCount: 1 });
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: groupInfo.hx + 30, y: groupInfo.hy + 15, buttons: 1 });
+    await page.evaluate(`TL.store.markSaved('file'); TL.unfiled.render(); return true;`);
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: groupInfo.hx + 70, y: groupInfo.hy + 35, buttons: 1 });
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: groupInfo.hx + 70, y: groupInfo.hy + 35, button: 'left', buttons: 0, clickCount: 1 });
+    await nextFrames(page, 2);
+
+    const p1AfterGroup = await page.evaluate<{ x: number; y: number }>(
+      `return TL.store.activePage().unfiledPos[${JSON.stringify(setup.n1)}];`
+    );
+    assert.ok(
+      Math.abs(p1AfterGroup.x - (groupInfo.p1Before.x + 70)) <= 8 &&
+        Math.abs(p1AfterGroup.y - (groupInfo.p1Before.y + 35)) <= 8,
+      `备注组拖拽中途重绘不应回弹：期望约 (${groupInfo.p1Before.x + 70}, ${groupInfo.p1Before.y + 35})，实际 (${p1AfterGroup.x}, ${p1AfterGroup.y})`,
+    );
+
+    // 5) 自由画板空白处真实右键菜单：在此处新建节点 / 全选 / 粘贴 / 收起
+    const blankPt = await page.evaluate<{ x: number; y: number; countBefore: number }>(`
+      TL.store.select(${JSON.stringify(setup.n1)});
+      TL.store.copyNodes();
+      const board = document.querySelector('#unfiled-workbench .unfiled-board');
+      const br = board.getBoundingClientRect();
+      return {
+        x: Math.round(br.right - 36),
+        y: Math.round(br.bottom - 28),
+        countBefore: TL.store.activePage().unfiled.length,
+      };
+    `);
+    await mouseClick(blankPt.x, blankPt.y, { button: 'right' });
+    await nextFrames(page);
+    const pageMenu = await page.evaluate<{ labels: string[]; createdCount: number }>(`
+      const items = Array.from(document.querySelectorAll('.menu .menu-item'));
+      const labels = items.map((el) => el.textContent.trim());
+      const createBtn = items.find((el) => el.textContent.includes('在此处新建节点'));
+      createBtn?.click();
+      return { labels, createdCount: TL.store.activePage().unfiled.length };
+    `);
+    assert.ok(pageMenu.labels.some((l) => l.includes('在此处新建节点')), `空白右键菜单应含新建项：${pageMenu.labels.join(', ')}`);
+    assert.ok(pageMenu.labels.some((l) => l.includes('在此处粘贴')), `复制后空白右键菜单应含粘贴项：${pageMenu.labels.join(', ')}`);
+    assert.ok(pageMenu.labels.some((l) => l.includes('全选当前画板节点')), `空白右键菜单应含全选项：${pageMenu.labels.join(', ')}`);
+    assert.strictEqual(pageMenu.createdCount, blankPt.countBefore + 1, '点击「在此处新建节点」应新增 1 个节点');
+
+    // 6) 资料库作用域真实鼠标 Ctrl/Shift 多选 + 空白处右键菜单
+    const kSetup = await page.evaluate<{ k1: string; k2: string; k3: string }>(`
+      TL.unfiled.setScope('knowledge', true);
+      const cat = TL.knowledgeStore.activeCategory();
+      for (const id of [...cat.rootIds]) TL.knowledgeStore.deleteNode(id);
+      const k1 = TL.knowledgeStore.addNode(cat.id, { x: 40, y: 40 });
+      const k2 = TL.knowledgeStore.addNode(cat.id, { x: 280, y: 40 });
+      const k3 = TL.knowledgeStore.addNode(cat.id, { x: 520, y: 40 });
+      TL.knowledgeStore.select(null);
+      TL.unfiled.render();
+      return { k1, k2, k3 };
+    `);
+    await nextFrames(page, 2);
+
+    const kc1 = await getCardCenter(kSetup.k1, 'knowledge');
+    const kc3 = await getCardCenter(kSetup.k3, 'knowledge');
+    await mouseClick(kc1.x, kc1.y);
+    await nextFrames(page);
+    await mouseClick(kc3.x, kc3.y, { modifiers: 8 }); // Shift+Click 范围多选
+    await nextFrames(page);
+    const kShiftSel = await page.evaluate<string[]>('return TL.knowledgeStore.selectedNodeIds;');
+    assert.deepStrictEqual(kShiftSel, [kSetup.k1, kSetup.k2, kSetup.k3], '资料库卡片应支持真实鼠标 Shift+Click 范围多选');
+
+    await mouseClick(blankPt.x, blankPt.y, { button: 'right' });
+    await nextFrames(page);
+    const kMenuLabels = await page.evaluate<string[]>(`
+      const labels = Array.from(document.querySelectorAll('.menu .menu-item')).map((el) => el.textContent.trim());
+      document.querySelector('.menu')?.remove();
+      return labels;
+    `);
+    assert.ok(kMenuLabels.some((l) => l.includes('在此处新建资料卡片')), `资料库空白右键菜单应含新建资料卡片：${kMenuLabels.join(', ')}`);
+    assert.ok(kMenuLabels.some((l) => l.includes('全选当前分类卡片')), `资料库空白右键菜单应含全选当前分类卡片：${kMenuLabels.join(', ')}`);
+  });
+
   await suite.check('v2.1.0 三套外观切换、空白轴新手引导、顶栏单击改项目名、拉框多选与移动端（390px）零溢出适配', async () => {
     // 1. 空白轴引导卡点击创建首个节点 & 顶栏单击改项目名
     const uxRes = await page.evaluate<{

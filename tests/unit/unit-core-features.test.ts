@@ -273,8 +273,9 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
       kind: 'path',
       path: '/Users/张三/我的文档.md',
     });
-    assert.equal(decodeNodeClipMarker('timeline-edit:node:'), null);
-    assert.equal(classifyPasteText('timeline-edit:node:').kind, 'text');
+    assert.equal(decodeNodeClipMarker('timeline-editor:node:'), null);
+    assert.equal(classifyPasteText('timeline-editor:node:').kind, 'text');
+    assert.deepEqual(decodeNodeClipMarker('timeline-editor:node:n1,n2'), ['n1', 'n2']);
     const outlineTree = buildOutlineTree([{ title: '异常深度', depth: Number.NaN }]);
     assert.equal(outlineTree.length, 1);
     assert.equal(outlineTree[0]?.depth, 0);

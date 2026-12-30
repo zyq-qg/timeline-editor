@@ -76,6 +76,22 @@ try {
       assert.strictEqual(rangeRes.headers.get('content-range'), `bytes 0-15/${pngBytes.length}`);
       const part = new Uint8Array(await rangeRes.arrayBuffer());
       assert.strictEqual(part.length, 16);
+
+      // 字体端点支持 ETag 与 304 Not Modified 缓存复用
+      const fontBytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x02, 0x03]);
+      const upFont = await fetch(`${base}/api/fonts?file=TestLan.woff2`, {
+        method: 'POST',
+        body: fontBytes,
+      });
+      assert.strictEqual(upFont.status, 200);
+      const getFont1 = await fetch(`${base}/api/fonts/TestLan.woff2`);
+      assert.strictEqual(getFont1.status, 200);
+      const etag = getFont1.headers.get('etag');
+      assert.ok(etag, '字体 GET 响应应包含 ETag 缓存头');
+      const getFont304 = await fetch(`${base}/api/fonts/TestLan.woff2`, {
+        headers: { 'if-none-match': etag! },
+      });
+      assert.strictEqual(getFont304.status, 304, '命中 If-None-Match 应返回 304 Not Modified');
     });
   });
 

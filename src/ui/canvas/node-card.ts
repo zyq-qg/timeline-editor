@@ -261,7 +261,7 @@ export function buildNodeCard(
     'div',
     {
       class: `node-card${selected ? ' is-selected' : ''}${primary ? ' is-primary' : ''}`,
-      draggable: true,
+      draggable: !inUnfiled,
       dataset: {
         nodeId,
         collapsed: collapsed ? 'true' : 'false',

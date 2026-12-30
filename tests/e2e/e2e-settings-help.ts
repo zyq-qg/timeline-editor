@@ -1048,6 +1048,46 @@ try {
       await helper.waitFor('!document.querySelector(".dialog-settings")', '关闭设置弹窗');
     });
 
+    await suite.check('选择本机字体（仅当前设备）：不写入根目录 settings.json/fonts/，且角色排版即时生效并可移除', async () => {
+      await helper.click('#btn-settings');
+      await helper.waitFor('!!document.querySelector(".dialog-settings")', '打开设置弹窗');
+      await helper.click('.settings-tab-btn[data-tab="fonts"]');
+      await helper.waitFor('!!document.querySelector(\'[data-action="font-upload-local"]\')', '找到选择本机字体按钮');
+
+      const localRes = await page.evaluate<{
+        localCount: number;
+        rootManifestCount: number;
+        rootFontsFiles: number;
+        titleCssHasLocal: boolean;
+        afterDeleteLocalCount: number;
+      }>(`
+        const file = new File([window.__testTtfBytes], 'ClientOnly.ttf', { type: 'font/ttf' });
+        const added = await TL.fonts.uploadLocalFontFile(file);
+        await TL.fonts.setRole('title', { fontId: added.id });
+        const rootParsed = JSON.parse(window.__fontDir.__readText('settings.json'));
+        const rootFontsFiles = window.__fontDir.__dirs.get('fonts')?.__files.size ?? 0;
+        const titleCssHasLocal = document.documentElement.style.getPropertyValue('--title-font').includes('TLFont_' + added.id);
+        const localCount = TL.fonts.localFonts.length;
+        await TL.fonts.deleteFont(added.id);
+        return {
+          localCount,
+          rootManifestCount: rootParsed.fonts.length,
+          rootFontsFiles,
+          titleCssHasLocal,
+          afterDeleteLocalCount: TL.fonts.localFonts.length,
+        };
+      `);
+
+      assert.strictEqual(localRes.localCount, 1, '应登记为本机私有字体');
+      assert.strictEqual(localRes.rootManifestCount, 0, '本机字体绝不能写入主机 settings.json');
+      assert.strictEqual(localRes.rootFontsFiles, 0, '本机字体绝不能上传或写入主机 fonts/ 目录');
+      assert.strictEqual(localRes.titleCssHasLocal, true, '角色选择本机字体后 CSS 变量应立即生效');
+      assert.strictEqual(localRes.afterDeleteLocalCount, 0, '移除本机字体应清理清单');
+
+      await helper.click('.dialog-settings .dialog-actions .btn-primary');
+      await helper.waitFor('!document.querySelector(".dialog-settings")', '关闭设置弹窗');
+    });
+
     assert.deepStrictEqual(page.errors, [], 'fonts 节不应产生页面错误');
   });
 
@@ -1059,7 +1099,7 @@ try {
 
     await suite.check('首次绑定 helpSeen=false 根目录自动弹出帮助页（data-auto="1"），关闭后写入 helpSeen=true 且下次不再自动弹出', async () => {
       await page.evaluate(`
-        try { window.localStorage.removeItem('timeline-edit.help.localSeen'); } catch {}
+        try { window.localStorage.removeItem('timeline-editor.help.localSeen'); } catch {}
         const dir = window.__createMockRootDir('help-root', {
           withIndex: true,
           withFontsDir: true,

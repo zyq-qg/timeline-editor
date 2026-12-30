@@ -1001,6 +1001,11 @@ var TimelineApp = (() => {
     BRANCH_COLORS: () => BRANCH_COLORS,
     COALESCE_MS: () => COALESCE_MS,
     COLOR_CHOICES: () => COLOR_CHOICES,
+    COMMENT_INNER_GAP: () => COMMENT_INNER_GAP,
+    COMMENT_MIN_WIDTH: () => COMMENT_MIN_WIDTH,
+    COMMENT_PAD_BOTTOM: () => COMMENT_PAD_BOTTOM,
+    COMMENT_PAD_TOP: () => COMMENT_PAD_TOP,
+    COMMENT_PAD_X: () => COMMENT_PAD_X,
     CONFIRM_DELETE_OVER: () => CONFIRM_DELETE_OVER,
     CONNECTOR_STYLES: () => CONNECTOR_STYLES,
     DEFAULT_ASSET_STORAGE_POLICY: () => DEFAULT_ASSET_STORAGE_POLICY,
@@ -1084,6 +1089,9 @@ var TimelineApp = (() => {
     colorLabelsForTheme: () => colorLabelsForTheme,
     comboFromEvent: () => comboFromEvent,
     computeAutoTidyPositions: () => computeAutoTidyPositions,
+    computeAutoTidyWithComments: () => computeAutoTidyWithComments,
+    computeCommentBounds: () => computeCommentBounds,
+    computeCommentGatherPositions: () => computeCommentGatherPositions,
     computeDeleteAxisPlan: () => computeDeleteAxisPlan,
     computeDeletePagePlan: () => computeDeletePagePlan,
     computeDeletePlan: () => computeDeletePlan,
@@ -1224,7 +1232,7 @@ var TimelineApp = (() => {
   });
 
   // src/core/constants.ts
-  var FORMAT = "timeline-edit";
+  var FORMAT = "timeline-editor";
   var VERSION = 4;
   var UNDO_LIMIT = 100;
   var COALESCE_MS = 500;
@@ -1312,8 +1320,8 @@ var TimelineApp = (() => {
     { id: "fishbone", label: "鱼骨图" }
   ];
   var DEFAULT_VIEW_ORIENTATION = "vertical";
-  var PICKER_ID_PROJECT = "timeline-edit-project";
-  var PICKER_ID_WORKSPACE = "timeline-edit-workspace";
+  var PICKER_ID_PROJECT = "timeline-editor-project";
+  var PICKER_ID_WORKSPACE = "timeline-editor-workspace";
   var PROJECT_FILE_NAME = "timeline.json";
   var PROJECTS_REGISTRY_FILE = "projects.json";
   var ASSET_STORAGE_POLICIES = ["threshold", "ask", "copy", "link"];
@@ -2760,7 +2768,38 @@ var TimelineApp = (() => {
             }
           }
         }
-        pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos });
+        const unfiledComments = [];
+        if (Array.isArray(rp.unfiledComments)) {
+          const unfiledSet = new Set(unfiled);
+          const claimedByComment = /* @__PURE__ */ new Set();
+          const seenCommentIds = /* @__PURE__ */ new Set();
+          for (const rc of rp.unfiledComments) {
+            if (!isPlainObject2(rc)) continue;
+            let cid = asString(rc.id, "").trim();
+            if (!cid || cid.startsWith("unfiled:") || seenCommentIds.has(cid)) {
+              cid = uid("cm");
+              while (seenCommentIds.has(cid)) cid = uid("cm");
+            }
+            const memberIds = [];
+            if (Array.isArray(rc.nodeIds)) {
+              for (const nid of rc.nodeIds) {
+                if (typeof nid === "string" && unfiledSet.has(nid) && !claimedByComment.has(nid)) {
+                  claimedByComment.add(nid);
+                  memberIds.push(nid);
+                }
+              }
+            }
+            if (memberIds.length === 0) continue;
+            seenCommentIds.add(cid);
+            unfiledComments.push({
+              id: cid,
+              title: asString(rc.title, "备注"),
+              color: asString(rc.color, ""),
+              nodeIds: memberIds
+            });
+          }
+        }
+        pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos, unfiledComments });
       }
     }
     const globalUnfiled = [];
@@ -2779,6 +2818,37 @@ var TimelineApp = (() => {
         if (isPlainObject2(pos) && typeof pos.x === "number" && Number.isFinite(pos.x) && typeof pos.y === "number" && Number.isFinite(pos.y)) {
           setOwn(globalUnfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
         }
+      }
+    }
+    const globalUnfiledComments = [];
+    if (Array.isArray(raw.globalUnfiledComments)) {
+      const globalSet = new Set(globalUnfiled);
+      const claimedByComment = /* @__PURE__ */ new Set();
+      const seenCommentIds = /* @__PURE__ */ new Set();
+      for (const rc of raw.globalUnfiledComments) {
+        if (!isPlainObject2(rc)) continue;
+        let cid = asString(rc.id, "").trim();
+        if (!cid || cid.startsWith("unfiled:") || seenCommentIds.has(cid)) {
+          cid = uid("cm");
+          while (seenCommentIds.has(cid)) cid = uid("cm");
+        }
+        const memberIds = [];
+        if (Array.isArray(rc.nodeIds)) {
+          for (const nid of rc.nodeIds) {
+            if (typeof nid === "string" && globalSet.has(nid) && !claimedByComment.has(nid)) {
+              claimedByComment.add(nid);
+              memberIds.push(nid);
+            }
+          }
+        }
+        if (memberIds.length === 0) continue;
+        seenCommentIds.add(cid);
+        globalUnfiledComments.push({
+          id: cid,
+          title: asString(rc.title, "备注"),
+          color: asString(rc.color, ""),
+          nodeIds: memberIds
+        });
       }
     }
     if (pages.length === 0) {
@@ -2935,7 +3005,8 @@ var TimelineApp = (() => {
         pages,
         nodes,
         globalUnfiled,
-        globalUnfiledPos
+        globalUnfiledPos,
+        globalUnfiledComments
       },
       warnings
     };
@@ -3340,7 +3411,16 @@ var TimelineApp = (() => {
     let list2 = null;
     let insertAt = 0;
     let targetParentNodeId = null;
-    if (target.nodeId && hasOwn(draft.nodes, target.nodeId)) {
+    if (target.containerId) {
+      const cList = containerList(draft, target.containerId);
+      if (cList) {
+        list2 = cList;
+        insertAt = list2.length;
+        if (hasOwn(draft.nodes, target.containerId)) {
+          targetParentNodeId = target.containerId;
+        }
+      }
+    } else if (target.nodeId && hasOwn(draft.nodes, target.nodeId)) {
       if (target.asChild) {
         const parent = draft.nodes[target.nodeId];
         list2 = parent.children;
@@ -3383,6 +3463,29 @@ var TimelineApp = (() => {
       node.links = node.links.filter((l) => linkIsValid(draft, l, nid));
     }
     list2.splice(insertAt, 0, ...newRoots);
+    if (target.containerId && target.dropPos) {
+      if (target.containerId === GLOBAL_UNFILED_ID) {
+        if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+        newRoots.forEach((id, idx) => {
+          setOwn(draft.globalUnfiledPos, id, {
+            x: Math.max(16, Math.round(target.dropPos.x + idx * 24)),
+            y: Math.max(16, Math.round(target.dropPos.y + idx * 24))
+          });
+        });
+      } else if (target.containerId.startsWith("unfiled:")) {
+        const pageId = target.containerId.slice("unfiled:".length);
+        const page = findPage(draft, pageId);
+        if (page) {
+          if (!page.unfiledPos) page.unfiledPos = {};
+          newRoots.forEach((id, idx) => {
+            setOwn(page.unfiledPos, id, {
+              x: Math.max(16, Math.round(target.dropPos.x + idx * 24)),
+              y: Math.max(16, Math.round(target.dropPos.y + idx * 24))
+            });
+          });
+        }
+      }
+    }
     return {
       roots: newRoots,
       missingAssets,
@@ -3435,7 +3538,8 @@ var TimelineApp = (() => {
         pages: structuredClone(project.pages),
         nodes: structuredClone(project.nodes),
         globalUnfiled: Array.isArray(project.globalUnfiled) ? [...project.globalUnfiled] : [],
-        globalUnfiledPos: project.globalUnfiledPos ? structuredClone(project.globalUnfiledPos) : {}
+        globalUnfiledPos: project.globalUnfiledPos ? structuredClone(project.globalUnfiledPos) : {},
+        globalUnfiledComments: Array.isArray(project.globalUnfiledComments) ? structuredClone(project.globalUnfiledComments) : []
       },
       true
     );
@@ -3483,7 +3587,8 @@ var TimelineApp = (() => {
         pages: content.pages,
         nodes: content.nodes,
         globalUnfiled: content.globalUnfiled ?? [],
-        globalUnfiledPos: content.globalUnfiledPos ?? {}
+        globalUnfiledPos: content.globalUnfiledPos ?? {},
+        globalUnfiledComments: content.globalUnfiledComments ?? []
       };
     }
     function isDirty() {
@@ -3714,23 +3819,49 @@ var TimelineApp = (() => {
       emitFocusNodeAsync(nodeId);
       return nodeId;
     }
+    function cleanupCommentsList(comments, validRoots, dead) {
+      if (!Array.isArray(comments) || comments.length === 0) return [];
+      const claimed = /* @__PURE__ */ new Set();
+      const out = [];
+      for (const cm of comments) {
+        const nextIds = cm.nodeIds.filter((nid) => {
+          if (dead.has(nid) || !validRoots.has(nid) || claimed.has(nid)) return false;
+          claimed.add(nid);
+          return true;
+        });
+        if (nextIds.length > 0) {
+          cm.nodeIds = nextIds;
+          out.push(cm);
+        }
+      }
+      return out;
+    }
     function cleanupPosMaps(draft, removedIds) {
       const dead = new Set(removedIds);
       for (const p of draft.pages) {
-        if (!p.unfiledPos) continue;
-        for (const id of Object.keys(p.unfiledPos)) {
-          if (dead.has(id) || !p.unfiled.includes(id)) {
-            delete p.unfiledPos[id];
+        const pSet = new Set(p.unfiled);
+        if (p.unfiledPos) {
+          for (const id of Object.keys(p.unfiledPos)) {
+            if (dead.has(id) || !pSet.has(id)) {
+              delete p.unfiledPos[id];
+            }
           }
         }
+        if (p.unfiledComments) {
+          p.unfiledComments = cleanupCommentsList(p.unfiledComments, pSet, dead);
+        }
       }
+      const gList = draft.globalUnfiled ?? [];
+      const gSet = new Set(gList);
       if (draft.globalUnfiledPos) {
-        const gList = draft.globalUnfiled ?? [];
         for (const id of Object.keys(draft.globalUnfiledPos)) {
-          if (dead.has(id) || !gList.includes(id)) {
+          if (dead.has(id) || !gSet.has(id)) {
             delete draft.globalUnfiledPos[id];
           }
         }
+      }
+      if (draft.globalUnfiledComments) {
+        draft.globalUnfiledComments = cleanupCommentsList(draft.globalUnfiledComments, gSet, dead);
       }
     }
     function addUnfiled(pageId, pos) {
@@ -3788,6 +3919,132 @@ var TimelineApp = (() => {
       );
       emitFocusNodeAsync(nodeId);
       return nodeId;
+    }
+    function resolveScopeCommentsMut(draft, targetContainerId) {
+      if (targetContainerId === GLOBAL_UNFILED_ID) {
+        if (!draft.globalUnfiled) draft.globalUnfiled = [];
+        if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+        if (!draft.globalUnfiledComments) draft.globalUnfiledComments = [];
+        return {
+          roots: draft.globalUnfiled,
+          posMap: draft.globalUnfiledPos,
+          comments: draft.globalUnfiledComments
+        };
+      }
+      if (targetContainerId.startsWith("unfiled:")) {
+        const pageId = targetContainerId.slice("unfiled:".length);
+        const page = findPage(draft, pageId);
+        if (!page) return null;
+        if (!page.unfiledPos) page.unfiledPos = {};
+        if (!page.unfiledComments) page.unfiledComments = [];
+        return {
+          roots: page.unfiled,
+          posMap: page.unfiledPos,
+          comments: page.unfiledComments
+        };
+      }
+      return null;
+    }
+    function createUnfiledComment(targetContainerId, nodeIds, positions, title = "备注", color = "") {
+      const uniqueInput = Array.from(new Set(nodeIds));
+      if (uniqueInput.length === 0) return null;
+      const commentId = uid("cm");
+      let created = false;
+      commit("添加备注组", (draft) => {
+        const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+        if (!scopeObj) return;
+        const allowed = new Set(scopeObj.roots);
+        const validIds = uniqueInput.filter((id) => allowed.has(id));
+        if (validIds.length === 0) return;
+        const movingSet = new Set(validIds);
+        for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
+          const cm = scopeObj.comments[i];
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+          if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+        }
+        if (positions) {
+          for (const id of Object.keys(positions)) {
+            if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+            const p = positions[id];
+            setOwn(scopeObj.posMap, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+        }
+        scopeObj.comments.push({
+          id: commentId,
+          title: title.trim() || "备注",
+          color,
+          nodeIds: validIds
+        });
+        created = true;
+      });
+      return created ? commentId : null;
+    }
+    function updateUnfiledComment(targetContainerId, commentId, patch, origin = "action") {
+      return commit(
+        patch.color !== void 0 && patch.title === void 0 ? "修改备注配色" : "修改备注标题",
+        (draft) => {
+          const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+          if (!scopeObj) return;
+          const target = scopeObj.comments.find((c) => c.id === commentId);
+          if (!target) return;
+          if (patch.title !== void 0) target.title = patch.title;
+          if (patch.color !== void 0) target.color = patch.color;
+        },
+        {
+          coalesce: patch.title !== void 0 ? `comment-title:${commentId}` : null,
+          origin
+        }
+      );
+    }
+    function dissolveUnfiledComment(targetContainerId, commentId) {
+      return commit("解散备注框", (draft) => {
+        const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+        if (!scopeObj) return;
+        const idx = scopeObj.comments.findIndex((c) => c.id === commentId);
+        if (idx >= 0) scopeObj.comments.splice(idx, 1);
+      });
+    }
+    function deleteUnfiledCommentWithNodes(targetContainerId, commentId) {
+      const comments = targetContainerId === GLOBAL_UNFILED_ID ? content.globalUnfiledComments ?? [] : targetContainerId.startsWith("unfiled:") ? findPage(content, targetContainerId.slice("unfiled:".length))?.unfiledComments ?? [] : [];
+      const target = comments.find((c) => c.id === commentId);
+      if (!target) return 0;
+      const memberIds = [...target.nodeIds];
+      let removedCount = 0;
+      batch("删除备注组及节点", () => {
+        if (memberIds.length > 0) {
+          removedCount = deleteNodes(memberIds);
+        }
+        dissolveUnfiledComment(targetContainerId, commentId);
+      });
+      return removedCount;
+    }
+    function setUnfiledCommentMembership(targetContainerId, nodeIds, targetCommentId) {
+      const uniqueInput = Array.from(new Set(nodeIds));
+      if (uniqueInput.length === 0) return false;
+      return commit(targetCommentId ? "加入备注组" : "移出备注组", (draft) => {
+        const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+        if (!scopeObj) return;
+        const allowed = new Set(scopeObj.roots);
+        const validIds = uniqueInput.filter((id) => allowed.has(id));
+        if (validIds.length === 0) return;
+        const movingSet = new Set(validIds);
+        const targetCm = targetCommentId ? scopeObj.comments.find((c) => c.id === targetCommentId) : null;
+        if (targetCommentId && !targetCm) return;
+        for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
+          const cm = scopeObj.comments[i];
+          if (targetCm && cm.id === targetCm.id) continue;
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+          if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+        }
+        if (targetCm) {
+          for (const id of validIds) {
+            if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
+          }
+        }
+      });
     }
     function setUnfiledPositions(targetContainerId, positions) {
       const keys = Object.keys(positions);
@@ -4241,12 +4498,19 @@ var TimelineApp = (() => {
           }
         } else if (opts?.range && selection.nodeId && hasOwn(content.nodes, selection.nodeId)) {
           const order = pageOrder(content, activePage().id);
-          const a = order.indexOf(selection.nodeId);
-          const b = order.indexOf(nodeId);
+          let a = order.indexOf(selection.nodeId);
+          let b = order.indexOf(nodeId);
+          let targetList = order;
+          if (a < 0 || b < 0) {
+            const gList = content.globalUnfiled ?? [];
+            a = gList.indexOf(selection.nodeId);
+            b = gList.indexOf(nodeId);
+            targetList = gList;
+          }
           if (a >= 0 && b >= 0) {
             const min = Math.min(a, b);
             const max = Math.max(a, b);
-            selection.nodeIds = order.slice(min, max + 1);
+            selection.nodeIds = targetList.slice(min, max + 1);
             selection.nodeId = nodeId;
           } else {
             selectSingleNodeInternal(nodeId);
@@ -4369,7 +4633,8 @@ var TimelineApp = (() => {
         pages: content.pages,
         nodes: content.nodes,
         globalUnfiled: content.globalUnfiled ?? [],
-        globalUnfiledPos: content.globalUnfiledPos ?? {}
+        globalUnfiledPos: content.globalUnfiledPos ?? {},
+        globalUnfiledComments: content.globalUnfiledComments ?? []
       };
       return JSON.stringify(snapshot, null, 2);
     }
@@ -4409,14 +4674,14 @@ var TimelineApp = (() => {
       lastSavedAt = whenIso || (/* @__PURE__ */ new Date()).toISOString();
       lastSavedKind = kind;
       lastCoalesceKey = null;
-      emit({ label: "已保存", origin: "io" });
+      emit({ label: "已保存", origin: "io", transient: true });
     }
     function markUnsaved() {
       savedRev = -1;
       lastSavedAt = "";
       lastSavedKind = "";
       lastCoalesceKey = null;
-      emit({ label: "", origin: "io" });
+      emit({ label: "", origin: "io", transient: true });
     }
     function subscribe(fn) {
       listeners.add(fn);
@@ -4481,6 +4746,11 @@ var TimelineApp = (() => {
       addUnfiled,
       addGlobalUnfiled,
       setUnfiledPositions,
+      createUnfiledComment,
+      updateUnfiledComment,
+      dissolveUnfiledComment,
+      deleteUnfiledCommentWithNodes,
+      setUnfiledCommentMembership,
       deleteNodes,
       deleteNode,
       moveNodes,
@@ -4539,6 +4809,11 @@ var TimelineApp = (() => {
   }
 
   // src/core/layout/snap-guides.ts
+  var COMMENT_PAD_X = 16;
+  var COMMENT_PAD_TOP = 40;
+  var COMMENT_PAD_BOTTOM = 16;
+  var COMMENT_INNER_GAP = 18;
+  var COMMENT_MIN_WIDTH = 200;
   function spansOverlap(a1, a2, b1, b2) {
     return Math.max(a1, b1) < Math.min(a2, b2);
   }
@@ -4657,8 +4932,44 @@ var TimelineApp = (() => {
     const guides = [];
     const finalX = bestX ? bestX.pos : baseX;
     const finalY = bestY ? bestY.pos : baseY;
-    if (bestX) guides.push(bestX.guide);
-    if (bestY) guides.push(bestY.guide);
+    if (bestX) {
+      const gx = { ...bestX.guide };
+      if (gx.kind === "align") {
+        let minY = Math.min(gx.from, finalY - 8);
+        let maxY = Math.max(gx.to, finalY + mh + 8);
+        for (const peer of peers) {
+          const pL = peer.x;
+          const pR = peer.x + peer.width;
+          const pCx = peer.x + peer.width / 2;
+          if (Math.abs(pL - gx.coord) <= 1 || Math.abs(pR - gx.coord) <= 1 || Math.abs(pCx - gx.coord) <= 1) {
+            minY = Math.min(minY, peer.y - 8);
+            maxY = Math.max(maxY, peer.y + peer.height + 8);
+          }
+        }
+        gx.from = Math.round(minY);
+        gx.to = Math.round(maxY);
+      }
+      guides.push(gx);
+    }
+    if (bestY) {
+      const gy = { ...bestY.guide };
+      if (gy.kind === "align") {
+        let minX = Math.min(gy.from, finalX - 8);
+        let maxX = Math.max(gy.to, finalX + mw + 8);
+        for (const peer of peers) {
+          const pT = peer.y;
+          const pB = peer.y + peer.height;
+          const pCy = peer.y + peer.height / 2;
+          if (Math.abs(pT - gy.coord) <= 1 || Math.abs(pB - gy.coord) <= 1 || Math.abs(pCy - gy.coord) <= 1) {
+            minX = Math.min(minX, peer.x - 8);
+            maxX = Math.max(maxX, peer.x + peer.width + 8);
+          }
+        }
+        gy.from = Math.round(minX);
+        gy.to = Math.round(maxX);
+      }
+      guides.push(gy);
+    }
     return {
       x: Math.round(finalX),
       y: Math.round(finalY),
@@ -4666,6 +4977,160 @@ var TimelineApp = (() => {
       snappedY: bestY !== null,
       guides
     };
+  }
+  function computeCommentBounds(memberBoxes) {
+    if (memberBoxes.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxR = -Infinity;
+    let maxB = -Infinity;
+    for (const b of memberBoxes) {
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.width > maxR) maxR = b.x + b.width;
+      if (b.y + b.height > maxB) maxB = b.y + b.height;
+    }
+    const x = Math.max(8, Math.round(minX - COMMENT_PAD_X));
+    const y = Math.max(8, Math.round(minY - COMMENT_PAD_TOP));
+    const contentW = maxR - minX;
+    const width = Math.max(COMMENT_MIN_WIDTH, Math.round(contentW + COMMENT_PAD_X * 2));
+    const height = Math.round(maxB - minY + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM);
+    return { x, y, width, height };
+  }
+  function rectsOverlap(a, b, margin = 12) {
+    return a.x < b.x + b.width + margin && a.x + a.width + margin > b.x && a.y < b.y + b.height + margin && a.y + a.height + margin > b.y;
+  }
+  function packGroupCards(cards, maxRowWidth, gap = COMMENT_INNER_GAP) {
+    const offsets = {};
+    let cx = 0;
+    let cy = 0;
+    let rowH = 0;
+    let maxRight = 0;
+    for (const card of cards) {
+      const w = Math.max(120, Math.ceil(card.width || 180));
+      const h2 = Math.max(48, Math.ceil(card.height || 72));
+      if (cx > 0 && cx + w > maxRowWidth) {
+        cx = 0;
+        cy += rowH + gap;
+        rowH = 0;
+      }
+      offsets[card.id] = { x: cx, y: cy };
+      cx += w + gap;
+      if (cx - gap > maxRight) maxRight = cx - gap;
+      if (h2 > rowH) rowH = h2;
+    }
+    const innerWidth = Math.max(120, maxRight);
+    const innerHeight = Math.max(48, cy + rowH);
+    const frameWidth = Math.max(COMMENT_MIN_WIDTH, innerWidth + COMMENT_PAD_X * 2);
+    const frameHeight = innerHeight + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM;
+    return { offsets, innerWidth, innerHeight, frameWidth, frameHeight };
+  }
+  function computeCommentGatherPositions(selectedBoxes, obstacleBoxes, containerWidth = 860) {
+    if (selectedBoxes.length === 0) return {};
+    const sorted = [...selectedBoxes].sort((a, b) => {
+      if (Math.abs(a.y - b.y) <= 36) return a.x - b.x;
+      return a.y - b.y;
+    });
+    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(sorted.length))));
+    const avgW = sorted.reduce((sum, b) => sum + Math.max(120, b.width || 180), 0) / sorted.length;
+    const idealRowW = Math.min(
+      Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 360),
+      Math.max(360, containerWidth - COMMENT_PAD_X * 2 - 48)
+    );
+    const packed = packGroupCards(sorted, idealRowW, COMMENT_INNER_GAP);
+    let minX = Infinity;
+    let minY = Infinity;
+    for (const b of sorted) {
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+    }
+    let frameX = Math.max(16, Math.round(minX - COMMENT_PAD_X));
+    let frameY = Math.max(16, Math.round(minY - COMMENT_PAD_TOP));
+    const candidate = { x: frameX, y: frameY, width: packed.frameWidth, height: packed.frameHeight };
+    const collides = obstacleBoxes.some((obs) => rectsOverlap(candidate, obs, 14));
+    if (collides) {
+      const free = findNextFreeSlot(
+        obstacleBoxes,
+        packed.frameWidth,
+        packed.frameHeight,
+        Math.max(containerWidth, packed.frameWidth + 40),
+        24,
+        16
+      );
+      frameX = free.x;
+      frameY = free.y;
+    }
+    const out = {};
+    for (const b of sorted) {
+      const rel = packed.offsets[b.id];
+      out[b.id] = {
+        x: Math.round(frameX + COMMENT_PAD_X + rel.x),
+        y: Math.round(frameY + COMMENT_PAD_TOP + rel.y)
+      };
+    }
+    return out;
+  }
+  function computeAutoTidyWithComments(cards, comments, containerWidth, gap = 24, padding = 20) {
+    if (comments.length === 0) {
+      return computeAutoTidyPositions(cards, containerWidth, 20, padding);
+    }
+    const cardById = /* @__PURE__ */ new Map();
+    for (const c of cards) cardById.set(c.id, c);
+    const groupedIds = /* @__PURE__ */ new Set();
+    const blocks = [];
+    const usableW = Math.max(320, containerWidth - padding * 2);
+    for (const cm of comments) {
+      const members = [];
+      for (const nid of cm.nodeIds) {
+        if (groupedIds.has(nid)) continue;
+        const card = cardById.get(nid);
+        if (card) {
+          groupedIds.add(nid);
+          members.push(card);
+        }
+      }
+      if (members.length === 0) continue;
+      const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
+      const avgW = members.reduce((s, m) => s + Math.max(120, m.width || 180), 0) / members.length;
+      const maxInnerW = Math.min(
+        Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 320),
+        Math.max(240, usableW - COMMENT_PAD_X * 2)
+      );
+      const packed = packGroupCards(members, maxInnerW, COMMENT_INNER_GAP);
+      blocks.push({
+        id: cm.id,
+        width: packed.frameWidth,
+        height: packed.frameHeight,
+        kind: "comment",
+        memberOffsets: packed.offsets
+      });
+    }
+    for (const c of cards) {
+      if (groupedIds.has(c.id)) continue;
+      blocks.push({
+        id: c.id,
+        width: Math.max(120, Math.ceil(c.width || 180)),
+        height: Math.max(48, Math.ceil(c.height || 72)),
+        kind: "card"
+      });
+    }
+    const blockPos = computeAutoTidyPositions(blocks, containerWidth, gap, padding);
+    const out = {};
+    for (const b of blocks) {
+      const bp = blockPos[b.id];
+      if (b.kind === "card") {
+        out[b.id] = bp;
+      } else if (b.memberOffsets) {
+        for (const nid of Object.keys(b.memberOffsets)) {
+          const rel = b.memberOffsets[nid];
+          out[nid] = {
+            x: Math.round(bp.x + COMMENT_PAD_X + rel.x),
+            y: Math.round(bp.y + COMMENT_PAD_TOP + rel.y)
+          };
+        }
+      }
+    }
+    return out;
   }
   function computeAutoTidyPositions(cards, containerWidth, gap = 20, padding = 20) {
     const result = {};
@@ -4703,7 +5168,7 @@ var TimelineApp = (() => {
   }
 
   // src/core/knowledge/knowledge-store.ts
-  var KNOWLEDGE_FORMAT = "timeline-edit-knowledge";
+  var KNOWLEDGE_FORMAT = "timeline-editor-knowledge";
   var KNOWLEDGE_VERSION = 1;
   var KNOWLEDGE_DIR_NAME = "knowledge";
   var KNOWLEDGE_FILE_NAME = "knowledge.json";
@@ -4720,9 +5185,9 @@ var TimelineApp = (() => {
       updatedAt: nowIso(),
       activeCategoryId: c1,
       categories: [
-        { id: c1, title: "灵感", rootIds: [], positions: {} },
-        { id: c2, title: "设定", rootIds: [], positions: {} },
-        { id: c3, title: "资料", rootIds: [], positions: {} }
+        { id: c1, title: "灵感", rootIds: [], positions: {}, comments: [] },
+        { id: c2, title: "设定", rootIds: [], positions: {}, comments: [] },
+        { id: c3, title: "资料", rootIds: [], positions: {}, comments: [] }
       ],
       nodes: {},
       assets: {}
@@ -4804,11 +5269,37 @@ var TimelineApp = (() => {
             }
           }
         }
+        const comments = [];
+        if (Array.isArray(c.comments)) {
+          const rootSet = new Set(rootIds);
+          const claimed = /* @__PURE__ */ new Set();
+          const seenCm = /* @__PURE__ */ new Set();
+          for (const rcm of c.comments) {
+            if (!rcm || typeof rcm !== "object" || Array.isArray(rcm)) continue;
+            const rec = rcm;
+            let cmId = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : uid("cm");
+            if (seenCm.has(cmId)) cmId = uid("cm");
+            const memberIds = Array.isArray(rec.nodeIds) ? rec.nodeIds.filter((nid) => {
+              if (typeof nid !== "string" || !rootSet.has(nid) || claimed.has(nid)) return false;
+              claimed.add(nid);
+              return true;
+            }) : [];
+            if (memberIds.length === 0) continue;
+            seenCm.add(cmId);
+            comments.push({
+              id: cmId,
+              title: typeof rec.title === "string" ? rec.title : "备注",
+              color: typeof rec.color === "string" ? rec.color : "",
+              nodeIds: memberIds
+            });
+          }
+        }
         categories.push({
           id: cid,
           title: typeof c.title === "string" && c.title.trim() ? c.title.trim() : "未命名分类",
           rootIds,
-          positions
+          positions,
+          comments
         });
       }
     }
@@ -4887,10 +5378,25 @@ var TimelineApp = (() => {
   function createKnowledgeStore(initial) {
     let data = initial ? normalizeKnowledgeData(initial) : createEmptyKnowledgeData();
     let selectedNodeId = null;
+    let selectedNodeIds = [];
+    let selectedCommentId = null;
     const listeners = /* @__PURE__ */ new Set();
     function emit() {
       for (const fn of Array.from(listeners)) {
         fn(data);
+      }
+    }
+    function sanitizeSelection() {
+      selectedNodeIds = selectedNodeIds.filter((id) => hasOwn(data.nodes, id));
+      if (selectedNodeId && !hasOwn(data.nodes, selectedNodeId)) {
+        selectedNodeId = selectedNodeIds[0] ?? null;
+      }
+      if (selectedNodeId && !selectedNodeIds.includes(selectedNodeId)) {
+        selectedNodeIds = [selectedNodeId];
+      }
+      if (selectedCommentId) {
+        const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === selectedCommentId));
+        if (!exists) selectedCommentId = null;
       }
     }
     function mutate(recipe) {
@@ -4898,6 +5404,7 @@ var TimelineApp = (() => {
         recipe(draft);
         draft.updatedAt = nowIso();
       });
+      sanitizeSelection();
       emit();
     }
     function activeCategory() {
@@ -4908,13 +5415,14 @@ var TimelineApp = (() => {
     }
     function load(raw) {
       data = normalizeKnowledgeData(raw);
-      if (selectedNodeId && !hasOwn(data.nodes, selectedNodeId)) {
-        selectedNodeId = null;
-      }
+      sanitizeSelection();
       emit();
     }
     function setActiveCategory(categoryId) {
       if (!data.categories.some((c) => c.id === categoryId)) return false;
+      selectedNodeId = null;
+      selectedNodeIds = [];
+      selectedCommentId = null;
       mutate((draft) => {
         draft.activeCategoryId = categoryId;
       });
@@ -4923,8 +5431,11 @@ var TimelineApp = (() => {
     function addCategory(title) {
       const id = uid("kc");
       const cleanTitle = title.trim() || `分类 ${data.categories.length + 1}`;
+      selectedNodeId = null;
+      selectedNodeIds = [];
+      selectedCommentId = null;
       mutate((draft) => {
-        draft.categories.push({ id, title: cleanTitle, rootIds: [], positions: {} });
+        draft.categories.push({ id, title: cleanTitle, rootIds: [], positions: {}, comments: [] });
         draft.activeCategoryId = id;
       });
       return id;
@@ -4990,6 +5501,8 @@ var TimelineApp = (() => {
         }
       });
       selectedNodeId = id;
+      selectedNodeIds = [id];
+      selectedCommentId = null;
       return id;
     }
     function setField(nodeId, field2, value) {
@@ -5000,27 +5513,132 @@ var TimelineApp = (() => {
       });
       return true;
     }
-    function deleteNode(nodeId) {
-      if (!hasOwn(data.nodes, nodeId)) return false;
+    function deleteNodes(nodeIds) {
+      const valid = nodeIds.filter((id) => hasOwn(data.nodes, id));
+      if (valid.length === 0) return 0;
+      const dead = /* @__PURE__ */ new Set();
+      const stack = [...valid];
+      while (stack.length > 0) {
+        const id = stack.pop();
+        if (dead.has(id) || !hasOwn(data.nodes, id)) continue;
+        dead.add(id);
+        for (const cid of data.nodes[id].children) stack.push(cid);
+      }
       mutate((draft) => {
-        const dead = /* @__PURE__ */ new Set();
-        const stack = [nodeId];
-        while (stack.length > 0) {
-          const id = stack.pop();
-          if (dead.has(id) || !hasOwn(draft.nodes, id)) continue;
-          dead.add(id);
-          for (const cid of draft.nodes[id].children) stack.push(cid);
-        }
         for (const cat of draft.categories) {
           cat.rootIds = cat.rootIds.filter((rid) => !dead.has(rid));
           for (const rid of dead) delete cat.positions[rid];
+          for (let i = cat.comments.length - 1; i >= 0; i--) {
+            const cm = cat.comments[i];
+            cm.nodeIds = cm.nodeIds.filter((rid) => !dead.has(rid));
+            if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
+          }
         }
         for (const id of Object.keys(draft.nodes)) {
           const n = draft.nodes[id];
           n.children = n.children.filter((cid) => !dead.has(cid));
         }
         for (const id of dead) delete draft.nodes[id];
-        if (selectedNodeId && dead.has(selectedNodeId)) selectedNodeId = null;
+      });
+      return dead.size;
+    }
+    function deleteNode(nodeId) {
+      return deleteNodes([nodeId]) > 0;
+    }
+    function createComment(categoryId, nodeIds, positions, title = "备注", color = "") {
+      const targetCatId = categoryId || activeCategory().id;
+      const catSnap = data.categories.find((c) => c.id === targetCatId);
+      if (!catSnap) return null;
+      const allowed = new Set(catSnap.rootIds);
+      const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
+      if (validIds.length === 0) return null;
+      const commentId = uid("cm");
+      const movingSet = new Set(validIds);
+      mutate((draft) => {
+        const cat = draft.categories.find((c) => c.id === targetCatId);
+        if (!cat) return;
+        for (let i = cat.comments.length - 1; i >= 0; i--) {
+          const cm = cat.comments[i];
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+          if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
+        }
+        if (positions) {
+          for (const id of Object.keys(positions)) {
+            if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+            const p = positions[id];
+            setOwn(cat.positions, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+        }
+        cat.comments.push({
+          id: commentId,
+          title: title.trim() || "备注",
+          color,
+          nodeIds: validIds
+        });
+      });
+      selectedCommentId = commentId;
+      selectedNodeId = null;
+      selectedNodeIds = [];
+      emit();
+      return commentId;
+    }
+    function updateComment(categoryId, commentId, patch) {
+      const cat = data.categories.find((c) => c.id === categoryId);
+      if (!cat || !cat.comments.some((cm) => cm.id === commentId)) return false;
+      mutate((draft) => {
+        const c = draft.categories.find((x) => x.id === categoryId);
+        const cm = c?.comments.find((x) => x.id === commentId);
+        if (!cm) return;
+        if (patch.title !== void 0) cm.title = patch.title;
+        if (patch.color !== void 0) cm.color = patch.color;
+      });
+      return true;
+    }
+    function dissolveComment(categoryId, commentId) {
+      const cat = data.categories.find((c) => c.id === categoryId);
+      if (!cat || !cat.comments.some((cm) => cm.id === commentId)) return false;
+      mutate((draft) => {
+        const c = draft.categories.find((x) => x.id === categoryId);
+        if (!c) return;
+        c.comments = c.comments.filter((cm) => cm.id !== commentId);
+      });
+      return true;
+    }
+    function deleteCommentWithNodes(categoryId, commentId) {
+      const cat = data.categories.find((c) => c.id === categoryId);
+      const cm = cat?.comments.find((x) => x.id === commentId);
+      if (!cm) return 0;
+      const memberIds = [...cm.nodeIds];
+      const removed = deleteNodes(memberIds);
+      dissolveComment(categoryId, commentId);
+      return removed;
+    }
+    function setCommentMembership(categoryId, nodeIds, targetCommentId) {
+      const catSnap = data.categories.find((c) => c.id === categoryId);
+      if (!catSnap) return false;
+      const allowed = new Set(catSnap.rootIds);
+      const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
+      if (validIds.length === 0) return false;
+      if (targetCommentId && !catSnap.comments.some((c) => c.id === targetCommentId)) return false;
+      const movingSet = new Set(validIds);
+      mutate((draft) => {
+        const c = draft.categories.find((x) => x.id === categoryId);
+        if (!c) return;
+        const targetCm = targetCommentId ? c.comments.find((x) => x.id === targetCommentId) : null;
+        for (let i = c.comments.length - 1; i >= 0; i--) {
+          const cm = c.comments[i];
+          if (targetCm && cm.id === targetCm.id) continue;
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+          if (cm.nodeIds.length === 0) c.comments.splice(i, 1);
+        }
+        if (targetCm) {
+          for (const id of validIds) {
+            if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
+          }
+        }
       });
       return true;
     }
@@ -5114,6 +5732,8 @@ var TimelineApp = (() => {
       });
       const newRootId = nodeIdMap.get(rootId);
       selectedNodeId = newRootId;
+      selectedNodeIds = [newRootId];
+      selectedCommentId = null;
       return { rootId: newRootId, assetIdMap };
     }
     return {
@@ -5123,8 +5743,66 @@ var TimelineApp = (() => {
       get selectedNodeId() {
         return selectedNodeId;
       },
-      select(nodeId) {
-        selectedNodeId = nodeId && hasOwn(data.nodes, nodeId) ? nodeId : null;
+      get selectedNodeIds() {
+        return [...selectedNodeIds];
+      },
+      get selectedCommentId() {
+        return selectedCommentId;
+      },
+      select(nodeId, opts) {
+        selectedCommentId = null;
+        if (!nodeId || !hasOwn(data.nodes, nodeId)) {
+          selectedNodeId = null;
+          selectedNodeIds = [];
+          emit();
+          return;
+        }
+        if (opts?.additive) {
+          if (selectedNodeIds.includes(nodeId)) {
+            selectedNodeIds = selectedNodeIds.filter((id) => id !== nodeId);
+            selectedNodeId = selectedNodeIds[selectedNodeIds.length - 1] ?? null;
+          } else {
+            selectedNodeIds = [...selectedNodeIds, nodeId];
+            selectedNodeId = nodeId;
+          }
+        } else if (opts?.range && selectedNodeId && hasOwn(data.nodes, selectedNodeId)) {
+          const order = activeCategory().rootIds;
+          const a = order.indexOf(selectedNodeId);
+          const b = order.indexOf(nodeId);
+          if (a >= 0 && b >= 0) {
+            const min = Math.min(a, b);
+            const max = Math.max(a, b);
+            selectedNodeIds = order.slice(min, max + 1);
+            selectedNodeId = nodeId;
+          } else {
+            selectedNodeId = nodeId;
+            selectedNodeIds = [nodeId];
+          }
+        } else {
+          selectedNodeId = nodeId;
+          selectedNodeIds = [nodeId];
+        }
+        emit();
+      },
+      selectNodes(ids, primaryId) {
+        selectedCommentId = null;
+        const valid = Array.from(new Set(ids)).filter((id) => hasOwn(data.nodes, id));
+        selectedNodeIds = valid;
+        selectedNodeId = primaryId && valid.includes(primaryId) ? primaryId : valid[0] ?? null;
+        emit();
+      },
+      selectComment(commentId) {
+        if (!commentId) {
+          selectedCommentId = null;
+          emit();
+          return;
+        }
+        const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === commentId));
+        selectedCommentId = exists ? commentId : null;
+        if (selectedCommentId) {
+          selectedNodeId = null;
+          selectedNodeIds = [];
+        }
         emit();
       },
       activeCategory,
@@ -5138,7 +5816,13 @@ var TimelineApp = (() => {
       addNode,
       setField,
       deleteNode,
+      deleteNodes,
       setPositions,
+      createComment,
+      updateComment,
+      dissolveComment,
+      deleteCommentWithNodes,
+      setCommentMembership,
       addAsset,
       importSubtree,
       cloneSubtreeToProject: (rootId) => cloneKnowledgeSubtree(data.nodes, data.assets, rootId),
@@ -5523,7 +6207,7 @@ var TimelineApp = (() => {
           const path = nodePath(content, id);
           const ancestors = path ? path.split(" › ") : [];
           ancestors.pop();
-          const whereParts = axis === null ? [page.title, "未归类", ...ancestors] : [page.title, ...ancestors];
+          const whereParts = axis === null ? [page.title, "自由画板", ...ancestors] : [page.title, ...ancestors];
           found.push({
             nodeId: id,
             node,
@@ -5574,7 +6258,7 @@ var TimelineApp = (() => {
             fields: hit.fields,
             score: hit.score,
             path,
-            where: ["项目全局游离", ...ancestors].join(" › ")
+            where: ["项目全局自由画板", ...ancestors].join(" › ")
           });
         }
         for (let i = node.children.length - 1; i >= 0; i--) {
@@ -5596,7 +6280,7 @@ var TimelineApp = (() => {
   }
 
   // src/core/paste/parse-paste.ts
-  var NODE_CLIP_PREFIX = "timeline-edit:node:";
+  var NODE_CLIP_PREFIX = "timeline-editor:node:";
   var BULLET_PREFIX_RE = /^[\s\u3000]*(?:[-*+]|\d+[.)]|[一二三四五六七八九十]+[、.])\s+/;
   var LOCAL_FILE_EXTENSIONS = /* @__PURE__ */ new Set([
     "md",
@@ -6142,6 +6826,41 @@ var TimelineApp = (() => {
     }
     return true;
   }
+  function equalCommentArray(a, b) {
+    const la = a ?? [];
+    const lb = b ?? [];
+    if (la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i++) {
+      const x = la[i];
+      const y = lb[i];
+      if (!x || !y || x.id !== y.id || x.title !== y.title || x.color !== y.color) return false;
+      if (!equalStringArray(x.nodeIds, y.nodeIds)) return false;
+    }
+    return true;
+  }
+  function mergeCommentsList(localComments, draftComments, validRoots) {
+    const validSet = new Set(validRoots);
+    const byId = /* @__PURE__ */ new Map();
+    for (const cm of localComments ?? []) {
+      byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+    }
+    for (const cm of draftComments ?? []) {
+      byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+    }
+    const claimed = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const cm of byId.values()) {
+      const nextIds = cm.nodeIds.filter((nid) => {
+        if (!validSet.has(nid) || claimed.has(nid)) return false;
+        claimed.add(nid);
+        return true;
+      });
+      if (nextIds.length > 0) {
+        out.push({ id: cm.id, title: cm.title, color: cm.color, nodeIds: nextIds });
+      }
+    }
+    return out;
+  }
   function eqProject(a, b) {
     if (a === b) return true;
     if (!a || !b) return false;
@@ -6159,6 +6878,7 @@ var TimelineApp = (() => {
       }
     }
     if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
+    if (!equalCommentArray(a.globalUnfiledComments, b.globalUnfiledComments)) return false;
     if (a.pages.length !== b.pages.length) return false;
     for (let pi = 0; pi < a.pages.length; pi++) {
       const pa = a.pages[pi];
@@ -6166,6 +6886,7 @@ var TimelineApp = (() => {
       if (!pa || !pb) return false;
       if (pa.id !== pb.id || pa.title !== pb.title) return false;
       if (!equalStringArray(pa.unfiled, pb.unfiled)) return false;
+      if (!equalCommentArray(pa.unfiledComments, pb.unfiledComments)) return false;
       if (pa.axes.length !== pb.axes.length) return false;
       for (let ai = 0; ai < pa.axes.length; ai++) {
         const xa = pa.axes[ai];
@@ -7117,12 +7838,18 @@ var TimelineApp = (() => {
         if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
       }
       pg.unfiledPos = mergedPos;
+      pg.unfiledComments = mergeCommentsList(localPg?.unfiledComments, draftPg?.unfiledComments, pg.unfiled);
     }
     const globalUnfiledPos = {};
     for (const nid of globalUnfiled) {
       const pos = (draft.globalUnfiledPos && hasOwn(draft.globalUnfiledPos, nid) ? draft.globalUnfiledPos[nid] : void 0) ?? (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : void 0);
       if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
     }
+    const globalUnfiledComments = mergeCommentsList(
+      local.globalUnfiledComments,
+      draft.globalUnfiledComments,
+      globalUnfiled
+    );
     const usedAssets = /* @__PURE__ */ new Set();
     for (const nid of Object.keys(nodes)) {
       const node = nodes[nid];
@@ -7192,7 +7919,8 @@ var TimelineApp = (() => {
       pages,
       nodes,
       globalUnfiled,
-      globalUnfiledPos
+      globalUnfiledPos,
+      globalUnfiledComments
     };
     const checked = normalizeProject(assembled);
     return {
@@ -12003,19 +12731,39 @@ ${annotation}` : annotation;
           onClick: () => deps.pasteAt({ nodeId })
         },
         {
-          label: "移入游离区（当前页）",
+          label: "移入自由画板（当前页）",
           onClick: () => {
             store.moveNodes(ids, store.unfiledId(store.activePage().id), Number.MAX_SAFE_INTEGER);
           }
         },
         {
-          label: "移入游离区（项目全局）",
+          label: "移入自由画板（项目全局）",
           onClick: () => {
             store.moveNodes(ids, "unfiled:__global__", Number.MAX_SAFE_INTEGER);
           }
         },
+        ...(() => {
+          const loc = store.locate(nodeId);
+          if (!loc || !loc.unfiled && !loc.globalUnfiled) return [];
+          const owning = deps.findCommentContainingNode?.(nodeId) ?? null;
+          const extra = [];
+          if (deps.createUnfiledCommentFromSelection) {
+            extra.push({
+              label: many ? `为 ${ids.length} 个节点添加备注组` : "添加备注组",
+              hint: "C",
+              onClick: () => deps.createUnfiledCommentFromSelection?.()
+            });
+          }
+          if (owning && deps.removeNodesFromComment) {
+            extra.push({
+              label: `移出备注组「${owning.comment.title || "备注"}」`,
+              onClick: () => deps.removeNodesFromComment?.(ids)
+            });
+          }
+          return extra;
+        })(),
         {
-          label: "存入知识库",
+          label: "存入资料库",
           onClick: () => {
             for (const id of ids) deps.saveNodeToKnowledge?.(id);
           }
@@ -12105,13 +12853,13 @@ ${annotation}` : annotation;
           }
         },
         {
-          label: "新增游离节点（当前页）",
+          label: "在自由画板新建节点（当前页）",
           onClick: () => {
             store.addUnfiled(page.id);
           }
         },
         {
-          label: "新增游离节点（项目全局）",
+          label: "在自由画板新建节点（项目全局）",
           onClick: () => {
             store.addGlobalUnfiled();
           }
@@ -12472,7 +13220,7 @@ ${annotation}` : annotation;
           if (!newId) return false;
           const msg2 = await deps.onAction.importMediaFiles(newId, mediaFiles);
           toast.show(
-            msg2 ? `${msg2}（已放进「未归类」，拖到时间轴上即可归类）` : "已新建一个未归类节点",
+            msg2 ? `${msg2}（已放入「自由画板」，拖到时间轴上即可归类）` : "已在自由画板新建节点",
             { kind: "warn" }
           );
           return true;
@@ -12500,7 +13248,7 @@ ${annotation}` : annotation;
         if (!newId) return false;
         const message2 = applyTextPasteToNode(newId, classified);
         toast.show(
-          message2 ? `${message2}（已放进「未归类」，拖到时间轴上即可归类）` : "已新建一个未归类节点",
+          message2 ? `${message2}（已放入「自由画板」，拖到时间轴上即可归类）` : "已在自由画板新建节点",
           { kind: "warn" }
         );
         return true;
@@ -13219,9 +13967,8 @@ ${annotation}` : annotation;
   function createInlineRename(canvasEl, store) {
     let activeFinish = null;
     function findNodeTitleEl(nodeId) {
-      return canvasEl.querySelector(
-        `li.node[data-node-id="${escapeAttrValue(nodeId)}"] > .node-card > .node-title`
-      );
+      const sel = `li.node[data-node-id="${escapeAttrValue(nodeId)}"] > .node-card > .node-title`;
+      return canvasEl.querySelector(sel) ?? document.querySelector(`#unfiled-workbench ${sel}`);
     }
     function findAxisTitleEl(axisId) {
       return canvasEl.querySelector(
@@ -13536,7 +14283,7 @@ ${annotation}` : annotation;
       "div",
       {
         class: `node-card${selected ? " is-selected" : ""}${primary ? " is-primary" : ""}`,
-        draggable: true,
+        draggable: !inUnfiled,
         dataset: {
           nodeId,
           collapsed: collapsed ? "true" : "false"
@@ -16892,7 +17639,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/shell/topbar-status.ts
-  var HIDE_TIPS_STORAGE_KEY = "timeline-edit.ui.hideStatusTips";
+  var HIDE_TIPS_STORAGE_KEY = "timeline-editor.ui.hideStatusTips";
   function loadTipsHidden() {
     try {
       return window.localStorage.getItem(HIDE_TIPS_STORAGE_KEY) === "1";
@@ -17963,80 +18710,114 @@ ${annotation}` : annotation;
     };
   }
 
-  // src/ui/shell/panel-resizer.ts
-  var STORAGE_KEY = "timeline-edit.ui.panelLayout";
-  var DEFAULT_WIDTH = 320;
-  var MIN_WIDTH = 240;
-  var MAX_ABS_WIDTH = 720;
-  var MAX_RATIO = 0.6;
-  var COLLAPSE_THRESHOLD = 120;
-  function loadLayoutState() {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { width: DEFAULT_WIDTH, collapsed: false };
-      const parsed = JSON.parse(raw);
-      const width = parsed && typeof parsed.width === "number" && Number.isFinite(parsed.width) ? parsed.width : DEFAULT_WIDTH;
-      const collapsed = Boolean(parsed && parsed.collapsed === true);
-      return { width, collapsed };
-    } catch {
-      return { width: DEFAULT_WIDTH, collapsed: false };
+  // src/ui/shell/dock-resizer.ts
+  function createDockResizer(opts) {
+    const {
+      storageKey,
+      placement,
+      hostEl,
+      resizerEl,
+      toggleBtnEl,
+      panelEl,
+      cssVar,
+      hostCollapsedClass,
+      panelCollapsedClass,
+      bodyResizingClass,
+      storageSizeKey = "size",
+      defaultSize,
+      minSize,
+      maxAbsSize,
+      maxRatio,
+      collapseThreshold,
+      defaultCollapsed = false,
+      panelLabel
+    } = opts;
+    const isHorizontalBar = placement === "bottom" || placement === "top";
+    function loadState() {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) return { size: defaultSize, collapsed: defaultCollapsed };
+        const parsed = JSON.parse(raw);
+        const rawSize = parsed && typeof parsed[storageSizeKey] === "number" ? parsed[storageSizeKey] : parsed && typeof parsed.size === "number" ? parsed.size : defaultSize;
+        const size2 = Number.isFinite(rawSize) ? rawSize : defaultSize;
+        const collapsed2 = parsed && typeof parsed.collapsed === "boolean" ? parsed.collapsed : defaultCollapsed;
+        return { size: size2, collapsed: collapsed2 };
+      } catch {
+        return { size: defaultSize, collapsed: defaultCollapsed };
+      }
     }
-  }
-  function saveLayoutState(state) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
+    function saveState(state) {
+      try {
+        const payload = {
+          [storageSizeKey]: state.size,
+          collapsed: state.collapsed
+        };
+        window.localStorage.setItem(storageKey, JSON.stringify(payload));
+      } catch {
+      }
     }
-  }
-  function createPanelResizer(workspaceEl, resizerEl, toggleBtnEl, panelEl) {
-    const initial = loadLayoutState();
-    let width = initial.width;
+    const initial = loadState();
+    let size = initial.size;
     let collapsed = initial.collapsed;
     let dragging = false;
     let activePointerId = null;
-    function maxWidth() {
-      const w = workspaceEl.clientWidth || window.innerWidth;
-      return Math.max(MIN_WIDTH, Math.min(MAX_ABS_WIDTH, Math.floor(w * MAX_RATIO)));
+    function maxSize() {
+      const hostMeasure = isHorizontalBar ? hostEl.clientHeight || window.innerHeight : hostEl.clientWidth || window.innerWidth;
+      const byRatio = Math.floor(hostMeasure * maxRatio);
+      const bounded = maxAbsSize !== void 0 ? Math.min(maxAbsSize, byRatio) : byRatio;
+      return Math.max(minSize, bounded);
     }
-    function clampWidth(val) {
-      return Math.max(MIN_WIDTH, Math.min(maxWidth(), Math.round(val)));
+    function clampSize(val) {
+      return Math.max(minSize, Math.min(maxSize(), Math.round(val)));
     }
     function apply() {
-      width = clampWidth(width);
-      workspaceEl.style.setProperty("--panel-w", `${width}px`);
-      workspaceEl.classList.toggle("is-panel-collapsed", collapsed);
-      const toggleLabel = collapsed ? "展开属性面板" : "收起属性面板";
-      toggleBtnEl.title = toggleLabel;
-      toggleBtnEl.setAttribute("aria-label", toggleLabel);
-      toggleBtnEl.setAttribute("aria-expanded", String(!collapsed));
-      resizerEl.setAttribute("aria-valuemin", String(MIN_WIDTH));
-      resizerEl.setAttribute("aria-valuemax", String(maxWidth()));
-      resizerEl.setAttribute("aria-valuenow", String(collapsed ? 0 : width));
+      size = clampSize(size);
+      hostEl.style.setProperty(cssVar, `${size}px`);
+      hostEl.classList.toggle(hostCollapsedClass, collapsed);
+      if (panelCollapsedClass) {
+        panelEl.classList.toggle(panelCollapsedClass, collapsed);
+      }
+      if (toggleBtnEl) {
+        const toggleLabel = collapsed ? `展开${panelLabel}` : `收起${panelLabel}`;
+        toggleBtnEl.title = toggleLabel;
+        toggleBtnEl.setAttribute("aria-label", toggleLabel);
+        toggleBtnEl.setAttribute("aria-expanded", String(!collapsed));
+      }
+      resizerEl.setAttribute("aria-valuemin", String(minSize));
+      resizerEl.setAttribute("aria-valuemax", String(maxSize()));
+      resizerEl.setAttribute("aria-valuenow", String(collapsed ? 0 : size));
       panelEl.setAttribute("aria-hidden", String(collapsed));
     }
     function save() {
-      saveLayoutState({ width, collapsed });
+      saveState({ size, collapsed });
     }
     function onPointerDown(ev) {
       if (ev.button !== 0) return;
-      if (ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
+      if (toggleBtnEl && ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
       ev.preventDefault();
       dragging = true;
       activePointerId = ev.pointerId;
-      document.body.classList.add("is-resizing-panel");
+      document.body.classList.add(bodyResizingClass);
       try {
         resizerEl.setPointerCapture(ev.pointerId);
       } catch {
       }
     }
+    function rawSizeFromPointer(ev) {
+      const rect = hostEl.getBoundingClientRect();
+      if (placement === "right") return rect.right - ev.clientX;
+      if (placement === "left") return ev.clientX - rect.left;
+      if (placement === "bottom") return rect.bottom - ev.clientY;
+      return ev.clientY - rect.top;
+    }
     function onPointerMove(ev) {
       if (!dragging || ev.pointerId !== activePointerId) return;
-      const rawW = workspaceEl.getBoundingClientRect().right - ev.clientX;
-      if (rawW < COLLAPSE_THRESHOLD) {
+      const raw = rawSizeFromPointer(ev);
+      if (raw < collapseThreshold) {
         collapsed = true;
       } else {
         collapsed = false;
-        width = clampWidth(rawW);
+        size = clampSize(raw);
       }
       apply();
     }
@@ -18044,7 +18825,7 @@ ${annotation}` : annotation;
       if (!dragging || ev.pointerId !== activePointerId) return;
       dragging = false;
       activePointerId = null;
-      document.body.classList.remove("is-resizing-panel");
+      document.body.classList.remove(bodyResizingClass);
       try {
         if (resizerEl.hasPointerCapture(ev.pointerId)) {
           resizerEl.releasePointerCapture(ev.pointerId);
@@ -18054,9 +18835,9 @@ ${annotation}` : annotation;
       save();
     }
     function onDblClick(ev) {
-      if (ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
+      if (toggleBtnEl && ev.target instanceof Node && toggleBtnEl.contains(ev.target)) return;
       collapsed = false;
-      width = DEFAULT_WIDTH;
+      size = defaultSize;
       apply();
       save();
     }
@@ -18069,19 +18850,21 @@ ${annotation}` : annotation;
     function onKeyDown(ev) {
       if (ev.target !== resizerEl) return;
       const step = ev.shiftKey ? 48 : 16;
-      if (ev.key === "ArrowLeft") {
+      const growKey = placement === "right" ? "ArrowLeft" : placement === "left" ? "ArrowRight" : placement === "bottom" ? "ArrowUp" : "ArrowDown";
+      const shrinkKey = placement === "right" ? "ArrowRight" : placement === "left" ? "ArrowLeft" : placement === "bottom" ? "ArrowDown" : "ArrowUp";
+      if (ev.key === growKey) {
         ev.preventDefault();
         ev.stopPropagation();
         collapsed = false;
-        width = clampWidth(width + step);
+        size = clampSize(size + step);
         apply();
         save();
         return;
       }
-      if (ev.key === "ArrowRight") {
+      if (ev.key === shrinkKey) {
         ev.preventDefault();
         ev.stopPropagation();
-        width = clampWidth(width - step);
+        size = clampSize(size - step);
         apply();
         save();
         return;
@@ -18090,7 +18873,7 @@ ${annotation}` : annotation;
         ev.preventDefault();
         ev.stopPropagation();
         collapsed = false;
-        width = DEFAULT_WIDTH;
+        size = defaultSize;
         apply();
         save();
         return;
@@ -18112,202 +18895,158 @@ ${annotation}` : annotation;
     resizerEl.addEventListener("pointercancel", finishDrag);
     resizerEl.addEventListener("dblclick", onDblClick);
     resizerEl.addEventListener("keydown", onKeyDown);
-    toggleBtnEl.addEventListener("click", onToggleClick);
+    toggleBtnEl?.addEventListener("click", onToggleClick);
     window.addEventListener("resize", onWindowResize);
-    apply();
-    function setCollapsed(next) {
-      collapsed = Boolean(next);
-      apply();
-      save();
-    }
-    function setWidth(nextWidth) {
-      if (!Number.isFinite(nextWidth)) return;
-      collapsed = false;
-      width = clampWidth(nextWidth);
-      apply();
-      save();
-    }
-    function reset() {
-      collapsed = false;
-      width = DEFAULT_WIDTH;
-      apply();
-      save();
-    }
-    function getState() {
-      return { width, collapsed };
-    }
-    function destroy() {
-      resizerEl.removeEventListener("pointerdown", onPointerDown);
-      resizerEl.removeEventListener("pointermove", onPointerMove);
-      resizerEl.removeEventListener("pointerup", finishDrag);
-      resizerEl.removeEventListener("pointercancel", finishDrag);
-      resizerEl.removeEventListener("dblclick", onDblClick);
-      resizerEl.removeEventListener("keydown", onKeyDown);
-      toggleBtnEl.removeEventListener("click", onToggleClick);
-      window.removeEventListener("resize", onWindowResize);
-      if (dragging) {
-        dragging = false;
-        activePointerId = null;
-        document.body.classList.remove("is-resizing-panel");
-      }
-    }
-    return {
-      setCollapsed,
-      setWidth,
-      reset,
-      getState,
-      destroy
-    };
-  }
-
-  // src/ui/shell/unfiled-resizer.ts
-  var STORAGE_KEY2 = "timeline-edit.ui.unfiledLayout";
-  var DEFAULT_HEIGHT = 240;
-  var MIN_HEIGHT = 140;
-  var MAX_RATIO2 = 0.65;
-  var COLLAPSE_THRESHOLD2 = 72;
-  function loadState() {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY2);
-      if (!raw) return { height: DEFAULT_HEIGHT, collapsed: true };
-      const parsed = JSON.parse(raw);
-      const height = parsed && typeof parsed.height === "number" && Number.isFinite(parsed.height) ? parsed.height : DEFAULT_HEIGHT;
-      const collapsed = parsed && typeof parsed.collapsed === "boolean" ? parsed.collapsed : true;
-      return { height, collapsed };
-    } catch {
-      return { height: DEFAULT_HEIGHT, collapsed: true };
-    }
-  }
-  function saveState(state) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY2, JSON.stringify(state));
-    } catch {
-    }
-  }
-  function createUnfiledResizer(centerEl, resizerEl, workbenchEl) {
-    const initial = loadState();
-    let height = initial.height;
-    let collapsed = initial.collapsed;
-    let dragging = false;
-    let activePointerId = null;
-    function maxHeight() {
-      const h2 = centerEl.clientHeight || window.innerHeight;
-      return Math.max(MIN_HEIGHT, Math.floor(h2 * MAX_RATIO2));
-    }
-    function clampHeight(val) {
-      return Math.max(MIN_HEIGHT, Math.min(maxHeight(), Math.round(val)));
-    }
-    function apply() {
-      height = clampHeight(height);
-      centerEl.style.setProperty("--unfiled-h", `${height}px`);
-      workbenchEl.classList.toggle("is-collapsed", collapsed);
-      centerEl.classList.toggle("is-unfiled-collapsed", collapsed);
-      resizerEl.setAttribute("aria-valuemin", String(MIN_HEIGHT));
-      resizerEl.setAttribute("aria-valuemax", String(maxHeight()));
-      resizerEl.setAttribute("aria-valuenow", String(collapsed ? 0 : height));
-    }
-    function save() {
-      saveState({ height, collapsed });
-    }
-    function onPointerDown(ev) {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      dragging = true;
-      activePointerId = ev.pointerId;
-      document.body.classList.add("is-resizing-unfiled");
-      try {
-        resizerEl.setPointerCapture(ev.pointerId);
-      } catch {
-      }
-    }
-    function onPointerMove(ev) {
-      if (!dragging || ev.pointerId !== activePointerId) return;
-      const rawH = centerEl.getBoundingClientRect().bottom - ev.clientY;
-      if (rawH < COLLAPSE_THRESHOLD2) {
-        collapsed = true;
-      } else {
-        collapsed = false;
-        height = clampHeight(rawH);
-      }
-      apply();
-    }
-    function onPointerEnd(ev) {
-      if (!dragging || ev.pointerId !== activePointerId) return;
-      dragging = false;
-      activePointerId = null;
-      document.body.classList.remove("is-resizing-unfiled");
-      try {
-        resizerEl.releasePointerCapture(ev.pointerId);
-      } catch {
-      }
-      save();
-    }
-    function onDblClick() {
-      collapsed = false;
-      height = DEFAULT_HEIGHT;
-      apply();
-      save();
-    }
-    function onKeyDown(ev) {
-      if (ev.key === "ArrowUp") {
-        ev.preventDefault();
-        collapsed = false;
-        height = clampHeight(height + 24);
-        apply();
-        save();
-      } else if (ev.key === "ArrowDown") {
-        ev.preventDefault();
-        height = clampHeight(height - 24);
-        apply();
-        save();
-      } else if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        collapsed = !collapsed;
-        apply();
-        save();
-      }
-    }
-    resizerEl.addEventListener("pointerdown", onPointerDown);
-    resizerEl.addEventListener("pointermove", onPointerMove);
-    resizerEl.addEventListener("pointerup", onPointerEnd);
-    resizerEl.addEventListener("pointercancel", onPointerEnd);
-    resizerEl.addEventListener("dblclick", onDblClick);
-    resizerEl.addEventListener("keydown", onKeyDown);
     apply();
     return {
       setCollapsed(next) {
-        if (collapsed === next) return;
-        collapsed = next;
+        const nextBool = Boolean(next);
+        if (collapsed === nextBool) return;
+        collapsed = nextBool;
         apply();
         save();
       },
-      setHeight(next) {
-        height = clampHeight(next);
+      setSize(nextSize) {
+        if (!Number.isFinite(nextSize)) return;
         collapsed = false;
+        size = clampSize(nextSize);
+        apply();
+        save();
+      },
+      reset() {
+        collapsed = false;
+        size = defaultSize;
         apply();
         save();
       },
       getState() {
-        return { height, collapsed };
+        return { size, collapsed };
       },
       destroy() {
         resizerEl.removeEventListener("pointerdown", onPointerDown);
         resizerEl.removeEventListener("pointermove", onPointerMove);
-        resizerEl.removeEventListener("pointerup", onPointerEnd);
-        resizerEl.removeEventListener("pointercancel", onPointerEnd);
+        resizerEl.removeEventListener("pointerup", finishDrag);
+        resizerEl.removeEventListener("pointercancel", finishDrag);
         resizerEl.removeEventListener("dblclick", onDblClick);
         resizerEl.removeEventListener("keydown", onKeyDown);
-        document.body.classList.remove("is-resizing-unfiled");
+        toggleBtnEl?.removeEventListener("click", onToggleClick);
+        window.removeEventListener("resize", onWindowResize);
+        if (dragging) {
+          dragging = false;
+          activePointerId = null;
+          document.body.classList.remove(bodyResizingClass);
+        }
       }
+    };
+  }
+
+  // src/ui/shell/panel-resizer.ts
+  var STORAGE_KEY = "timeline-editor.ui.panelLayout";
+  var DEFAULT_WIDTH = 320;
+  var MIN_WIDTH = 240;
+  var MAX_ABS_WIDTH = 720;
+  var MAX_RATIO = 0.6;
+  var COLLAPSE_THRESHOLD = 120;
+  function createPanelResizer(workspaceEl, resizerEl, toggleBtnEl, panelEl) {
+    const dock = createDockResizer({
+      storageKey: STORAGE_KEY,
+      placement: "right",
+      hostEl: workspaceEl,
+      resizerEl,
+      toggleBtnEl,
+      panelEl,
+      cssVar: "--panel-w",
+      hostCollapsedClass: "is-panel-collapsed",
+      bodyResizingClass: "is-resizing-panel",
+      storageSizeKey: "width",
+      defaultSize: DEFAULT_WIDTH,
+      minSize: MIN_WIDTH,
+      maxAbsSize: MAX_ABS_WIDTH,
+      maxRatio: MAX_RATIO,
+      collapseThreshold: COLLAPSE_THRESHOLD,
+      defaultCollapsed: false,
+      panelLabel: "属性面板"
+    });
+    return {
+      setCollapsed: dock.setCollapsed,
+      setWidth: dock.setSize,
+      reset: dock.reset,
+      getState() {
+        const st = dock.getState();
+        return { width: st.size, collapsed: st.collapsed };
+      },
+      destroy: dock.destroy
+    };
+  }
+
+  // src/ui/shell/unfiled-resizer.ts
+  var STORAGE_KEY2 = "timeline-editor.ui.unfiledLayout";
+  var DEFAULT_HEIGHT = 240;
+  var MIN_HEIGHT = 140;
+  var MAX_RATIO2 = 0.65;
+  var COLLAPSE_THRESHOLD2 = 72;
+  function createUnfiledResizer(centerEl, resizerEl, toggleBtnEl, workbenchEl) {
+    const dock = createDockResizer({
+      storageKey: STORAGE_KEY2,
+      placement: "bottom",
+      hostEl: centerEl,
+      resizerEl,
+      toggleBtnEl,
+      panelEl: workbenchEl,
+      cssVar: "--unfiled-h",
+      hostCollapsedClass: "is-unfiled-collapsed",
+      panelCollapsedClass: "is-collapsed",
+      bodyResizingClass: "is-resizing-unfiled",
+      storageSizeKey: "height",
+      defaultSize: DEFAULT_HEIGHT,
+      minSize: MIN_HEIGHT,
+      maxRatio: MAX_RATIO2,
+      collapseThreshold: COLLAPSE_THRESHOLD2,
+      defaultCollapsed: true,
+      panelLabel: "自由画板"
+    });
+    return {
+      setCollapsed: dock.setCollapsed,
+      setHeight: dock.setSize,
+      reset: dock.reset,
+      getState() {
+        const st = dock.getState();
+        return { height: st.size, collapsed: st.collapsed };
+      },
+      destroy: dock.destroy
     };
   }
 
   // src/ui/unfiled/unfiled-workbench.ts
   function createUnfiledWorkbench(opts) {
-    const { workbenchEl, canvasEl, store, assets, rename, resizer, hooks } = opts;
+    const { workbenchEl, canvasEl, store, assets, rename, resizer, hooks, menu, dialog, toast } = opts;
     let scope = "page";
     let knowledgeAdapter = null;
     let hoverExpandTimer = null;
+    let selectedCommentId = null;
+    let pendingRenameCommentId = null;
+    let suppressTrailingClick = false;
+    let isDraggingFreeform = false;
+    let deferredRender = false;
+    let activeDragCleanup = null;
+    function armTrailingClickSuppression() {
+      suppressTrailingClick = true;
+      setTimeout(() => {
+        suppressTrailingClick = false;
+      }, 0);
+    }
+    const onCapturePointerDown = () => {
+      suppressTrailingClick = false;
+    };
+    workbenchEl.addEventListener("pointerdown", onCapturePointerDown, true);
+    function setFreeformDragging(active) {
+      isDraggingFreeform = active;
+      document.body.classList.toggle("is-dragging-freeform", active);
+      if (!active && deferredRender) {
+        deferredRender = false;
+        render();
+      }
+    }
     const nodeElMap = /* @__PURE__ */ new Map();
     const cardCtx = {
       store,
@@ -18326,7 +19065,91 @@ ${annotation}` : annotation;
     let scopePageBtn = null;
     let scopeGlobalBtn = null;
     let scopeKnowledgeBtn = null;
-    let toggleBtn = null;
+    let commentBtn = null;
+    let spaceDown = false;
+    let boardMode = "none";
+    let boardPointerId = -1;
+    let boardStartX = 0;
+    let boardStartY = 0;
+    let boardStartScrollLeft = 0;
+    let boardStartScrollTop = 0;
+    let marqueeActive = false;
+    let marqueeAdditive = false;
+    let marqueeBaseIds = [];
+    let marqueeBox = null;
+    function removeMarqueeBox() {
+      if (marqueeBox && marqueeBox.parentNode) {
+        marqueeBox.parentNode.removeChild(marqueeBox);
+      }
+      marqueeBox = null;
+    }
+    function applyProjectSelection(ids) {
+      if (ids.length === 0) {
+        store.select(null);
+        return;
+      }
+      store.select(ids[0]);
+      for (let i = 1; i < ids.length; i++) {
+        store.select(ids[i], null, { additive: true });
+      }
+    }
+    function getActiveContainerId() {
+      if (scope === "global") return GLOBAL_UNFILED_ID;
+      return store.unfiledId(store.activePage().id);
+    }
+    function getScopeData() {
+      if (scope === "global") {
+        return {
+          ids: store.content.globalUnfiled ?? [],
+          posMap: store.content.globalUnfiledPos ?? {},
+          comments: store.content.globalUnfiledComments ?? [],
+          containerId: GLOBAL_UNFILED_ID
+        };
+      }
+      const page = store.activePage();
+      return {
+        ids: page.unfiled,
+        posMap: page.unfiledPos ?? {},
+        comments: page.unfiledComments ?? [],
+        containerId: store.unfiledId(page.id)
+      };
+    }
+    function getSelectedComment() {
+      if (!selectedCommentId || scope === "knowledge") return null;
+      const { comments, containerId } = getScopeData();
+      const found = comments.find((c) => c.id === selectedCommentId);
+      if (!found) {
+        selectedCommentId = null;
+        return null;
+      }
+      return { containerId, comment: found };
+    }
+    function clearSelectedComment() {
+      if (selectedCommentId !== null) {
+        selectedCommentId = null;
+        syncCommentSelectionClasses();
+      }
+    }
+    function selectComment(commentId) {
+      selectedCommentId = commentId;
+      if (commentId) {
+        if (store.selection.nodeId !== null || store.selection.axisId !== null) {
+          store.select(null);
+        }
+        knowledgeAdapter?.selectComment(null);
+      }
+      syncCommentSelectionClasses();
+      opts.onPanelRefresh?.();
+    }
+    function syncCommentSelectionClasses() {
+      if (!stageEl) return;
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i];
+        const cid = el.dataset.commentId || "";
+        el.classList.toggle("is-selected", Boolean(cid && cid === selectedCommentId));
+      }
+    }
     function ensureScaffold() {
       if (headerEl && boardEl && stageEl && guidesEl) return;
       scopePageBtn = h(
@@ -18358,26 +19181,25 @@ ${annotation}` : annotation;
           hidden: true,
           onclick: () => setScope("knowledge", true)
         },
-        "知识库 (0)"
+        "资料库 (0)"
       );
-      toggleBtn = h(
+      commentBtn = h(
         "button",
         {
-          class: "btn btn-small unfiled-toggle-btn",
+          class: "btn btn-small",
           type: "button",
-          "data-action": "toggle-unfiled",
+          "data-action": "comment-unfiled",
+          title: "将选中的画板节点聚拢并添加蓝图备注框（快捷键 C）",
           onclick: () => {
-            if (!resizer) return;
-            resizer.setCollapsed(!resizer.getState().collapsed);
-            syncToggleLabel();
+            createCommentFromSelection();
           }
         },
-        "展开"
+        "＋ 添加备注"
       );
       headerEl = h("div", { class: "unfiled-header" }, [
         h("div", { class: "unfiled-header-left" }, [
-          h("span", { class: "unfiled-label" }, "游离工作区"),
-          h("span", { class: "seg unfiled-scope-seg", role: "tablist", "aria-label": "游离节点作用域" }, [
+          h("span", { class: "unfiled-label" }, "自由画板"),
+          h("span", { class: "seg unfiled-scope-seg", role: "tablist", "aria-label": "自由画板作用域" }, [
             scopePageBtn,
             scopeGlobalBtn,
             scopeKnowledgeBtn
@@ -18390,73 +19212,401 @@ ${annotation}` : annotation;
               class: "btn btn-small btn-primary",
               type: "button",
               "data-action": "add-unfiled",
-              title: "在当前游离工作区新建节点",
+              title: "在当前自由画板新建节点",
               onclick: () => {
                 addNodeInActiveScope();
               }
             },
-            "＋ 新建游离节点"
+            "＋ 新建节点"
           ),
+          commentBtn,
           h(
             "button",
             {
               class: "btn btn-small",
               type: "button",
               "data-action": "tidy-unfiled",
-              title: "按实际卡片尺寸自动对齐整理排布",
+              title: "按实际卡片尺寸自动对齐整理排布（保持备注组完整）",
               onclick: () => {
                 autoTidyActiveScope();
               }
             },
             "自动整理"
-          ),
-          toggleBtn
+          )
         ])
       ]);
       extraBarEl = h("div", { class: "unfiled-extra-bar", hidden: true });
       guidesEl = svgEl("svg", { class: "unfiled-guides", "aria-hidden": "true" });
       stageEl = h("div", { class: "unfiled-stage" }, [guidesEl]);
+      stageEl.addEventListener("dragstart", (ev) => {
+        ev.preventDefault();
+      });
+      stageEl.addEventListener("selectstart", (ev) => {
+        if (isDraggingFreeform) {
+          ev.preventDefault();
+          return;
+        }
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (target && target.closest("input, textarea, .node-body")) return;
+        ev.preventDefault();
+      });
+      stageEl.addEventListener(
+        "click",
+        (ev) => {
+          if (suppressTrailingClick) {
+            suppressTrailingClick = false;
+            ev.stopPropagation();
+            ev.preventDefault();
+          }
+        },
+        true
+      );
       boardEl = h(
         "div",
         {
           class: "unfiled-board",
           onclick: (ev) => {
-            if (ev.target instanceof Element && ev.target.closest(".node-card, button, a, input, textarea, select")) {
+            if (suppressTrailingClick) {
+              suppressTrailingClick = false;
               return;
             }
-            store.select(null);
+            if (ev.target instanceof Element && ev.target.closest(".unfiled-item, .node-card, .freeform-comment, button, a, input, textarea, select")) {
+              return;
+            }
+            clearSelectedComment();
+            if (scope === "knowledge") {
+              knowledgeAdapter?.selectNodes([]);
+              knowledgeAdapter?.selectComment(null);
+              render();
+              opts.onPanelRefresh?.();
+            } else {
+              store.select(null);
+              opts.onPanelRefresh?.();
+            }
+          },
+          oncontextmenu: (ev) => {
+            if (!menu || !boardEl) return;
+            if (ev.target instanceof Element && ev.target.closest(".unfiled-item, .node-card, .freeform-comment, button, a, input, textarea, select")) {
+              return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            const rect = boardEl.getBoundingClientRect();
+            const dropPos = {
+              x: Math.max(16, Math.round(ev.clientX - rect.left + boardEl.scrollLeft)),
+              y: Math.max(16, Math.round(ev.clientY - rect.top + boardEl.scrollTop))
+            };
+            if (scope === "knowledge" && knowledgeAdapter) {
+              const catRoots = knowledgeAdapter.getActiveCategoryRootIds();
+              const selCount = knowledgeAdapter.getSelectedNodeIds().length;
+              menu.open(ev.clientX, ev.clientY, [
+                {
+                  label: "在此处新建资料卡片",
+                  onClick: () => {
+                    knowledgeAdapter?.addNode(dropPos);
+                    render();
+                  }
+                },
+                {
+                  label: "新建资料库分类…",
+                  onClick: () => {
+                    knowledgeAdapter?.openCreateCategoryDialog();
+                  }
+                },
+                { separator: true },
+                {
+                  label: `全选当前分类卡片 (${catRoots.length})`,
+                  disabled: catRoots.length === 0,
+                  onClick: () => {
+                    store.select(null);
+                    knowledgeAdapter?.selectNodes(catRoots);
+                    render();
+                    opts.onPanelRefresh?.();
+                  }
+                },
+                {
+                  label: "为选中卡片添加备注组",
+                  hint: "C",
+                  disabled: selCount === 0,
+                  onClick: () => {
+                    createCommentFromSelection();
+                  }
+                },
+                {
+                  label: "自动整理排布",
+                  disabled: catRoots.length === 0,
+                  onClick: () => {
+                    autoTidyActiveScope();
+                  }
+                },
+                { separator: true },
+                {
+                  label: "收起自由画板",
+                  disabled: !resizer,
+                  onClick: () => {
+                    resizer?.setCollapsed(true);
+                  }
+                }
+              ]);
+              return;
+            }
+            const { ids, containerId } = getScopeData();
+            const selBoardIds = getSelectedBoardNodeIds();
+            menu.open(ev.clientX, ev.clientY, [
+              {
+                label: scope === "global" ? "在此处新建全局节点" : "在此处新建节点",
+                onClick: () => {
+                  if (scope === "global") store.addGlobalUnfiled(dropPos);
+                  else store.addUnfiled(store.activePage().id, dropPos);
+                  render();
+                }
+              },
+              {
+                label: "在此处粘贴",
+                hint: "Ctrl+V",
+                disabled: !store.clipboard,
+                onClick: () => {
+                  const res = store.paste({ containerId, dropPos });
+                  if (res && res.roots.length > 0) {
+                    toast?.show(`已粘贴 ${res.roots.length} 个节点到自由画板`);
+                  }
+                }
+              },
+              { separator: true },
+              {
+                label: `全选当前画板节点 (${ids.length})`,
+                disabled: ids.length === 0,
+                onClick: () => {
+                  clearSelectedComment();
+                  applyProjectSelection(ids);
+                }
+              },
+              {
+                label: "为选中节点添加备注组",
+                hint: "C",
+                disabled: selBoardIds.length === 0,
+                onClick: () => {
+                  createCommentFromSelection();
+                }
+              },
+              {
+                label: "自动整理排布",
+                disabled: ids.length === 0,
+                onClick: () => {
+                  autoTidyActiveScope();
+                }
+              },
+              { separator: true },
+              {
+                label: "收起自由画板",
+                disabled: !resizer,
+                onClick: () => {
+                  resizer?.setCollapsed(true);
+                }
+              }
+            ]);
           }
         },
         [stageEl]
       );
+      attachBoardMarqueeAndPan(boardEl);
       clear(workbenchEl);
       workbenchEl.append(headerEl, extraBarEl, boardEl);
     }
-    function syncToggleLabel() {
-      if (!toggleBtn || !resizer) return;
-      const collapsed = resizer.getState().collapsed;
-      toggleBtn.textContent = collapsed ? "展开" : "收起";
-      toggleBtn.setAttribute("aria-expanded", String(!collapsed));
-    }
-    function getActiveContainerId() {
-      if (scope === "global") return GLOBAL_UNFILED_ID;
-      return store.unfiledId(store.activePage().id);
-    }
-    function getScopeIdsAndPos() {
-      if (scope === "global") {
-        return {
-          ids: store.content.globalUnfiled ?? [],
-          posMap: store.content.globalUnfiledPos ?? {},
-          containerId: GLOBAL_UNFILED_ID
-        };
+    function updateMarqueeHit(clientX, clientY) {
+      if (!stageEl) return;
+      const left = Math.min(boardStartX, clientX);
+      const top = Math.min(boardStartY, clientY);
+      const right = Math.max(boardStartX, clientX);
+      const bottom = Math.max(boardStartY, clientY);
+      if (!marqueeBox) {
+        marqueeBox = h("div", { class: "canvas-marquee", "aria-hidden": "true" });
+        document.body.appendChild(marqueeBox);
       }
-      const page = store.activePage();
-      return {
-        ids: page.unfiled,
-        posMap: page.unfiledPos ?? {},
-        containerId: store.unfiledId(page.id)
-      };
+      marqueeBox.style.left = `${Math.round(left)}px`;
+      marqueeBox.style.top = `${Math.round(top)}px`;
+      marqueeBox.style.width = `${Math.max(1, Math.round(right - left))}px`;
+      marqueeBox.style.height = `${Math.max(1, Math.round(bottom - top))}px`;
+      const hit = marqueeAdditive ? [...marqueeBaseIds] : [];
+      const seen = new Set(hit);
+      if (scope === "knowledge") {
+        const items2 = stageEl.querySelectorAll(":scope > .knowledge-item");
+        for (let i = 0; i < items2.length; i++) {
+          const item = items2[i];
+          const nid = item.dataset.knowledgeNodeId;
+          if (!nid || seen.has(nid)) continue;
+          const r = item.getBoundingClientRect();
+          if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+            seen.add(nid);
+            hit.push(nid);
+          }
+        }
+        store.select(null);
+        knowledgeAdapter?.selectNodes(hit);
+        for (let i = 0; i < items2.length; i++) {
+          const item = items2[i];
+          const nid = item.dataset.knowledgeNodeId || "";
+          const card = item.querySelector(".knowledge-card");
+          if (card) {
+            card.classList.toggle("is-selected", seen.has(nid));
+            card.classList.toggle("is-primary", hit[0] === nid);
+          }
+        }
+        return;
+      }
+      const items = stageEl.querySelectorAll(":scope > .unfiled-item[data-unfiled-node-id]");
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const nid = item.dataset.unfiledNodeId;
+        if (!nid || seen.has(nid)) continue;
+        const r = item.getBoundingClientRect();
+        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+          seen.add(nid);
+          hit.push(nid);
+        }
+      }
+      clearSelectedComment();
+      applyProjectSelection(hit);
     }
+    function attachBoardMarqueeAndPan(board) {
+      const onDown = (ev) => {
+        if (ev.pointerType !== "mouse") return;
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (ev.button === 1 || ev.button === 0 && spaceDown) {
+          if (ev.button === 0 && target?.closest("input, textarea, select")) return;
+          ev.preventDefault();
+          boardMode = "pan";
+          boardPointerId = ev.pointerId;
+          boardStartX = ev.clientX;
+          boardStartY = ev.clientY;
+          boardStartScrollLeft = board.scrollLeft;
+          boardStartScrollTop = board.scrollTop;
+          board.classList.add("is-panning");
+          try {
+            board.setPointerCapture(ev.pointerId);
+          } catch {
+          }
+          return;
+        }
+        if (ev.button !== 0) return;
+        if (target && target.closest(".unfiled-item, .node-card, .freeform-comment-head, .freeform-comment-input, button, a, input, textarea, select")) {
+          return;
+        }
+        if (target && target.closest(".freeform-comment") && !ev.shiftKey) {
+          return;
+        }
+        boardMode = "marquee";
+        boardPointerId = ev.pointerId;
+        boardStartX = ev.clientX;
+        boardStartY = ev.clientY;
+        marqueeActive = false;
+        marqueeAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+        marqueeBaseIds = marqueeAdditive ? scope === "knowledge" ? knowledgeAdapter?.getSelectedNodeIds() ?? [] : store.selectedIds().filter((id) => getScopeData().ids.includes(id)) : [];
+      };
+      board.addEventListener("pointerdown", onDown);
+    }
+    function onGlobalPointerMove(ev) {
+      if (boardMode === "none" || ev.pointerId !== boardPointerId || !boardEl) return;
+      if (boardMode === "pan") {
+        ev.preventDefault();
+        boardEl.scrollLeft = Math.max(0, boardStartScrollLeft - (ev.clientX - boardStartX));
+        boardEl.scrollTop = Math.max(0, boardStartScrollTop - (ev.clientY - boardStartY));
+        return;
+      }
+      if (boardMode === "marquee") {
+        if (!marqueeActive && Math.hypot(ev.clientX - boardStartX, ev.clientY - boardStartY) < 6) {
+          return;
+        }
+        marqueeActive = true;
+        ev.preventDefault();
+        const br2 = boardEl.getBoundingClientRect();
+        if (ev.clientX > br2.right - 24) boardEl.scrollLeft += 12;
+        else if (ev.clientX < br2.left + 24) boardEl.scrollLeft = Math.max(0, boardEl.scrollLeft - 12);
+        if (ev.clientY > br2.bottom - 24) boardEl.scrollTop += 12;
+        else if (ev.clientY < br2.top + 24) boardEl.scrollTop = Math.max(0, boardEl.scrollTop - 12);
+        updateMarqueeHit(ev.clientX, ev.clientY);
+      }
+    }
+    function onGlobalPointerUp(ev) {
+      if (boardMode === "none" || ev.pointerId !== boardPointerId) return;
+      if (boardMode === "pan" && boardEl) {
+        boardEl.classList.remove("is-panning");
+        armTrailingClickSuppression();
+        try {
+          boardEl.releasePointerCapture(ev.pointerId);
+        } catch {
+        }
+      } else if (boardMode === "marquee" && marqueeActive) {
+        armTrailingClickSuppression();
+        removeMarqueeBox();
+        if (scope === "knowledge") {
+          opts.onSelectionSync?.();
+          opts.onPanelRefresh?.();
+        }
+      }
+      boardMode = "none";
+      boardPointerId = -1;
+      marqueeActive = false;
+    }
+    function onGlobalKeyDown(ev) {
+      if (ev.code === "Space" && !ev.repeat && !isEditableTarget(ev.target)) {
+        spaceDown = true;
+        boardEl?.classList.add("is-pan-ready");
+        return;
+      }
+      if (isEditableTarget(ev.target)) return;
+      if (dialog && dialog.openCount > 0) return;
+      if (menu && menu.isOpen) return;
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "c" || ev.key === "C")) {
+        const hasBoardSel = scope === "knowledge" ? (knowledgeAdapter?.getSelectedNodeIds().length ?? 0) > 0 : getSelectedBoardNodeIds().length > 0;
+        if (hasBoardSel && resizer && !resizer.getState().collapsed) {
+          ev.preventDefault();
+          createCommentFromSelection();
+          return;
+        }
+      }
+      if (ev.key === "Delete" || ev.key === "Backspace") {
+        if (scope === "knowledge" && knowledgeAdapter?.getSelectedCommentId()) {
+          ev.preventDefault();
+          if (knowledgeAdapter.dissolveSelectedComment()) {
+            toast?.show("已解散备注框（组内资料卡片已保留）");
+            render();
+            opts.onPanelRefresh?.();
+          }
+          return;
+        }
+        const selCm = getSelectedComment();
+        if (selCm) {
+          ev.preventDefault();
+          const ok = store.dissolveUnfiledComment(selCm.containerId, selCm.comment.id);
+          if (ok) {
+            selectedCommentId = null;
+            toast?.show("已解散备注框（组内节点已保留）");
+            opts.onPanelRefresh?.();
+          }
+        }
+      }
+    }
+    function onGlobalKeyUp(ev) {
+      if (ev.code === "Space") {
+        spaceDown = false;
+        boardEl?.classList.remove("is-pan-ready");
+      }
+    }
+    function onWindowBlur() {
+      spaceDown = false;
+      boardEl?.classList.remove("is-pan-ready", "is-panning");
+      removeMarqueeBox();
+      boardMode = "none";
+      boardPointerId = -1;
+      marqueeActive = false;
+    }
+    window.addEventListener("pointermove", onGlobalPointerMove);
+    window.addEventListener("pointerup", onGlobalPointerUp);
+    window.addEventListener("pointercancel", onGlobalPointerUp);
+    window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("keyup", onGlobalKeyUp);
+    window.addEventListener("blur", onWindowBlur);
     function renderGuides(guides) {
       if (!guidesEl || !stageEl) return;
       clear(guidesEl);
@@ -18483,14 +19633,14 @@ ${annotation}` : annotation;
         guidesEl.appendChild(svgEl("line", attrs));
       }
     }
-    function measurePeerBoxes(excludeId) {
+    function measureItemBoxes(excludeIds) {
       if (!stageEl) return [];
       const boxes = [];
-      const items = stageEl.querySelectorAll(":scope > .unfiled-item");
+      const items = stageEl.querySelectorAll(":scope > .unfiled-item[data-unfiled-node-id]");
       for (let i = 0; i < items.length; i++) {
         const el = items[i];
         const id = el.dataset.unfiledNodeId || "";
-        if (!id || id === excludeId) continue;
+        if (!id || excludeIds?.has(id)) continue;
         const x = parseFloat(el.style.left) || el.offsetLeft || 0;
         const y = parseFloat(el.style.top) || el.offsetTop || 0;
         boxes.push({
@@ -18503,15 +19653,52 @@ ${annotation}` : annotation;
       }
       return boxes;
     }
+    function measureCommentFrameBoxes(excludeCommentId) {
+      if (!stageEl) return [];
+      const boxes = [];
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i];
+        const id = el.dataset.commentId || "";
+        if (!id || id === excludeCommentId) continue;
+        boxes.push({
+          id: `cm:${id}`,
+          x: parseFloat(el.style.left) || 0,
+          y: parseFloat(el.style.top) || 0,
+          width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+          height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80)
+        });
+      }
+      return boxes;
+    }
+    function syncCommentBoxesDom() {
+      if (!stageEl || scope === "knowledge") return;
+      const { comments } = getScopeData();
+      const boxById = /* @__PURE__ */ new Map();
+      for (const b of measureItemBoxes()) boxById.set(b.id, b);
+      for (const cm of comments) {
+        const frame = stageEl.querySelector(
+          `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
+        );
+        if (!frame) continue;
+        const memberBoxes = cm.nodeIds.map((id) => boxById.get(id)).filter((b) => Boolean(b));
+        const bounds = computeCommentBounds(memberBoxes);
+        if (!bounds) continue;
+        frame.style.left = `${bounds.x}px`;
+        frame.style.top = `${bounds.y}px`;
+        frame.style.width = `${bounds.width}px`;
+        frame.style.height = `${bounds.height}px`;
+      }
+    }
     function syncStageSize() {
       if (!stageEl || !boardEl) return;
       let maxX = boardEl.clientWidth || 640;
       let maxY = Math.max(boardEl.clientHeight || 160, 140);
-      const items = stageEl.querySelectorAll(":scope > .unfiled-item");
+      const items = stageEl.querySelectorAll(":scope > .unfiled-item, :scope > .freeform-comment");
       for (let i = 0; i < items.length; i++) {
         const el = items[i];
-        const right = (parseFloat(el.style.left) || 0) + el.offsetWidth + 48;
-        const bottom = (parseFloat(el.style.top) || 0) + el.offsetHeight + 48;
+        const right = (parseFloat(el.style.left) || 0) + Math.max(el.offsetWidth, parseFloat(el.style.width) || 0) + 48;
+        const bottom = (parseFloat(el.style.top) || 0) + Math.max(el.offsetHeight, parseFloat(el.style.height) || 0) + 48;
         if (right > maxX) maxX = right;
         if (bottom > maxY) maxY = bottom;
       }
@@ -18523,93 +19710,518 @@ ${annotation}` : annotation;
         guidesEl.style.height = `${Math.ceil(maxY)}px`;
       }
     }
+    function getSelectedBoardNodeIds() {
+      if (scope === "knowledge") {
+        return knowledgeAdapter?.getSelectedNodeIds() ?? [];
+      }
+      const { ids } = getScopeData();
+      const set2 = new Set(ids);
+      return store.selectedIds().filter((id) => set2.has(id));
+    }
+    function hitCommentFrameAt(centerX, centerY, excludeCommentId) {
+      if (!stageEl) return null;
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = frames.length - 1; i >= 0; i--) {
+        const el = frames[i];
+        const cid = el.dataset.commentId || "";
+        if (!cid || cid === excludeCommentId) continue;
+        const x = parseFloat(el.style.left) || 0;
+        const y = parseFloat(el.style.top) || 0;
+        const w = parseFloat(el.style.width) || el.offsetWidth;
+        const hPx = parseFloat(el.style.height) || el.offsetHeight;
+        if (centerX >= x && centerX <= x + w && centerY >= y && centerY <= y + hPx) {
+          return cid;
+        }
+      }
+      return null;
+    }
+    function setCommentDropHighlight(targetCommentId) {
+      if (!stageEl) return;
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i];
+        el.classList.toggle("is-drop-into", Boolean(targetCommentId && el.dataset.commentId === targetCommentId));
+      }
+    }
     function attachItemDrag(itemEl, nodeId, containerId) {
-      let pointerId = null;
-      let startX = 0;
-      let startY = 0;
-      let originLeft = 0;
-      let originTop = 0;
-      let moved = false;
-      let lastPos = { x: 20, y: 20 };
       const onDown = (ev) => {
         if (ev.button !== 0 || ev.pointerType === "touch") return;
+        if (spaceDown) return;
         if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea, select, .rename-input, .thumb")) {
           return;
         }
         const rootCard = directCardOf2(itemEl.querySelector("li.node"));
         if (rootCard && !rootCard.contains(ev.target)) return;
-        pointerId = ev.pointerId;
-        startX = ev.clientX;
-        startY = ev.clientY;
-        originLeft = parseFloat(itemEl.style.left) || 20;
-        originTop = parseFloat(itemEl.style.top) || 20;
-        moved = false;
-        lastPos = { x: originLeft, y: originTop };
-        try {
-          itemEl.setPointerCapture(ev.pointerId);
-        } catch {
+        activeDragCleanup?.();
+        const pointerId = ev.pointerId;
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const startScrollLeft = boardEl?.scrollLeft ?? 0;
+        const startScrollTop = boardEl?.scrollTop ?? 0;
+        let moved = false;
+        let lastDelta = { dx: 0, dy: 0 };
+        let hoverCommentId = null;
+        const ownCommentId = findCommentContainingNode(nodeId)?.comment.id ?? void 0;
+        const selectedBoard = getSelectedBoardNodeIds();
+        const movingIds = selectedBoard.length > 1 && selectedBoard.includes(nodeId) ? selectedBoard : [nodeId];
+        const movingEls = /* @__PURE__ */ new Map();
+        const origins = /* @__PURE__ */ new Map();
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxR = -Infinity;
+        let maxB = -Infinity;
+        for (const id of movingIds) {
+          const el = id === nodeId ? itemEl : stageEl?.querySelector(`:scope > .unfiled-item[data-unfiled-node-id="${id}"]`) ?? null;
+          if (!el) continue;
+          const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
+          const oy = parseFloat(el.style.top) || el.offsetTop || 20;
+          const ow = Math.max(el.offsetWidth, 120);
+          const oh = Math.max(el.offsetHeight, 44);
+          movingEls.set(id, el);
+          origins.set(id, { x: ox, y: oy });
+          if (ox < minX) minX = ox;
+          if (oy < minY) minY = oy;
+          if (ox + ow > maxR) maxR = ox + ow;
+          if (oy + oh > maxB) maxB = oy + oh;
         }
-      };
-      const onMove = (ev) => {
-        if (pointerId === null || ev.pointerId !== pointerId) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) < 4) return;
-        if (!moved) {
-          moved = true;
-          itemEl.classList.add("is-dragging-freeform");
-        }
-        const canvasRect = canvasEl.getBoundingClientRect();
-        const insideCanvas = ev.clientX >= canvasRect.left && ev.clientX <= canvasRect.right && ev.clientY >= canvasRect.top && ev.clientY <= canvasRect.bottom;
-        canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
-        const peers = measurePeerBoxes(nodeId);
-        const snap = computeFreeformSnap(
-          {
-            x: originLeft + dx,
-            y: originTop + dy,
-            width: Math.max(itemEl.offsetWidth, 120),
-            height: Math.max(itemEl.offsetHeight, 44)
-          },
-          peers,
-          { disableSnap: ev.altKey }
-        );
-        lastPos = { x: snap.x, y: snap.y };
-        itemEl.style.left = `${snap.x}px`;
-        itemEl.style.top = `${snap.y}px`;
-        renderGuides(insideCanvas ? [] : snap.guides);
-        syncStageSize();
-      };
-      const onUp = (ev) => {
-        if (pointerId === null || ev.pointerId !== pointerId) return;
-        const wasMoved = moved;
-        pointerId = null;
-        moved = false;
-        itemEl.classList.remove("is-dragging-freeform");
-        canvasEl.classList.remove("is-drop-from-unfiled");
-        renderGuides([]);
-        try {
-          itemEl.releasePointerCapture(ev.pointerId);
-        } catch {
-        }
-        if (!wasMoved) return;
-        const canvasRect = canvasEl.getBoundingClientRect();
-        const droppedOnCanvas = ev.clientX >= canvasRect.left && ev.clientX <= canvasRect.right && ev.clientY >= canvasRect.top && ev.clientY <= canvasRect.bottom;
-        if (droppedOnCanvas && opts.onCrossDropToCanvas) {
-          const accepted = opts.onCrossDropToCanvas(nodeId, ev.clientX, ev.clientY);
-          if (accepted) return;
-        }
-        if (lastPos.x !== originLeft || lastPos.y !== originTop) {
-          store.setUnfiledPositions(containerId, { [nodeId]: lastPos });
-        }
+        const groupOriginBox = {
+          x: Number.isFinite(minX) ? minX : 20,
+          y: Number.isFinite(minY) ? minY : 20,
+          width: Math.max(120, maxR - minX),
+          height: Math.max(44, maxB - minY)
+        };
+        const cleanupListeners = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+        };
+        const onMove = (moveEv) => {
+          if (moveEv.pointerId !== pointerId) return;
+          const scrollDx = (boardEl?.scrollLeft ?? 0) - startScrollLeft;
+          const scrollDy = (boardEl?.scrollTop ?? 0) - startScrollTop;
+          const rawDx = moveEv.clientX - startX + scrollDx;
+          const rawDy = moveEv.clientY - startY + scrollDy;
+          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+          if (!moved) {
+            moved = true;
+            setFreeformDragging(true);
+            try {
+              window.getSelection()?.removeAllRanges();
+            } catch {
+            }
+            for (const el of movingEls.values()) el.classList.add("is-dragging-freeform");
+          }
+          moveEv.preventDefault();
+          const canvasRect = canvasEl.getBoundingClientRect();
+          const insideCanvas = moveEv.clientX >= canvasRect.left && moveEv.clientX <= canvasRect.right && moveEv.clientY >= canvasRect.top && moveEv.clientY <= canvasRect.bottom;
+          canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
+          const movingSet = new Set(movingEls.keys());
+          const peers = [...measureItemBoxes(movingSet), ...measureCommentFrameBoxes(ownCommentId)];
+          const snap = computeFreeformSnap(
+            {
+              x: groupOriginBox.x + rawDx,
+              y: groupOriginBox.y + rawDy,
+              width: groupOriginBox.width,
+              height: groupOriginBox.height
+            },
+            peers,
+            { disableSnap: moveEv.altKey }
+          );
+          const effDx = snap.x - groupOriginBox.x;
+          const effDy = snap.y - groupOriginBox.y;
+          lastDelta = { dx: effDx, dy: effDy };
+          for (const [id, el] of movingEls) {
+            const o = origins.get(id);
+            el.style.left = `${Math.max(16, Math.round(o.x + effDx))}px`;
+            el.style.top = `${Math.max(16, Math.round(o.y + effDy))}px`;
+          }
+          syncCommentBoxesDom();
+          renderGuides(insideCanvas ? [] : snap.guides);
+          syncStageSize();
+          if (!insideCanvas && !moveEv.altKey) {
+            const primaryEl = movingEls.get(nodeId);
+            const cx = (parseFloat(primaryEl?.style.left || "0") || 0) + (primaryEl?.offsetWidth || 160) / 2;
+            const cy = (parseFloat(primaryEl?.style.top || "0") || 0) + (primaryEl?.offsetHeight || 60) / 2;
+            const hitCm = hitCommentFrameAt(cx, cy, ownCommentId ?? null);
+            hoverCommentId = hitCm;
+            setCommentDropHighlight(hitCm);
+          } else {
+            hoverCommentId = null;
+            setCommentDropHighlight(null);
+          }
+        };
+        const onUp = (upEv) => {
+          if (upEv.pointerId !== pointerId) return;
+          cleanupListeners();
+          const wasMoved = moved;
+          const dropTargetComment = hoverCommentId;
+          moved = false;
+          hoverCommentId = null;
+          for (const el of movingEls.values()) el.classList.remove("is-dragging-freeform");
+          canvasEl.classList.remove("is-drop-from-unfiled");
+          setCommentDropHighlight(null);
+          renderGuides([]);
+          if (!wasMoved) return;
+          armTrailingClickSuppression();
+          const isCancel = upEv.type === "pointercancel";
+          const canvasRect = canvasEl.getBoundingClientRect();
+          const droppedOnCanvas = !isCancel && upEv.clientX >= canvasRect.left && upEv.clientX <= canvasRect.right && upEv.clientY >= canvasRect.top && upEv.clientY <= canvasRect.bottom;
+          isDraggingFreeform = false;
+          document.body.classList.remove("is-dragging-freeform");
+          if (droppedOnCanvas && opts.onCrossDropToCanvas) {
+            const accepted = opts.onCrossDropToCanvas(movingIds, upEv.clientX, upEv.clientY);
+            if (accepted) {
+              deferredRender = false;
+              return;
+            }
+          }
+          const nextPositions = {};
+          let changed = false;
+          for (const [id, o] of origins) {
+            const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
+            const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
+            nextPositions[id] = { x: nx, y: ny };
+            if (nx !== o.x || ny !== o.y) changed = true;
+          }
+          if (dropTargetComment) {
+            deferredRender = false;
+            store.batch("移入备注组", () => {
+              if (changed) store.setUnfiledPositions(containerId, nextPositions);
+              store.setUnfiledCommentMembership(containerId, movingIds, dropTargetComment);
+            });
+            toast?.show("已加入备注组");
+          } else if (changed) {
+            deferredRender = false;
+            store.setUnfiledPositions(containerId, nextPositions);
+          } else if (deferredRender) {
+            deferredRender = false;
+            render();
+          }
+        };
+        activeDragCleanup = cleanupListeners;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
       itemEl.addEventListener("pointerdown", onDown);
-      itemEl.addEventListener("pointermove", onMove);
-      itemEl.addEventListener("pointerup", onUp);
-      itemEl.addEventListener("pointercancel", onUp);
+    }
+    function startCommentInlineRename(frameEl, containerId, comment) {
+      const titleEl = frameEl.querySelector(".freeform-comment-title");
+      if (!titleEl || frameEl.querySelector(".freeform-comment-input")) return;
+      const input = h("input", {
+        class: "freeform-comment-input",
+        type: "text",
+        value: comment.title,
+        placeholder: "输入备注标题…",
+        onclick: (ev) => ev.stopPropagation(),
+        onpointerdown: (ev) => ev.stopPropagation()
+      });
+      let committed = false;
+      const finish = (save) => {
+        if (committed) return;
+        committed = true;
+        const next = input.value.trim() || "备注";
+        input.remove();
+        titleEl.hidden = false;
+        if (save && next !== comment.title) {
+          store.updateUnfiledComment(containerId, comment.id, { title: next });
+        }
+      };
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+      titleEl.hidden = true;
+      titleEl.parentElement?.insertBefore(input, titleEl);
+      input.focus();
+      input.select();
+    }
+    function tidySingleCommentGroup(containerId, comment) {
+      const boxMap = /* @__PURE__ */ new Map();
+      for (const b of measureItemBoxes()) boxMap.set(b.id, b);
+      const memberBoxes = comment.nodeIds.map((id) => boxMap.get(id)).filter((b) => Boolean(b));
+      if (memberBoxes.length === 0) return;
+      const memberSet = new Set(comment.nodeIds);
+      const obstacles = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(comment.id)];
+      const positions = computeCommentGatherPositions(memberBoxes, obstacles, boardEl?.clientWidth || 860);
+      store.setUnfiledPositions(containerId, positions);
+    }
+    function openCommentContextMenu(ev, containerId, comment, frameEl) {
+      if (!menu) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      selectComment(comment.id);
+      menu.open(ev.clientX, ev.clientY, [
+        {
+          label: "重命名备注",
+          onClick: () => startCommentInlineRename(frameEl, containerId, comment)
+        },
+        {
+          label: "整理组内节点",
+          onClick: () => tidySingleCommentGroup(containerId, comment)
+        },
+        {
+          label: `选中组内全部节点 (${comment.nodeIds.length})`,
+          onClick: () => {
+            clearSelectedComment();
+            applyProjectSelection(comment.nodeIds);
+          }
+        },
+        { separator: true },
+        {
+          label: "解散备注框（保留节点）",
+          hint: "Delete",
+          onClick: () => {
+            if (store.dissolveUnfiledComment(containerId, comment.id)) {
+              selectedCommentId = null;
+              toast?.show("已解散备注框（组内节点已保留）");
+              opts.onPanelRefresh?.();
+            }
+          }
+        },
+        {
+          label: `删除备注组及 ${comment.nodeIds.length} 个节点`,
+          danger: true,
+          onClick: () => {
+            const doDelete = () => {
+              store.deleteUnfiledCommentWithNodes(containerId, comment.id);
+              selectedCommentId = null;
+              toast?.show("已删除备注组及组内节点");
+              opts.onPanelRefresh?.();
+            };
+            if (dialog) {
+              void dialog.confirm({
+                title: "删除备注组及组内节点",
+                message: `确定删除备注组「${comment.title || "备注"}」及其包含的 ${comment.nodeIds.length} 个节点吗？按 Ctrl+Z 可撤销。`,
+                okLabel: "删除",
+                cancelLabel: "取消",
+                danger: true
+              }).then((ok) => {
+                if (ok) doDelete();
+              });
+            } else {
+              doDelete();
+            }
+          }
+        }
+      ]);
+    }
+    function renderCommentFrames(containerId, comments, placedBoxMap) {
+      if (!stageEl || comments.length === 0) return;
+      for (const cm of comments) {
+        const memberBoxes = cm.nodeIds.map((id) => placedBoxMap.get(id)).filter((b) => Boolean(b));
+        const bounds = computeCommentBounds(memberBoxes);
+        if (!bounds) continue;
+        const titleSpan = h("span", { class: "freeform-comment-title" }, cm.title || "备注");
+        const countSpan = h("span", { class: "freeform-comment-count" }, String(cm.nodeIds.length));
+        const dissolveBtn = h(
+          "button",
+          {
+            class: "freeform-comment-close",
+            type: "button",
+            title: "仅移除备注框（保留组内节点）",
+            "aria-label": "解散备注框",
+            onpointerdown: (ev) => ev.stopPropagation(),
+            onclick: (ev) => {
+              ev.stopPropagation();
+              if (store.dissolveUnfiledComment(containerId, cm.id)) {
+                if (selectedCommentId === cm.id) selectedCommentId = null;
+                toast?.show("已解散备注框（组内节点已保留）");
+                opts.onPanelRefresh?.();
+              }
+            }
+          },
+          "×"
+        );
+        const headEl = h(
+          "div",
+          {
+            class: "freeform-comment-head",
+            title: "拖动移动整个备注组；双击重命名；右键更多操作",
+            ondblclick: (ev) => {
+              ev.stopPropagation();
+              startCommentInlineRename(frameEl, containerId, cm);
+            }
+          },
+          [titleSpan, countSpan, dissolveBtn]
+        );
+        const frameEl = h(
+          "div",
+          {
+            class: `freeform-comment${selectedCommentId === cm.id ? " is-selected" : ""}`,
+            dataset: { commentId: cm.id, containerId },
+            style: {
+              left: `${bounds.x}px`,
+              top: `${bounds.y}px`,
+              width: `${bounds.width}px`,
+              height: `${bounds.height}px`,
+              ...cm.color ? { "--comment-accent": cm.color } : {}
+            },
+            onclick: (ev) => {
+              if (suppressTrailingClick) {
+                suppressTrailingClick = false;
+                return;
+              }
+              if (ev.target instanceof Element && ev.target.closest("button, input")) return;
+              ev.stopPropagation();
+              selectComment(cm.id);
+            },
+            oncontextmenu: (ev) => {
+              openCommentContextMenu(ev, containerId, cm, frameEl);
+            }
+          },
+          [headEl]
+        );
+        frameEl.addEventListener("pointerdown", (ev) => {
+          if (ev.button !== 0 || ev.pointerType === "touch" || spaceDown) return;
+          if (ev.shiftKey) return;
+          if (ev.target instanceof Element && ev.target.closest("button, input")) return;
+          ev.stopPropagation();
+          activeDragCleanup?.();
+          const pid = ev.pointerId;
+          const sx = ev.clientX;
+          const sy = ev.clientY;
+          const sScrollL = boardEl?.scrollLeft ?? 0;
+          const sScrollT = boardEl?.scrollTop ?? 0;
+          let moved = false;
+          let lastDelta = { dx: 0, dy: 0 };
+          const frameOrigin = {
+            x: parseFloat(frameEl.style.left) || 8,
+            y: parseFloat(frameEl.style.top) || 8,
+            width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
+            height: parseFloat(frameEl.style.height) || frameEl.offsetHeight
+          };
+          const memberOrigins = /* @__PURE__ */ new Map();
+          const memberEls = /* @__PURE__ */ new Map();
+          for (const nid of cm.nodeIds) {
+            const el = stageEl?.querySelector(
+              `:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`
+            );
+            if (!el) continue;
+            memberEls.set(nid, el);
+            memberOrigins.set(nid, {
+              x: parseFloat(el.style.left) || el.offsetLeft || 20,
+              y: parseFloat(el.style.top) || el.offsetTop || 20
+            });
+          }
+          const cleanupListeners = () => {
+            window.removeEventListener("pointermove", onFrameMove);
+            window.removeEventListener("pointerup", finishFrameDrag);
+            window.removeEventListener("pointercancel", finishFrameDrag);
+            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+          };
+          const onFrameMove = (moveEv) => {
+            if (moveEv.pointerId !== pid) return;
+            const scrollDx = (boardEl?.scrollLeft ?? 0) - sScrollL;
+            const scrollDy = (boardEl?.scrollTop ?? 0) - sScrollT;
+            const rawDx = moveEv.clientX - sx + scrollDx;
+            const rawDy = moveEv.clientY - sy + scrollDy;
+            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+            if (!moved) {
+              moved = true;
+              setFreeformDragging(true);
+              try {
+                window.getSelection()?.removeAllRanges();
+              } catch {
+              }
+              frameEl.classList.add("is-dragging-freeform");
+              for (const el of memberEls.values()) el.classList.add("is-dragging-freeform");
+            }
+            moveEv.preventDefault();
+            const canvasRect = canvasEl.getBoundingClientRect();
+            const insideCanvas = moveEv.clientX >= canvasRect.left && moveEv.clientX <= canvasRect.right && moveEv.clientY >= canvasRect.top && moveEv.clientY <= canvasRect.bottom;
+            canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
+            const memberSet = new Set(cm.nodeIds);
+            const peers = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(cm.id)];
+            const snap = computeFreeformSnap(
+              {
+                x: frameOrigin.x + rawDx,
+                y: frameOrigin.y + rawDy,
+                width: frameOrigin.width,
+                height: frameOrigin.height
+              },
+              peers,
+              { disableSnap: moveEv.altKey, minPad: 8 }
+            );
+            const dx = snap.x - frameOrigin.x;
+            const dy = snap.y - frameOrigin.y;
+            lastDelta = { dx, dy };
+            frameEl.style.left = `${snap.x}px`;
+            frameEl.style.top = `${snap.y}px`;
+            for (const [nid, el] of memberEls) {
+              const o = memberOrigins.get(nid);
+              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+            }
+            renderGuides(insideCanvas ? [] : snap.guides);
+            syncStageSize();
+          };
+          const finishFrameDrag = (upEv) => {
+            if (upEv.pointerId !== pid) return;
+            cleanupListeners();
+            const wasMoved = moved;
+            moved = false;
+            frameEl.classList.remove("is-dragging-freeform");
+            for (const el of memberEls.values()) el.classList.remove("is-dragging-freeform");
+            canvasEl.classList.remove("is-drop-from-unfiled");
+            renderGuides([]);
+            if (!wasMoved) return;
+            armTrailingClickSuppression();
+            const isCancel = upEv.type === "pointercancel";
+            const canvasRect = canvasEl.getBoundingClientRect();
+            const droppedOnCanvas = !isCancel && upEv.clientX >= canvasRect.left && upEv.clientX <= canvasRect.right && upEv.clientY >= canvasRect.top && upEv.clientY <= canvasRect.bottom;
+            isDraggingFreeform = false;
+            document.body.classList.remove("is-dragging-freeform");
+            if (droppedOnCanvas && opts.onCrossDropToCanvas) {
+              const accepted = opts.onCrossDropToCanvas(cm.nodeIds, upEv.clientX, upEv.clientY);
+              if (accepted) {
+                deferredRender = false;
+                return;
+              }
+            }
+            const nextPos = {};
+            let changed = false;
+            for (const [nid, o] of memberOrigins) {
+              const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
+              const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
+              nextPos[nid] = { x: nx, y: ny };
+              if (nx !== o.x || ny !== o.y) changed = true;
+            }
+            if (changed) {
+              deferredRender = false;
+              store.setUnfiledPositions(containerId, nextPos);
+            } else if (deferredRender) {
+              deferredRender = false;
+              render();
+            }
+          };
+          activeDragCleanup = cleanupListeners;
+          window.addEventListener("pointermove", onFrameMove);
+          window.addEventListener("pointerup", finishFrameDrag);
+          window.addEventListener("pointercancel", finishFrameDrag);
+        });
+        stageEl.appendChild(frameEl);
+        if (pendingRenameCommentId && pendingRenameCommentId === cm.id) {
+          pendingRenameCommentId = null;
+          queueMicrotask(() => startCommentInlineRename(frameEl, containerId, cm));
+        }
+      }
     }
     function render() {
+      if (isDraggingFreeform) {
+        deferredRender = true;
+        return;
+      }
       ensureScaffold();
-      if (!stageEl || !guidesEl || !extraBarEl) return;
+      if (!stageEl || !guidesEl || !extraBarEl || !boardEl) return;
       const pageCount = store.activePage().unfiled.length;
       const globalCount = (store.content.globalUnfiled ?? []).length;
       if (scopePageBtn) {
@@ -18623,19 +20235,19 @@ ${annotation}` : annotation;
       if (scopeKnowledgeBtn) {
         if (knowledgeAdapter) {
           scopeKnowledgeBtn.hidden = false;
-          scopeKnowledgeBtn.textContent = `知识库 (${knowledgeAdapter.getCount()})`;
+          scopeKnowledgeBtn.textContent = `资料库 (${knowledgeAdapter.getCount()})`;
           scopeKnowledgeBtn.classList.toggle("is-active", scope === "knowledge");
         } else {
           scopeKnowledgeBtn.hidden = true;
         }
       }
       workbenchEl.dataset.scope = scope;
-      syncToggleLabel();
       nodeElMap.clear();
       clear(stageEl);
       stageEl.appendChild(guidesEl);
       renderGuides([]);
       if (scope === "knowledge" && knowledgeAdapter) {
+        selectedCommentId = null;
         const extra = knowledgeAdapter.renderToolbarExtra();
         clear(extraBarEl);
         if (extra) {
@@ -18644,32 +20256,51 @@ ${annotation}` : annotation;
         } else {
           extraBarEl.hidden = true;
         }
-        knowledgeAdapter.renderBoard(stageEl, guidesEl, () => {
-          opts.onSelectionSync?.();
-        });
+        knowledgeAdapter.renderBoard(
+          stageEl,
+          guidesEl,
+          boardEl,
+          () => {
+            opts.onSelectionSync?.();
+          },
+          pendingRenameCommentId,
+          () => {
+            pendingRenameCommentId = null;
+          },
+          (dragging) => {
+            setFreeformDragging(dragging);
+          }
+        );
         syncStageSize();
         return;
       }
       extraBarEl.hidden = true;
       clear(extraBarEl);
-      const { ids, posMap, containerId } = getScopeIdsAndPos();
+      const { ids, posMap, comments, containerId } = getScopeData();
+      if (selectedCommentId && !comments.some((c) => c.id === selectedCommentId)) {
+        selectedCommentId = null;
+      }
       if (ids.length === 0) {
         stageEl.appendChild(
           h(
             "div",
             { class: "unfiled-empty" },
-            scope === "global" ? "项目全局游离区为空：点「＋ 新建游离节点」暂存跨页灵感，或把画布上的节点拖到这里中转。" : "当前页游离区为空：点「＋ 新建游离节点」自由记录，拖动卡片时会自动出现智能对齐线。"
+            scope === "global" ? "项目全局自由画板为空：点「＋ 新建节点」暂存跨页灵感，或把时间轴上的节点拖到这里中转。" : "当前页自由画板为空：点「＋ 新建节点」自由摆放、空白处拉框多选并按 C 添加蓝图备注框。"
           )
         );
         syncStageSize();
         return;
       }
       const placedBoxes = [];
-      const boardW = boardEl?.clientWidth || 860;
+      const placedBoxMap = /* @__PURE__ */ new Map();
+      const boardW = boardEl.clientWidth || 860;
+      const itemEls = [];
       ids.forEach((nid, index) => {
         const savedPos = hasOwn(posMap, nid) ? posMap[nid] : void 0;
         const pos = savedPos ?? findNextFreeSlot(placedBoxes, 190, 78, boardW, 20, 20);
-        placedBoxes.push({ id: nid, x: pos.x, y: pos.y, width: 190, height: 78 });
+        const box = { id: nid, x: pos.x, y: pos.y, width: 190, height: 78 };
+        placedBoxes.push(box);
+        placedBoxMap.set(nid, box);
         const listEl = h(
           "ol",
           { class: "unfiled-item-list" },
@@ -18692,19 +20323,36 @@ ${annotation}` : annotation;
         );
         attachItemDrag(itemEl, nid, containerId);
         stageEl.appendChild(itemEl);
+        itemEls.push({ id: nid, el: itemEl });
       });
+      for (const { id, el } of itemEls) {
+        const prev = placedBoxMap.get(id);
+        placedBoxMap.set(id, {
+          id,
+          x: prev.x,
+          y: prev.y,
+          width: Math.max(el.offsetWidth, 120),
+          height: Math.max(el.offsetHeight, 44)
+        });
+      }
+      renderCommentFrames(containerId, comments, placedBoxMap);
       syncStageSize();
       syncSelectionClasses();
+      syncCommentSelectionClasses();
     }
     function patchNode(nodeId) {
       const li = nodeElMap.get(nodeId);
       if (!li || !li.isConnected) return false;
       patchNodeCard(cardCtx, nodeId);
+      syncCommentBoxesDom();
       syncStageSize();
       return true;
     }
     function syncSelectionClasses() {
       const sel = store.selection;
+      if (sel.nodeId !== null || sel.axisId !== null) {
+        clearSelectedComment();
+      }
       for (const [id, li] of nodeElMap) {
         const card = directCardOf2(li);
         if (!card) continue;
@@ -18722,6 +20370,168 @@ ${annotation}` : annotation;
         resizer.setCollapsed(false);
       }
       render();
+      opts.onPanelRefresh?.();
+    }
+    function createCommentFromSelection() {
+      if (resizer) resizer.setCollapsed(false);
+      if (!stageEl || !boardEl) return null;
+      if (scope === "knowledge" && knowledgeAdapter) {
+        const selIds2 = knowledgeAdapter.getSelectedNodeIds();
+        if (selIds2.length === 0) {
+          toast?.show("请先在资料库中框选或点击选中要分组的卡片，再添加备注（快捷键 C）", {
+            kind: "warn"
+          });
+          return null;
+        }
+        const cid2 = knowledgeAdapter.createCommentFromSelection(stageEl, boardEl.clientWidth || 860);
+        if (cid2) {
+          pendingRenameCommentId = cid2;
+          render();
+          opts.onPanelRefresh?.();
+          toast?.show(`已将 ${selIds2.length} 张资料卡片聚拢为备注组`);
+        }
+        return cid2;
+      }
+      const selIds = getSelectedBoardNodeIds();
+      if (selIds.length === 0) {
+        toast?.show("请先在自由画板中框选或点击选中要分组的节点，再添加备注（快捷键 C）", {
+          kind: "warn"
+        });
+        return null;
+      }
+      const { containerId } = getScopeData();
+      const selSet = new Set(selIds);
+      const allBoxes = measureItemBoxes();
+      const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
+      const obstacleBoxes = [...allBoxes.filter((b) => !selSet.has(b.id)), ...measureCommentFrameBoxes()];
+      const gathered = computeCommentGatherPositions(selectedBoxes, obstacleBoxes, boardEl.clientWidth || 860);
+      const cid = store.createUnfiledComment(containerId, selIds, gathered, "备注", "");
+      if (cid) {
+        pendingRenameCommentId = cid;
+        selectedCommentId = cid;
+        store.select(null);
+        render();
+        opts.onPanelRefresh?.();
+        toast?.show(`已将 ${selIds.length} 个画板节点聚拢并添加备注组`);
+      }
+      return cid;
+    }
+    function findCommentContainingNode(nodeId) {
+      const gCm = (store.content.globalUnfiledComments ?? []).find((c) => c.nodeIds.includes(nodeId));
+      if (gCm) return { containerId: GLOBAL_UNFILED_ID, comment: gCm };
+      for (const p of store.content.pages) {
+        const pCm = (p.unfiledComments ?? []).find((c) => c.nodeIds.includes(nodeId));
+        if (pCm) return { containerId: store.unfiledId(p.id), comment: pCm };
+      }
+      return null;
+    }
+    function removeNodesFromComment(nodeIds) {
+      if (nodeIds.length === 0) return false;
+      const hit = findCommentContainingNode(nodeIds[0]);
+      if (!hit) return false;
+      return store.setUnfiledCommentMembership(hit.containerId, nodeIds, null);
+    }
+    function renderCommentPanel(panelEl) {
+      const sel = getSelectedComment();
+      if (!sel) return false;
+      const { containerId, comment } = sel;
+      const theme = store.viewState.theme;
+      const choices = colorChoicesForTheme(theme);
+      const labels = colorLabelsForTheme(theme);
+      const titleInput = h("input", {
+        class: "input",
+        type: "text",
+        value: comment.title,
+        placeholder: "备注组标题",
+        dataset: { field: "comment-title" },
+        oninput: (ev) => {
+          const val = ev.target.value;
+          store.updateUnfiledComment(containerId, comment.id, { title: val }, "panel");
+          const titleEl = stageEl?.querySelector(
+            `.freeform-comment[data-comment-id="${comment.id}"] .freeform-comment-title`
+          );
+          if (titleEl) titleEl.textContent = val || "备注";
+        }
+      });
+      const swatches = h(
+        "div",
+        { class: "swatches" },
+        choices.map(
+          (val, idx) => h("button", {
+            class: `swatch${comment.color === val ? " is-active" : ""}${val ? "" : " swatch-auto"}`,
+            type: "button",
+            title: val ? labels[idx] ?? val : "默认蓝灰",
+            style: { "--swatch": val || "#64748b" },
+            onclick: () => {
+              store.updateUnfiledComment(containerId, comment.id, { color: val });
+            }
+          })
+        )
+      );
+      clear(panelEl);
+      panelEl.appendChild(
+        h("div", { class: "panel-inner comment-panel" }, [
+          h("div", { class: "knowledge-panel-badge" }, `自由画板 · 蓝图备注组（${comment.nodeIds.length} 个节点）`),
+          h("h2", { class: "panel-title" }, "编辑备注组"),
+          h("label", { class: "field" }, [h("span", { class: "field-label" }, "备注标题"), titleInput]),
+          h("div", { class: "field" }, [h("span", { class: "field-label" }, "备注框配色"), swatches]),
+          h("div", { class: "panel-actions" }, [
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                onclick: () => tidySingleCommentGroup(containerId, comment)
+              },
+              "整理组内排布"
+            ),
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                onclick: () => {
+                  clearSelectedComment();
+                  applyProjectSelection(comment.nodeIds);
+                }
+              },
+              "选中组内全部节点"
+            )
+          ]),
+          h("div", { class: "panel-footer" }, [
+            h(
+              "button",
+              {
+                class: "btn",
+                type: "button",
+                onclick: () => {
+                  if (store.dissolveUnfiledComment(containerId, comment.id)) {
+                    selectedCommentId = null;
+                    toast?.show("已解散备注框（组内节点已保留）");
+                    opts.onPanelRefresh?.();
+                  }
+                }
+              },
+              "解散备注框（保留节点）"
+            ),
+            h(
+              "button",
+              {
+                class: "btn btn-danger",
+                type: "button",
+                onclick: () => {
+                  store.deleteUnfiledCommentWithNodes(containerId, comment.id);
+                  selectedCommentId = null;
+                  toast?.show("已删除备注组及组内节点");
+                  opts.onPanelRefresh?.();
+                }
+              },
+              "删除备注组及节点"
+            )
+          ])
+        ])
+      );
+      return true;
     }
     function revealNode(nodeId) {
       const page = store.activePage();
@@ -18755,7 +20565,7 @@ ${annotation}` : annotation;
         render();
         return id2;
       }
-      const existing = measurePeerBoxes();
+      const existing = [...measureItemBoxes(), ...measureCommentFrameBoxes()];
       const pos = findNextFreeSlot(existing, 190, 78, boardEl?.clientWidth || 860, 20, 20);
       const id = scope === "global" ? store.addGlobalUnfiled(pos) : store.addUnfiled(store.activePage().id, pos);
       render();
@@ -18764,12 +20574,12 @@ ${annotation}` : annotation;
     function autoTidyActiveScope() {
       if (resizer) resizer.setCollapsed(false);
       const width = boardEl?.clientWidth || 860;
-      if (scope === "knowledge" && knowledgeAdapter) {
-        knowledgeAdapter.autoTidy(width);
+      if (scope === "knowledge" && knowledgeAdapter && stageEl) {
+        knowledgeAdapter.autoTidy(stageEl, width);
         render();
         return;
       }
-      const { ids, containerId } = getScopeIdsAndPos();
+      const { ids, comments, containerId } = getScopeData();
       if (ids.length === 0 || !stageEl) return;
       const cards = ids.map((id) => {
         const el = stageEl.querySelector(`.unfiled-item[data-unfiled-node-id="${id}"]`);
@@ -18779,7 +20589,7 @@ ${annotation}` : annotation;
           height: el ? Math.max(el.offsetHeight, 56) : 78
         };
       });
-      const positions = computeAutoTidyPositions(cards, width, 20, 20);
+      const positions = computeAutoTidyWithComments(cards, comments, width, 24, 20);
       store.setUnfiledPositions(containerId, positions);
     }
     function setDropHover(active, _clientX, _clientY) {
@@ -18799,14 +20609,17 @@ ${annotation}` : annotation;
     }
     function clearDropHighlight() {
       setDropHover(false);
+      setCommentDropHighlight(null);
       renderGuides([]);
     }
     function acceptProjectDrop(nodeIds, clientX, clientY) {
       const wbRect = workbenchEl.getBoundingClientRect();
-      if (clientY < wbRect.top || clientY > wbRect.bottom || clientX < wbRect.left || clientX > wbRect.right) {
+      const wasCollapsed = Boolean(resizer?.getState().collapsed);
+      const hitTop = wasCollapsed ? wbRect.top - 28 : wbRect.top;
+      if (clientY < hitTop || clientY > wbRect.bottom + 8 || clientX < wbRect.left || clientX > wbRect.right) {
         return false;
       }
-      if (resizer?.getState().collapsed) {
+      if (wasCollapsed && resizer) {
         resizer.setCollapsed(false);
       }
       const boardRect = boardEl?.getBoundingClientRect() ?? wbRect;
@@ -18829,6 +20642,19 @@ ${annotation}` : annotation;
         clearTimeout(hoverExpandTimer);
         hoverExpandTimer = null;
       }
+      activeDragCleanup?.();
+      activeDragCleanup = null;
+      isDraggingFreeform = false;
+      deferredRender = false;
+      document.body.classList.remove("is-dragging-freeform");
+      workbenchEl.removeEventListener("pointerdown", onCapturePointerDown, true);
+      window.removeEventListener("pointermove", onGlobalPointerMove);
+      window.removeEventListener("pointerup", onGlobalPointerUp);
+      window.removeEventListener("pointercancel", onGlobalPointerUp);
+      window.removeEventListener("keydown", onGlobalKeyDown);
+      window.removeEventListener("keyup", onGlobalKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
+      removeMarqueeBox();
       nodeElMap.clear();
     }
     return {
@@ -18838,6 +20664,12 @@ ${annotation}` : annotation;
       setScope,
       getScope: () => scope,
       getActiveContainerId,
+      getSelectedComment,
+      clearSelectedComment,
+      renderCommentPanel,
+      createCommentFromSelection,
+      findCommentContainingNode,
+      removeNodesFromComment,
       revealNode,
       addNodeInActiveScope,
       autoTidyActiveScope,
@@ -18874,6 +20706,7 @@ ${annotation}` : annotation;
     const workspaceEl = document.getElementById("workspace");
     const workspaceCenterEl = document.getElementById("workspace-center");
     const unfiledResizerEl = document.getElementById("unfiled-resizer");
+    const unfiledToggleBtn = document.getElementById("btn-unfiled-toggle");
     const unfiledWorkbenchEl = document.getElementById("unfiled-workbench");
     const resizerEl = document.getElementById("panel-resizer");
     const panelToggleBtn = document.getElementById("btn-panel-toggle");
@@ -19171,7 +21004,14 @@ ${annotation}` : annotation;
       },
       renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
       renamePage: (pageId) => tabs.startRename(pageId),
-      saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId)
+      saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId),
+      createUnfiledCommentFromSelection: () => {
+        unfiledWorkbench?.createCommentFromSelection();
+      },
+      findCommentContainingNode: (nodeId) => unfiledWorkbench?.findCommentContainingNode(nodeId) ?? null,
+      removeNodesFromComment: (ids) => {
+        unfiledWorkbench?.removeNodesFromComment(ids);
+      }
     });
     const hooks = {
       onDeleteNodes: deleteNodesWithConfirm,
@@ -19237,7 +21077,7 @@ ${annotation}` : annotation;
       onGotoAxis: (axisId) => gotoAxis(store, canvasView, axisId)
     });
     panelResizer = workspaceEl && resizerEl && panelToggleBtn ? createPanelResizer(workspaceEl, resizerEl, panelToggleBtn, panelEl) : null;
-    unfiledResizer = workspaceCenterEl && unfiledResizerEl && unfiledWorkbenchEl ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledWorkbenchEl) : null;
+    unfiledResizer = workspaceCenterEl && unfiledResizerEl && unfiledWorkbenchEl ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledToggleBtn, unfiledWorkbenchEl) : null;
     searchModal = createSearchModal(store, (nodeId) => {
       if (!gotoNode(store, canvasView, nodeId)) {
         store.select(nodeId);
@@ -19252,9 +21092,15 @@ ${annotation}` : annotation;
       hooks,
       externalDnd: {
         onExternalDragOver: (clientX, clientY) => {
-          if (!unfiledWorkbenchEl || !unfiledWorkbench) return false;
+          if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
+          const collapsed = Boolean(unfiledResizer?.getState().collapsed);
           const rect = unfiledWorkbenchEl.getBoundingClientRect();
-          const over = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+          const centerRect = workspaceCenterEl.getBoundingClientRect();
+          const topEdge = collapsed ? centerRect.bottom - 28 : rect.top;
+          const bottomEdge = collapsed ? centerRect.bottom + 8 : rect.bottom;
+          const leftEdge = collapsed ? centerRect.left : rect.left;
+          const rightEdge = collapsed ? centerRect.right : rect.right;
+          const over = clientX >= leftEdge && clientX <= rightEdge && clientY >= topEdge && clientY <= bottomEdge;
           unfiledWorkbench.setDropHover(over, clientX, clientY);
           return over;
         },
@@ -19270,6 +21116,12 @@ ${annotation}` : annotation;
         topbarStatus.render(lastInfo);
       }
     });
+    function renderSidePanel() {
+      if (!panelEl) return;
+      if (unfiledWorkbench?.renderCommentPanel(panelEl)) return;
+      if (features.renderKnowledgePanel && features.renderKnowledgePanel(panelEl)) return;
+      panel.render();
+    }
     unfiledWorkbench = unfiledWorkbenchEl ? createUnfiledWorkbench({
       workbenchEl: unfiledWorkbenchEl,
       canvasEl,
@@ -19278,17 +21130,24 @@ ${annotation}` : annotation;
       rename: canvasView.rename,
       resizer: unfiledResizer,
       hooks,
-      onCrossDropToCanvas: (nodeId, clientX, clientY) => {
+      menu,
+      dialog,
+      toast,
+      onPanelRefresh: () => {
+        renderSidePanel();
+      },
+      onCrossDropToCanvas: (nodeIds, clientX, clientY) => {
+        if (nodeIds.length === 0) return false;
         const hit = document.elementFromPoint(clientX, clientY);
         const targetNodeEl = hit instanceof Element ? hit.closest("li.node[data-node-id]") : null;
         if (targetNodeEl && canvasEl.contains(targetNodeEl)) {
           const targetId = targetNodeEl.dataset.nodeId;
-          if (targetId && targetId !== nodeId) {
+          if (targetId && !nodeIds.includes(targetId)) {
             const loc = store.locate(targetId);
             if (loc) {
               const containerId = loc.parentId || loc.axisId;
               if (containerId) {
-                return store.moveNode(nodeId, containerId, loc.index + 1);
+                return store.moveNodes(nodeIds, containerId, loc.index + 1);
               }
             }
           }
@@ -19297,7 +21156,7 @@ ${annotation}` : annotation;
         const axisId = axisEl?.dataset.axisId || store.activePage().axes[0]?.id;
         if (!axisId) return false;
         const list2 = store.containerList(axisId);
-        return store.moveNode(nodeId, axisId, list2 ? list2.length : 0);
+        return store.moveNodes(nodeIds, axisId, list2 ? list2.length : 0);
       }
     }) : null;
     focusKeeper = createFocusKeeper(panelEl, canvasEl, store);
@@ -19317,6 +21176,10 @@ ${annotation}` : annotation;
       const committedTab = tabs.commitRename();
       if (committedCanvas || committedTab) return;
       lastInfo = nextInfo;
+      if (nextInfo.origin === "io" && nextInfo.transient) {
+        topbarStatus.render(nextInfo);
+        return;
+      }
       if (nextInfo.origin === "panel" && nextInfo.nodeId && nextInfo.field !== "color") {
         const patched = canvasView.patchNode(nextInfo.nodeId);
         const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
@@ -19336,9 +21199,7 @@ ${annotation}` : annotation;
         unfiledWorkbench?.syncSelectionClasses();
         topbarStatus.render(nextInfo);
         const snap = focusKeeper.capture();
-        if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
-          panel.render();
-        }
+        renderSidePanel();
         focusKeeper.restore(snap);
         focusKeeper.syncTypingHint();
         if (topbarPopovers.isOpen) {
@@ -19352,9 +21213,7 @@ ${annotation}` : annotation;
       topbarStatus.render(nextInfo);
       if (nextInfo.origin !== "panel" || nextInfo.field === "color") {
         const snap = focusKeeper.capture();
-        if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
-          panel.render();
-        }
+        renderSidePanel();
         focusKeeper.restore(snap);
       }
       focusKeeper.syncTypingHint();
@@ -19888,7 +21747,7 @@ ${annotation}` : annotation;
   }));
 
   // src/platform/asset-handle-db.ts
-  var DB_NAME = "timeline-edit-asset-handles";
+  var DB_NAME = "timeline-editor-asset-handles";
   var DB_VERSION = 1;
   var STORE_NAME = "handles";
   var memHandles = /* @__PURE__ */ new Map();
@@ -20523,17 +22382,17 @@ ${annotation}` : annotation;
   }
 
   // src/platform/draft-db.ts
-  var DB_NAME2 = "timeline-edit";
+  var DB_NAME2 = "timeline-editor";
   var DB_VERSION2 = 1;
   var DRAFT_STORE = "drafts";
-  var BACKUP_DB_NAME = "timeline-edit-backups";
+  var BACKUP_DB_NAME = "timeline-editor-backups";
   var BACKUP_DB_VERSION = 1;
   var BACKUP_STORE = "backups";
   var BACKUP_KEY = "latest";
   var DRAFTS_DIR_NAME = "drafts";
   var BACKUP_DIR_NAME = "_backup";
   var DRAFT_META_FILE = "draft-meta.json";
-  var MUTE_KEY = "timeline-edit.draft.muted";
+  var MUTE_KEY = "timeline-editor.draft.muted";
   function isIndexedDbAvailable() {
     try {
       return typeof globalThis.indexedDB !== "undefined" && globalThis.indexedDB !== null;
@@ -21080,7 +22939,7 @@ ${annotation}` : annotation;
     return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
   }
   function createLanClient(opts) {
-    const { store, onRemoteProject, onPeerCount, onAuthRequired } = opts;
+    const { store, onRemoteProject, onPeerCount, onAuthRequired, onSettingsUpdated, onKnowledgeUpdated } = opts;
     let ws = null;
     let connected = false;
     let destroyed = false;
@@ -21232,6 +23091,10 @@ ${annotation}` : annotation;
             sessionInfo = { ...sessionInfo, peerCount: msg.peerCount };
             emitInfo();
           }
+        } else if (msg.type === "settings-updated") {
+          onSettingsUpdated?.();
+        } else if (msg.type === "knowledge-updated") {
+          onKnowledgeUpdated?.();
         }
       });
       ws.addEventListener("close", () => {
@@ -21423,7 +23286,7 @@ ${annotation}` : annotation;
   }
 
   // src/platform/knowledge-fs.ts
-  var DB_NAME3 = "timeline-edit-knowledge";
+  var DB_NAME3 = "timeline-editor-knowledge";
   var DB_VERSION3 = 1;
   var STORE_KV = "kv";
   var KEY_DATA = "knowledgeJson";
@@ -22065,10 +23928,19 @@ ${annotation}` : annotation;
       canvasEl,
       dialog,
       toast,
+      menu,
       onKnowledgeSelectionChanged,
       onRefreshWorkbench
     } = opts;
     let saveTimer = null;
+    let suppressTrailingClick = false;
+    let activeDragCleanup = null;
+    function armTrailingClickSuppression() {
+      suppressTrailingClick = true;
+      setTimeout(() => {
+        suppressTrailingClick = false;
+      }, 0);
+    }
     function scheduleSave() {
       if (saveTimer !== null) clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
@@ -22086,7 +23958,7 @@ ${annotation}` : annotation;
       if (!item) return;
       const titleEl = item.querySelector(".node-title");
       if (titleEl) {
-        titleEl.textContent = node.title || "未命名知识卡片";
+        titleEl.textContent = node.title || "未命名资料卡片";
         titleEl.classList.toggle("is-empty", !node.title);
       }
       const bodyEl = item.querySelector(".node-body");
@@ -22123,7 +23995,7 @@ ${annotation}` : annotation;
       }
       const cat = knowledgeStore.activeCategory();
       onRefreshWorkbench();
-      toast.show(`已将「${node.title || "未命名节点"}」存入知识库 · ${cat.title}`);
+      toast.show(`已将「${node.title || "未命名节点"}」存入资料库 · ${cat.title}`);
       return true;
     }
     function cloneKnowledgeToProject(knowledgeNodeId, targetContainerId, pos) {
@@ -22158,7 +24030,7 @@ ${annotation}` : annotation;
           }
         }
       };
-      projectStore.batch("从知识库复制到项目", () => {
+      projectStore.batch("从资料库复制到项目", () => {
         const stack = [{ srcId: bundle.rootId, dstId: rootNewId }];
         const seen = /* @__PURE__ */ new Set();
         while (stack.length > 0) {
@@ -22197,7 +24069,7 @@ ${annotation}` : annotation;
       }).then((ok) => ok ? input.value.trim() || null : null);
     }
     function renderToolbarExtra() {
-      const bar = h("div", { class: "knowledge-cat-bar", role: "tablist", "aria-label": "知识库分类" });
+      const bar = h("div", { class: "knowledge-cat-bar", role: "tablist", "aria-label": "资料库分类" });
       const activeId = knowledgeStore.activeCategory().id;
       for (const cat of knowledgeStore.data.categories) {
         const isActive = cat.id === activeId;
@@ -22216,7 +24088,7 @@ ${annotation}` : annotation;
               onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
             },
             ondblclick: () => {
-              void promptCategoryTitle("重命名知识库分类", cat.title, "输入分类名称").then((val) => {
+              void promptCategoryTitle("重命名资料库分类", cat.title, "输入分类名称").then((val) => {
                 if (val) {
                   knowledgeStore.renameCategory(cat.id, val);
                   onRefreshWorkbench();
@@ -22226,12 +24098,12 @@ ${annotation}` : annotation;
             oncontextmenu: (ev) => {
               ev.preventDefault();
               if (knowledgeStore.data.categories.length <= 1) {
-                toast.show("至少需要保留一个知识库分类", { kind: "warn" });
+                toast.show("至少需要保留一个资料库分类", { kind: "warn" });
                 return;
               }
               void dialog.confirm({
                 title: `删除分类「${cat.title}」？`,
-                message: cat.rootIds.length > 0 ? `该分类下有 ${cat.rootIds.length} 张知识卡片，删除后将一并移除。` : "确定删除此空分类吗？",
+                message: cat.rootIds.length > 0 ? `该分类下有 ${cat.rootIds.length} 张资料卡片，删除后将一并移除。` : "确定删除此空分类吗？",
                 okLabel: "删除",
                 cancelLabel: "取消",
                 danger: true
@@ -22255,7 +24127,7 @@ ${annotation}` : annotation;
             type: "button",
             "data-action": "add-knowledge-cat",
             onclick: () => {
-              void promptCategoryTitle("新建知识库分类", "", "例如：人物设定、灵感碎片、历史资料").then((val) => {
+              void promptCategoryTitle("新建资料库分类", "", "例如：人物设定、灵感碎片、历史资料").then((val) => {
                 if (val) {
                   knowledgeStore.addCategory(val);
                   onRefreshWorkbench();
@@ -22268,37 +24140,60 @@ ${annotation}` : annotation;
       );
       return bar;
     }
-    function renderBoard(stageEl, guidesEl, onSelect) {
+    function measureKnowledgeItems(stageEl, excludeIds) {
+      const out = [];
+      const items = stageEl.querySelectorAll(":scope > .knowledge-item");
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
+        const id = el.dataset.knowledgeNodeId || "";
+        if (!id || excludeIds?.has(id)) continue;
+        out.push({
+          id,
+          x: parseFloat(el.style.left) || 0,
+          y: parseFloat(el.style.top) || 0,
+          width: Math.max(el.offsetWidth, 120),
+          height: Math.max(el.offsetHeight, 44)
+        });
+      }
+      return out;
+    }
+    function measureKnowledgeCommentFrames(stageEl, excludeId) {
+      const out = [];
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i];
+        const cid = el.dataset.commentId || "";
+        if (!cid || cid === excludeId) continue;
+        out.push({
+          id: `cm:${cid}`,
+          x: parseFloat(el.style.left) || 0,
+          y: parseFloat(el.style.top) || 0,
+          width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+          height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80)
+        });
+      }
+      return out;
+    }
+    function renderBoard(stageEl, guidesEl, boardEl, onSelect, pendingRenameCommentId, onConsumedPendingRename, onDragStateChange) {
       const cat = knowledgeStore.activeCategory();
       if (cat.rootIds.length === 0) {
         stageEl.appendChild(
           h(
             "div",
             { class: "unfiled-empty" },
-            `知识库「${cat.title}」为空：跨项目常驻保存在应用根目录 knowledge/。可点击「＋ 新建游离节点」或右键节点「存入知识库」。`
+            `资料库「${cat.title}」为空：跨项目常驻保存在应用根目录 knowledge/。可点击「＋ 新建节点」或右键节点「存入资料库」，也支持框选与 C 键添加备注组。`
           )
         );
         return;
       }
-      const measurePeers = (excludeId) => {
-        const out = [];
-        const items = stageEl.querySelectorAll(":scope > .knowledge-item");
-        for (let i = 0; i < items.length; i++) {
-          const el = items[i];
-          const id = el.dataset.knowledgeNodeId || "";
-          if (!id || id === excludeId) continue;
-          out.push({
-            id,
-            x: parseFloat(el.style.left) || 0,
-            y: parseFloat(el.style.top) || 0,
-            width: Math.max(el.offsetWidth, 120),
-            height: Math.max(el.offsetHeight, 44)
-          });
-        }
-        return out;
-      };
       const drawGuides = (guides) => {
         clear(guidesEl);
+        if (guides.length === 0) return;
+        const w = Math.max(stageEl.scrollWidth, stageEl.clientWidth, 1);
+        const hPx = Math.max(stageEl.scrollHeight, stageEl.clientHeight, 1);
+        guidesEl.setAttribute("viewBox", `0 0 ${w} ${hPx}`);
+        guidesEl.style.width = `${w}px`;
+        guidesEl.style.height = `${hPx}px`;
         for (const g of guides) {
           guidesEl.appendChild(
             svgEl(
@@ -22308,14 +24203,96 @@ ${annotation}` : annotation;
           );
         }
       };
+      const syncCommentFramesDom = () => {
+        const boxById = /* @__PURE__ */ new Map();
+        for (const b of measureKnowledgeItems(stageEl)) boxById.set(b.id, b);
+        for (const cm of cat.comments) {
+          const frame = stageEl.querySelector(`:scope > .freeform-comment[data-comment-id="${cm.id}"]`);
+          if (!frame) continue;
+          const memberBoxes = cm.nodeIds.map((id) => boxById.get(id)).filter((b) => Boolean(b));
+          const bounds = computeCommentBounds(memberBoxes);
+          if (!bounds) continue;
+          frame.style.left = `${bounds.x}px`;
+          frame.style.top = `${bounds.y}px`;
+          frame.style.width = `${bounds.width}px`;
+          frame.style.height = `${bounds.height}px`;
+        }
+      };
+      const setCommentDropHighlight = (targetId) => {
+        const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+        for (let i = 0; i < frames.length; i++) {
+          const el = frames[i];
+          el.classList.toggle("is-drop-into", Boolean(targetId && el.dataset.commentId === targetId));
+        }
+      };
+      const hitCommentAt = (cx, cy, excludeId) => {
+        const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+        for (let i = frames.length - 1; i >= 0; i--) {
+          const el = frames[i];
+          const cid = el.dataset.commentId || "";
+          if (!cid || cid === excludeId) continue;
+          const x = parseFloat(el.style.left) || 0;
+          const y = parseFloat(el.style.top) || 0;
+          const w = parseFloat(el.style.width) || el.offsetWidth;
+          const hPx = parseFloat(el.style.height) || el.offsetHeight;
+          if (cx >= x && cx <= x + w && cy >= y && cy <= y + hPx) return cid;
+        }
+        return null;
+      };
+      const startInlineRename = (frameEl, cm) => {
+        const titleEl = frameEl.querySelector(".freeform-comment-title");
+        if (!titleEl || frameEl.querySelector(".freeform-comment-input")) return;
+        const input = h("input", {
+          class: "freeform-comment-input",
+          type: "text",
+          value: cm.title,
+          placeholder: "输入备注标题…",
+          onclick: (ev) => ev.stopPropagation(),
+          onpointerdown: (ev) => ev.stopPropagation()
+        });
+        let done = false;
+        const finish = (save) => {
+          if (done) return;
+          done = true;
+          const next = input.value.trim() || "备注";
+          input.remove();
+          titleEl.hidden = false;
+          if (save && next !== cm.title) {
+            knowledgeStore.updateComment(cat.id, cm.id, { title: next });
+            onRefreshWorkbench();
+            onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+          }
+        };
+        input.addEventListener("keydown", (ev) => {
+          ev.stopPropagation();
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            finish(true);
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            finish(false);
+          }
+        });
+        input.addEventListener("blur", () => finish(true));
+        titleEl.hidden = true;
+        titleEl.parentElement?.insertBefore(input, titleEl);
+        input.focus();
+        input.select();
+      };
       const placed = [];
+      const placedBoxMap = /* @__PURE__ */ new Map();
+      const itemEls = [];
+      const selectedIds = knowledgeStore.selectedNodeIds;
       cat.rootIds.forEach((nid, index) => {
         const node = knowledgeStore.data.nodes[nid];
         if (!node) return;
         const savedPos = hasOwn(cat.positions, nid) ? cat.positions[nid] : void 0;
-        const pos = savedPos ?? findNextFreeSlot(placed, 190, 78, 860, 20, 20);
-        placed.push({ id: nid, x: pos.x, y: pos.y, width: 190, height: 78 });
-        const selected = knowledgeStore.selectedNodeId === nid;
+        const pos = savedPos ?? findNextFreeSlot(placed, 190, 78, boardEl.clientWidth || 860, 20, 20);
+        const box = { id: nid, x: pos.x, y: pos.y, width: 190, height: 78 };
+        placed.push(box);
+        placedBoxMap.set(nid, box);
+        const selected = selectedIds.includes(nid);
+        const primary = knowledgeStore.selectedNodeId === nid;
         const cardColor = node.color || branchColor(index, projectStore.viewState.theme);
         const thumbNodes = [];
         for (const m of node.media) {
@@ -22328,19 +24305,76 @@ ${annotation}` : annotation;
         const cardEl = h(
           "div",
           {
-            class: `node-card knowledge-card${selected ? " is-selected is-primary" : ""}`,
+            class: `node-card knowledge-card${selected ? " is-selected" : ""}${primary ? " is-primary" : ""}`,
+            draggable: false,
             style: { "--branch": cardColor, "--card-bg": cardColor, "--card-fg": "#fff" },
             onclick: (ev) => {
+              if (suppressTrailingClick) {
+                suppressTrailingClick = false;
+                return;
+              }
               ev.stopPropagation();
               projectStore.select(null);
-              knowledgeStore.select(nid);
-              onSelect(nid);
+              knowledgeStore.select(nid, {
+                additive: ev.ctrlKey || ev.metaKey,
+                range: ev.shiftKey
+              });
+              onSelect(knowledgeStore.selectedNodeId);
               onRefreshWorkbench();
-              onKnowledgeSelectionChanged(nid);
+              onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+            },
+            oncontextmenu: (ev) => {
+              if (!menu) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (!knowledgeStore.selectedNodeIds.includes(nid)) {
+                projectStore.select(null);
+                knowledgeStore.select(nid);
+                onRefreshWorkbench();
+              }
+              const curSel = knowledgeStore.selectedNodeIds;
+              const owningCm = cat.comments.find((c) => c.nodeIds.includes(nid)) ?? null;
+              menu.open(ev.clientX, ev.clientY, [
+                {
+                  label: curSel.length > 1 ? `为 ${curSel.length} 张卡片添加备注组` : "添加备注组",
+                  hint: "C",
+                  onClick: () => {
+                    const cid = adapter.createCommentFromSelection(stageEl, boardEl.clientWidth || 860);
+                    if (cid) {
+                      onRefreshWorkbench();
+                      onKnowledgeSelectionChanged(null);
+                      toast.show(`已将 ${curSel.length} 张资料卡片聚拢为备注组`);
+                    }
+                  }
+                },
+                ...owningCm ? [
+                  {
+                    label: `移出备注组「${owningCm.title || "备注"}」`,
+                    onClick: () => {
+                      knowledgeStore.setCommentMembership(cat.id, curSel, null);
+                      onRefreshWorkbench();
+                    }
+                  }
+                ] : [],
+                { separator: true },
+                {
+                  label: "复制到当前项目",
+                  onClick: () => cloneKnowledgeToProject(nid)
+                },
+                {
+                  label: curSel.length > 1 ? `删除 ${curSel.length} 张资料卡片` : "删除卡片",
+                  danger: true,
+                  onClick: () => {
+                    knowledgeStore.deleteNodes(curSel);
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  }
+                }
+              ]);
             }
           },
           [
-            h("div", { class: `node-title${node.title ? "" : " is-empty"}` }, node.title || "未命名知识卡片"),
+            h("div", { class: `node-title${node.title ? "" : " is-empty"}` }, node.title || "未命名资料卡片"),
             node.body ? h("div", { class: "node-body" }, node.body.slice(0, 120)) : null,
             thumbNodes.length > 0 ? h("div", { class: "knowledge-card-thumbs" }, thumbNodes) : null,
             h("div", { class: "knowledge-card-actions" }, [
@@ -22349,7 +24383,7 @@ ${annotation}` : annotation;
                 {
                   class: "btn btn-small",
                   type: "button",
-                  title: "复制此卡片及子卡片到当前项目（保留知识库原件）",
+                  title: "复制此卡片及子卡片到当前项目（保留资料库原件）",
                   onclick: (ev) => {
                     ev.stopPropagation();
                     cloneKnowledgeToProject(nid);
@@ -22383,96 +24417,502 @@ ${annotation}` : annotation;
           },
           [cardEl]
         );
-        let pid = null;
-        let sx = 0;
-        let sy = 0;
-        let ol = 0;
-        let ot = 0;
-        let moved = false;
-        let lastPos = pos;
         itemEl.addEventListener("pointerdown", (ev) => {
+          suppressTrailingClick = false;
           if (ev.button !== 0 || ev.pointerType === "touch") return;
           if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea")) return;
-          pid = ev.pointerId;
-          sx = ev.clientX;
-          sy = ev.clientY;
-          ol = parseFloat(itemEl.style.left) || 20;
-          ot = parseFloat(itemEl.style.top) || 20;
-          moved = false;
-          lastPos = { x: ol, y: ot };
-          try {
-            itemEl.setPointerCapture(ev.pointerId);
-          } catch {
+          activeDragCleanup?.();
+          const pid = ev.pointerId;
+          const sx = ev.clientX;
+          const sy = ev.clientY;
+          const sScrollL = boardEl.scrollLeft;
+          const sScrollT = boardEl.scrollTop;
+          let moved = false;
+          let lastDelta = { dx: 0, dy: 0 };
+          let hoverCmId = null;
+          const ownCm = cat.comments.find((c) => c.nodeIds.includes(nid))?.id ?? void 0;
+          const curSel = knowledgeStore.selectedNodeIds;
+          const movingIds = curSel.length > 1 && curSel.includes(nid) ? curSel : [nid];
+          const movingEls = /* @__PURE__ */ new Map();
+          const origins = /* @__PURE__ */ new Map();
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxR = -Infinity;
+          let maxB = -Infinity;
+          for (const id of movingIds) {
+            const el = id === nid ? itemEl : stageEl.querySelector(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
+            if (!el) continue;
+            const ox = parseFloat(el.style.left) || 20;
+            const oy = parseFloat(el.style.top) || 20;
+            const ow = Math.max(el.offsetWidth, 120);
+            const oh = Math.max(el.offsetHeight, 44);
+            movingEls.set(id, el);
+            origins.set(id, { x: ox, y: oy });
+            if (ox < minX) minX = ox;
+            if (oy < minY) minY = oy;
+            if (ox + ow > maxR) maxR = ox + ow;
+            if (oy + oh > maxB) maxB = oy + oh;
           }
-        });
-        itemEl.addEventListener("pointermove", (ev) => {
-          if (pid === null || ev.pointerId !== pid) return;
-          const dx = ev.clientX - sx;
-          const dy = ev.clientY - sy;
-          if (!moved && Math.hypot(dx, dy) < 4) return;
-          moved = true;
-          itemEl.classList.add("is-dragging-freeform");
-          const cRect = canvasEl.getBoundingClientRect();
-          const overCanvas = ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom;
-          canvasEl.classList.toggle("is-drop-from-unfiled", overCanvas);
-          const snap = computeFreeformSnap(
-            { x: ol + dx, y: ot + dy, width: Math.max(itemEl.offsetWidth, 120), height: Math.max(itemEl.offsetHeight, 44) },
-            measurePeers(nid),
-            { disableSnap: ev.altKey }
-          );
-          lastPos = { x: snap.x, y: snap.y };
-          itemEl.style.left = `${snap.x}px`;
-          itemEl.style.top = `${snap.y}px`;
-          drawGuides(overCanvas ? [] : snap.guides);
-        });
-        const finish = (ev) => {
-          if (pid === null || ev.pointerId !== pid) return;
-          const wasMoved = moved;
-          pid = null;
-          moved = false;
-          itemEl.classList.remove("is-dragging-freeform");
-          canvasEl.classList.remove("is-drop-from-unfiled");
-          drawGuides([]);
-          try {
-            itemEl.releasePointerCapture(ev.pointerId);
-          } catch {
-          }
-          if (!wasMoved) return;
-          const cRect = canvasEl.getBoundingClientRect();
-          if (ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom) {
-            const hit = document.elementFromPoint(ev.clientX, ev.clientY);
-            const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
-            const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
-            if (axisId) {
-              cloneKnowledgeToProject(nid, axisId);
-              knowledgeStore.setPositions(cat.id, { [nid]: { x: ol, y: ot } });
-              onRefreshWorkbench();
-              return;
+          const groupBox = {
+            x: Number.isFinite(minX) ? minX : 20,
+            y: Number.isFinite(minY) ? minY : 20,
+            width: Math.max(120, maxR - minX),
+            height: Math.max(44, maxB - minY)
+          };
+          const cleanupListeners = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+          };
+          const onMove = (moveEv) => {
+            if (moveEv.pointerId !== pid) return;
+            const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
+            const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
+            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+            if (!moved) {
+              moved = true;
+              onDragStateChange?.(true);
+              try {
+                window.getSelection()?.removeAllRanges();
+              } catch {
+              }
+              for (const el of movingEls.values()) el.classList.add("is-dragging-freeform");
             }
-          }
-          knowledgeStore.setPositions(cat.id, { [nid]: lastPos });
-        };
-        itemEl.addEventListener("pointerup", finish);
-        itemEl.addEventListener("pointercancel", finish);
+            moveEv.preventDefault();
+            const cRect = canvasEl.getBoundingClientRect();
+            const overCanvas = moveEv.clientX >= cRect.left && moveEv.clientX <= cRect.right && moveEv.clientY >= cRect.top && moveEv.clientY <= cRect.bottom;
+            canvasEl.classList.toggle("is-drop-from-unfiled", overCanvas);
+            const movingSet = new Set(movingEls.keys());
+            const peers = [...measureKnowledgeItems(stageEl, movingSet), ...measureKnowledgeCommentFrames(stageEl, ownCm)];
+            const snap = computeFreeformSnap(
+              { x: groupBox.x + rawDx, y: groupBox.y + rawDy, width: groupBox.width, height: groupBox.height },
+              peers,
+              { disableSnap: moveEv.altKey }
+            );
+            const dx = snap.x - groupBox.x;
+            const dy = snap.y - groupBox.y;
+            lastDelta = { dx, dy };
+            for (const [id, el] of movingEls) {
+              const o = origins.get(id);
+              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+            }
+            syncCommentFramesDom();
+            drawGuides(overCanvas ? [] : snap.guides);
+            if (!overCanvas && !moveEv.altKey) {
+              const pEl = movingEls.get(nid);
+              const cx = (parseFloat(pEl?.style.left || "0") || 0) + (pEl?.offsetWidth || 160) / 2;
+              const cy = (parseFloat(pEl?.style.top || "0") || 0) + (pEl?.offsetHeight || 60) / 2;
+              hoverCmId = hitCommentAt(cx, cy, ownCm ?? null);
+              setCommentDropHighlight(hoverCmId);
+            } else {
+              hoverCmId = null;
+              setCommentDropHighlight(null);
+            }
+          };
+          const finish = (upEv) => {
+            if (upEv.pointerId !== pid) return;
+            cleanupListeners();
+            const wasMoved = moved;
+            const dropCm = hoverCmId;
+            moved = false;
+            hoverCmId = null;
+            for (const el of movingEls.values()) el.classList.remove("is-dragging-freeform");
+            canvasEl.classList.remove("is-drop-from-unfiled");
+            setCommentDropHighlight(null);
+            drawGuides([]);
+            if (!wasMoved) return;
+            armTrailingClickSuppression();
+            const isCancel = upEv.type === "pointercancel";
+            onDragStateChange?.(false);
+            const cRect = canvasEl.getBoundingClientRect();
+            if (!isCancel && upEv.clientX >= cRect.left && upEv.clientX <= cRect.right && upEv.clientY >= cRect.top && upEv.clientY <= cRect.bottom) {
+              const hit = document.elementFromPoint(upEv.clientX, upEv.clientY);
+              const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
+              const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
+              if (axisId) {
+                for (const id of movingIds) cloneKnowledgeToProject(id, axisId);
+                onRefreshWorkbench();
+                return;
+              }
+            }
+            const nextPos = {};
+            let changed = false;
+            for (const [id, o] of origins) {
+              const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
+              const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
+              nextPos[id] = { x: nx, y: ny };
+              if (nx !== o.x || ny !== o.y) changed = true;
+            }
+            if (changed) knowledgeStore.setPositions(cat.id, nextPos);
+            if (dropCm) {
+              knowledgeStore.setCommentMembership(cat.id, movingIds, dropCm);
+              toast.show("已加入资料库备注组");
+              onRefreshWorkbench();
+            }
+          };
+          activeDragCleanup = cleanupListeners;
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", finish);
+          window.addEventListener("pointercancel", finish);
+        });
         stageEl.appendChild(itemEl);
+        itemEls.push({ id: nid, el: itemEl });
       });
+      for (const { id, el } of itemEls) {
+        const prev = placedBoxMap.get(id);
+        placedBoxMap.set(id, {
+          id,
+          x: prev.x,
+          y: prev.y,
+          width: Math.max(el.offsetWidth, 120),
+          height: Math.max(el.offsetHeight, 44)
+        });
+      }
+      for (const cm of cat.comments) {
+        const memberBoxes = cm.nodeIds.map((id) => placedBoxMap.get(id)).filter((b) => Boolean(b));
+        const bounds = computeCommentBounds(memberBoxes);
+        if (!bounds) continue;
+        const titleSpan = h("span", { class: "freeform-comment-title" }, cm.title || "备注");
+        const countSpan = h("span", { class: "freeform-comment-count" }, String(cm.nodeIds.length));
+        const closeBtn = h(
+          "button",
+          {
+            class: "freeform-comment-close",
+            type: "button",
+            title: "仅移除备注框（保留组内资料卡片）",
+            "aria-label": "解散备注框",
+            onpointerdown: (ev) => ev.stopPropagation(),
+            onclick: (ev) => {
+              ev.stopPropagation();
+              if (knowledgeStore.dissolveComment(cat.id, cm.id)) {
+                toast.show("已解散备注框（组内资料卡片已保留）");
+                onRefreshWorkbench();
+                onKnowledgeSelectionChanged(null);
+              }
+            }
+          },
+          "×"
+        );
+        const headEl = h(
+          "div",
+          {
+            class: "freeform-comment-head",
+            title: "拖动移动整个备注组；双击重命名",
+            ondblclick: (ev) => {
+              ev.stopPropagation();
+              startInlineRename(frameEl, cm);
+            }
+          },
+          [titleSpan, countSpan, closeBtn]
+        );
+        const frameEl = h(
+          "div",
+          {
+            class: `freeform-comment${knowledgeStore.selectedCommentId === cm.id ? " is-selected" : ""}`,
+            dataset: { commentId: cm.id },
+            style: {
+              left: `${bounds.x}px`,
+              top: `${bounds.y}px`,
+              width: `${bounds.width}px`,
+              height: `${bounds.height}px`,
+              ...cm.color ? { "--comment-accent": cm.color } : {}
+            },
+            onclick: (ev) => {
+              if (suppressTrailingClick) {
+                suppressTrailingClick = false;
+                return;
+              }
+              if (ev.target instanceof Element && ev.target.closest("button, input")) return;
+              ev.stopPropagation();
+              projectStore.select(null);
+              knowledgeStore.selectComment(cm.id);
+              onRefreshWorkbench();
+              onKnowledgeSelectionChanged(null);
+            },
+            oncontextmenu: (ev) => {
+              if (!menu) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              projectStore.select(null);
+              knowledgeStore.selectComment(cm.id);
+              onKnowledgeSelectionChanged(null);
+              menu.open(ev.clientX, ev.clientY, [
+                {
+                  label: "重命名备注",
+                  onClick: () => startInlineRename(frameEl, cm)
+                },
+                {
+                  label: "整理组内卡片",
+                  onClick: () => {
+                    const all = measureKnowledgeItems(stageEl);
+                    const memberSet = new Set(cm.nodeIds);
+                    const memberBoxes2 = all.filter((b) => memberSet.has(b.id));
+                    const obstacles = [
+                      ...all.filter((b) => !memberSet.has(b.id)),
+                      ...measureKnowledgeCommentFrames(stageEl, cm.id)
+                    ];
+                    const gathered = computeCommentGatherPositions(memberBoxes2, obstacles, boardEl.clientWidth || 860);
+                    knowledgeStore.setPositions(cat.id, gathered);
+                    onRefreshWorkbench();
+                  }
+                },
+                {
+                  label: `选中组内全部卡片 (${cm.nodeIds.length})`,
+                  onClick: () => {
+                    knowledgeStore.selectNodes(cm.nodeIds);
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+                  }
+                },
+                { separator: true },
+                {
+                  label: "解散备注框（保留卡片）",
+                  hint: "Delete",
+                  onClick: () => {
+                    if (knowledgeStore.dissolveComment(cat.id, cm.id)) {
+                      toast.show("已解散备注框（组内资料卡片已保留）");
+                      onRefreshWorkbench();
+                      onKnowledgeSelectionChanged(null);
+                    }
+                  }
+                },
+                {
+                  label: `删除备注组及 ${cm.nodeIds.length} 张卡片`,
+                  danger: true,
+                  onClick: () => {
+                    knowledgeStore.deleteCommentWithNodes(cat.id, cm.id);
+                    toast.show("已删除备注组及组内资料卡片");
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  }
+                }
+              ]);
+            }
+          },
+          [headEl]
+        );
+        frameEl.addEventListener("pointerdown", (ev) => {
+          suppressTrailingClick = false;
+          if (ev.button !== 0 || ev.pointerType === "touch" || ev.shiftKey) return;
+          if (ev.target instanceof Element && ev.target.closest("button, input")) return;
+          ev.stopPropagation();
+          activeDragCleanup?.();
+          const pid = ev.pointerId;
+          const sx = ev.clientX;
+          const sy = ev.clientY;
+          const sScrollL = boardEl.scrollLeft;
+          const sScrollT = boardEl.scrollTop;
+          let moved = false;
+          let lastDelta = { dx: 0, dy: 0 };
+          const frameOrigin = {
+            x: parseFloat(frameEl.style.left) || 8,
+            y: parseFloat(frameEl.style.top) || 8,
+            width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
+            height: parseFloat(frameEl.style.height) || frameEl.offsetHeight
+          };
+          const memberOrigins = /* @__PURE__ */ new Map();
+          const memberEls = /* @__PURE__ */ new Map();
+          for (const id of cm.nodeIds) {
+            const el = stageEl.querySelector(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
+            if (!el) continue;
+            memberEls.set(id, el);
+            memberOrigins.set(id, { x: parseFloat(el.style.left) || 20, y: parseFloat(el.style.top) || 20 });
+          }
+          const cleanupListeners = () => {
+            window.removeEventListener("pointermove", onCmMove);
+            window.removeEventListener("pointerup", finishCm);
+            window.removeEventListener("pointercancel", finishCm);
+            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+          };
+          const onCmMove = (moveEv) => {
+            if (moveEv.pointerId !== pid) return;
+            const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
+            const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
+            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+            if (!moved) {
+              moved = true;
+              onDragStateChange?.(true);
+              try {
+                window.getSelection()?.removeAllRanges();
+              } catch {
+              }
+              frameEl.classList.add("is-dragging-freeform");
+              for (const el of memberEls.values()) el.classList.add("is-dragging-freeform");
+            }
+            moveEv.preventDefault();
+            const memberSet = new Set(cm.nodeIds);
+            const peers = [...measureKnowledgeItems(stageEl, memberSet), ...measureKnowledgeCommentFrames(stageEl, cm.id)];
+            const snap = computeFreeformSnap(
+              { x: frameOrigin.x + rawDx, y: frameOrigin.y + rawDy, width: frameOrigin.width, height: frameOrigin.height },
+              peers,
+              { disableSnap: moveEv.altKey, minPad: 8 }
+            );
+            const dx = snap.x - frameOrigin.x;
+            const dy = snap.y - frameOrigin.y;
+            lastDelta = { dx, dy };
+            frameEl.style.left = `${snap.x}px`;
+            frameEl.style.top = `${snap.y}px`;
+            for (const [id, el] of memberEls) {
+              const o = memberOrigins.get(id);
+              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+            }
+            drawGuides(snap.guides);
+          };
+          const finishCm = (upEv) => {
+            if (upEv.pointerId !== pid) return;
+            cleanupListeners();
+            const wasMoved = moved;
+            moved = false;
+            frameEl.classList.remove("is-dragging-freeform");
+            for (const el of memberEls.values()) el.classList.remove("is-dragging-freeform");
+            drawGuides([]);
+            if (!wasMoved) return;
+            armTrailingClickSuppression();
+            onDragStateChange?.(false);
+            const nextPos = {};
+            for (const [id, o] of memberOrigins) {
+              nextPos[id] = { x: Math.max(16, Math.round(o.x + lastDelta.dx)), y: Math.max(16, Math.round(o.y + lastDelta.dy)) };
+            }
+            knowledgeStore.setPositions(cat.id, nextPos);
+          };
+          activeDragCleanup = cleanupListeners;
+          window.addEventListener("pointermove", onCmMove);
+          window.addEventListener("pointerup", finishCm);
+          window.addEventListener("pointercancel", finishCm);
+        });
+        stageEl.appendChild(frameEl);
+        if (pendingRenameCommentId && pendingRenameCommentId === cm.id) {
+          onConsumedPendingRename?.();
+          queueMicrotask(() => startInlineRename(frameEl, cm));
+        }
+      }
     }
     function renderKnowledgePanel(panelEl) {
       if (projectStore.selection.nodeId !== null || projectStore.selection.axisId !== null) {
-        if (knowledgeStore.selectedNodeId !== null) {
+        if (knowledgeStore.selectedNodeId !== null || knowledgeStore.selectedCommentId !== null) {
           knowledgeStore.select(null);
         }
         return false;
       }
+      const cat = knowledgeStore.activeCategory();
+      const cmId = knowledgeStore.selectedCommentId;
+      if (cmId) {
+        const cm = cat.comments.find((c) => c.id === cmId);
+        if (cm) {
+          const theme = projectStore.viewState.theme;
+          const choices = colorChoicesForTheme(theme);
+          const labels = colorLabelsForTheme(theme);
+          const titleInput2 = h("input", {
+            class: "input",
+            type: "text",
+            value: cm.title,
+            placeholder: "备注组标题",
+            oninput: (ev) => {
+              const val = ev.target.value;
+              knowledgeStore.updateComment(cat.id, cm.id, { title: val });
+              const titleEl = document.querySelector(
+                `.freeform-comment[data-comment-id="${cm.id}"] .freeform-comment-title`
+              );
+              if (titleEl) titleEl.textContent = val || "备注";
+            }
+          });
+          const swatches = h(
+            "div",
+            { class: "swatches" },
+            choices.map(
+              (val, idx) => h("button", {
+                class: `swatch${cm.color === val ? " is-active" : ""}${val ? "" : " swatch-auto"}`,
+                type: "button",
+                title: val ? labels[idx] ?? val : "默认蓝灰",
+                style: { "--swatch": val || "#64748b" },
+                onclick: () => {
+                  knowledgeStore.updateComment(cat.id, cm.id, { color: val });
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(null);
+                }
+              })
+            )
+          );
+          clear(panelEl);
+          panelEl.appendChild(
+            h("div", { class: "panel-inner comment-panel" }, [
+              h("div", { class: "knowledge-panel-badge" }, `资料库 · ${cat.title} · 备注组（${cm.nodeIds.length}）`),
+              h("h2", { class: "panel-title" }, "编辑资料库备注组"),
+              h("label", { class: "field" }, [h("span", { class: "field-label" }, "备注标题"), titleInput2]),
+              h("div", { class: "field" }, [h("span", { class: "field-label" }, "备注框配色"), swatches]),
+              h("div", { class: "panel-footer" }, [
+                h(
+                  "button",
+                  {
+                    class: "btn",
+                    type: "button",
+                    onclick: () => {
+                      knowledgeStore.dissolveComment(cat.id, cm.id);
+                      toast.show("已解散备注框（组内资料卡片已保留）");
+                      onRefreshWorkbench();
+                      onKnowledgeSelectionChanged(null);
+                    }
+                  },
+                  "解散备注框（保留卡片）"
+                ),
+                h(
+                  "button",
+                  {
+                    class: "btn btn-danger",
+                    type: "button",
+                    onclick: () => {
+                      knowledgeStore.deleteCommentWithNodes(cat.id, cm.id);
+                      toast.show("已删除备注组及组内资料卡片");
+                      onRefreshWorkbench();
+                      onKnowledgeSelectionChanged(null);
+                    }
+                  },
+                  "删除备注组及卡片"
+                )
+              ])
+            ])
+          );
+          return true;
+        }
+      }
+      if (knowledgeStore.selectedNodeIds.length > 1) {
+        const selIds = knowledgeStore.selectedNodeIds;
+        clear(panelEl);
+        panelEl.appendChild(
+          h("div", { class: "panel-inner knowledge-panel" }, [
+            h("div", { class: "knowledge-panel-badge" }, `资料库 · ${cat.title}`),
+            h("h2", { class: "panel-title" }, `已选中 ${selIds.length} 张资料卡片`),
+            h("p", { class: "panel-hint" }, "可直接拖动整批卡片，或按 C 键聚拢为蓝图备注组。"),
+            h("div", { class: "knowledge-panel-actions" }, [
+              h(
+                "button",
+                {
+                  class: "btn btn-danger",
+                  type: "button",
+                  onclick: () => {
+                    knowledgeStore.deleteNodes(selIds);
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  }
+                },
+                `删除这 ${selIds.length} 张卡片`
+              )
+            ])
+          ])
+        );
+        return true;
+      }
       const nid = knowledgeStore.selectedNodeId;
       if (!nid || !hasOwn(knowledgeStore.data.nodes, nid)) return false;
       const node = knowledgeStore.data.nodes[nid];
-      const cat = knowledgeStore.activeCategory();
       const titleInput = h("input", {
         class: "input",
         type: "text",
         value: node.title,
-        placeholder: "知识卡片标题",
+        placeholder: "资料卡片标题",
         oninput: (ev) => {
           knowledgeStore.setField(nid, "title", ev.target.value);
           patchCardDom(nid);
@@ -22532,8 +24972,8 @@ ${annotation}` : annotation;
       clear(panelEl);
       panelEl.appendChild(
         h("div", { class: "panel-inner knowledge-panel" }, [
-          h("div", { class: "knowledge-panel-badge" }, `知识库 · ${cat.title}`),
-          h("h2", { class: "panel-title" }, "编辑知识卡片"),
+          h("div", { class: "knowledge-panel-badge" }, `资料库 · ${cat.title}`),
+          h("h2", { class: "panel-title" }, "编辑资料卡片"),
           h("label", { class: "field" }, [h("span", { class: "field-label" }, "标题"), titleInput]),
           h("label", { class: "field" }, [h("span", { class: "field-label" }, "正文"), bodyArea]),
           h("div", { class: "knowledge-panel-media" }, [
@@ -22580,6 +25020,23 @@ ${annotation}` : annotation;
     const adapter = {
       getCount: () => knowledgeStore.totalRootCount(),
       getSelectedNodeId: () => knowledgeStore.selectedNodeId,
+      getSelectedNodeIds: () => knowledgeStore.selectedNodeIds,
+      getSelectedCommentId: () => knowledgeStore.selectedCommentId,
+      getActiveCategoryRootIds: () => [...knowledgeStore.activeCategory().rootIds],
+      selectNodes: (ids, primaryId) => {
+        knowledgeStore.selectNodes(ids, primaryId);
+      },
+      selectComment: (commentId) => {
+        knowledgeStore.selectComment(commentId);
+      },
+      openCreateCategoryDialog: () => {
+        void promptCategoryTitle("新建资料库分类", "", "例如：人物设定、灵感碎片、历史资料").then((val) => {
+          if (val) {
+            knowledgeStore.addCategory(val);
+            onRefreshWorkbench();
+          }
+        });
+      },
       renderToolbarExtra,
       renderBoard,
       addNode: (pos) => {
@@ -22589,10 +25046,40 @@ ${annotation}` : annotation;
         onKnowledgeSelectionChanged(id);
         return id;
       },
-      autoTidy: (containerWidth) => {
+      createCommentFromSelection: (stageEl, containerWidth) => {
         const cat = knowledgeStore.activeCategory();
-        const cards = cat.rootIds.map((id) => ({ id, width: 190, height: 84 }));
-        knowledgeStore.setPositions(cat.id, computeAutoTidyPositions(cards, containerWidth, 20, 20));
+        const selIds = knowledgeStore.selectedNodeIds.filter((id) => cat.rootIds.includes(id));
+        if (selIds.length === 0) return null;
+        const selSet = new Set(selIds);
+        const allBoxes = measureKnowledgeItems(stageEl);
+        const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
+        const obstacles = [
+          ...allBoxes.filter((b) => !selSet.has(b.id)),
+          ...measureKnowledgeCommentFrames(stageEl)
+        ];
+        const gathered = computeCommentGatherPositions(selectedBoxes, obstacles, containerWidth);
+        projectStore.select(null);
+        return knowledgeStore.createComment(cat.id, selIds, gathered, "备注", "");
+      },
+      dissolveSelectedComment: () => {
+        const cmId = knowledgeStore.selectedCommentId;
+        if (!cmId) return false;
+        return knowledgeStore.dissolveComment(knowledgeStore.activeCategory().id, cmId);
+      },
+      autoTidy: (stageEl, containerWidth) => {
+        const cat = knowledgeStore.activeCategory();
+        const cards = cat.rootIds.map((id) => {
+          const el = stageEl.querySelector(`.knowledge-item[data-knowledge-node-id="${id}"]`);
+          return {
+            id,
+            width: el ? Math.max(el.offsetWidth, 140) : 190,
+            height: el ? Math.max(el.offsetHeight, 56) : 84
+          };
+        });
+        knowledgeStore.setPositions(
+          cat.id,
+          computeAutoTidyWithComments(cards, cat.comments, containerWidth, 24, 20)
+        );
         onRefreshWorkbench();
       },
       onDropFromProject: (nodeIds, pos) => {
@@ -22602,6 +25089,8 @@ ${annotation}` : annotation;
       }
     };
     function destroy() {
+      activeDragCleanup?.();
+      activeDragCleanup = null;
       if (saveTimer !== null) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -22619,7 +25108,7 @@ ${annotation}` : annotation;
 
   // src/platform/project-registry.ts
   var PROJECTS_REGISTRY_SCHEMA_VERSION = 1;
-  var DB_NAME4 = "timeline-edit-project-registry";
+  var DB_NAME4 = "timeline-editor-project-registry";
   var DB_VERSION4 = 1;
   var STORE_ENTRIES = "entries";
   var STORE_HANDLES = "handles";
@@ -27761,10 +30250,10 @@ ${annotation}` : annotation;
   }
 
   // src/platform/workspace-db.ts
-  var WORKSPACE_DB_NAME = "timeline-edit-workspace";
+  var WORKSPACE_DB_NAME = "timeline-editor-workspace";
   var WORKSPACE_DB_VERSION = 1;
   var WORKSPACE_STORE = "kv";
-  var FONT_CACHE_DB_NAME = "timeline-edit-font-cache";
+  var FONT_CACHE_DB_NAME = "timeline-editor-font-cache";
   var FONT_CACHE_DB_VERSION = 1;
   var FONT_CACHE_STORE = "fonts";
   var memWorkspace = /* @__PURE__ */ new Map();
@@ -28056,7 +30545,7 @@ ${annotation}` : annotation;
   };
   var DENIED_SAVE_MESSAGE = "未授权访问应用根目录，修改未保存";
   var CORRUPT_SAVE_MESSAGE = "settings.json 格式错误，已保留原文件未覆盖，修改未保存";
-  var AUTH_SNOOZE_STORAGE_KEY = "timeline-edit.workspace.snoozeUntil";
+  var AUTH_SNOOZE_STORAGE_KEY = "timeline-editor.workspace.snoozeUntil";
   function snoozeDurationMs(policy) {
     if (policy === "24h") return 24 * 60 * 60 * 1e3;
     if (policy === "7d") return 7 * 24 * 60 * 60 * 1e3;
@@ -28783,6 +31272,212 @@ ${annotation}` : annotation;
   }
 
   // src/ui/features/settings/fonts-runtime.ts
+  var LOCAL_FONTS_STORAGE_KEY = "timeline-editor.localFonts";
+  var LOCAL_TYPO_STORAGE_KEY = "timeline-editor.localTypography";
+  var SHA256_K = new Uint32Array([
+    1116352408,
+    1899447441,
+    3049323471,
+    3921009573,
+    961987163,
+    1508970993,
+    2453635748,
+    2870763221,
+    3624381080,
+    310598401,
+    607225278,
+    1426881987,
+    1925078388,
+    2162078206,
+    2614888103,
+    3248222580,
+    3835390401,
+    4022224774,
+    264347078,
+    604807628,
+    770255983,
+    1249150122,
+    1555081692,
+    1996064986,
+    2554220882,
+    2821834349,
+    2952996808,
+    3210313671,
+    3336571891,
+    3584528711,
+    113926993,
+    338241895,
+    666307205,
+    773529912,
+    1294757372,
+    1396182291,
+    1695183700,
+    1986661051,
+    2177026350,
+    2456956037,
+    2730485921,
+    2820302411,
+    3259730800,
+    3345764771,
+    3516065817,
+    3600352804,
+    4094571909,
+    275423344,
+    430227734,
+    506948616,
+    659060556,
+    883997877,
+    958139571,
+    1322822218,
+    1537002063,
+    1747873779,
+    1955562222,
+    2024104815,
+    2227730452,
+    2361852424,
+    2428436474,
+    2756734187,
+    3204031479,
+    3329325298
+  ]);
+  function rotr32(x, n) {
+    return x >>> n | x << 32 - n;
+  }
+  function sha256Hex(bytes) {
+    const len = bytes.length;
+    const totalLen = len + 9 + 63 >> 6 << 6;
+    const padded = new Uint8Array(totalLen);
+    padded.set(bytes);
+    padded[len] = 128;
+    const view = new DataView(padded.buffer);
+    const bitLenHi = Math.floor(len * 8 / 4294967296);
+    const bitLenLo = len * 8 >>> 0;
+    view.setUint32(totalLen - 8, bitLenHi, false);
+    view.setUint32(totalLen - 4, bitLenLo, false);
+    let h0 = 1779033703;
+    let h1 = 3144134277;
+    let h2 = 1013904242;
+    let h3 = 2773480762;
+    let h4 = 1359893119;
+    let h5 = 2600822924;
+    let h6 = 528734635;
+    let h7 = 1541459225;
+    const w = new Uint32Array(64);
+    for (let offset = 0; offset < totalLen; offset += 64) {
+      for (let i = 0; i < 16; i += 1) {
+        w[i] = view.getUint32(offset + i * 4, false);
+      }
+      for (let i = 16; i < 64; i += 1) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ w15 >>> 3;
+        const s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ w2 >>> 10;
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+      }
+      let a = h0;
+      let b = h1;
+      let c = h2;
+      let d = h3;
+      let e = h4;
+      let f = h5;
+      let g = h6;
+      let h8 = h7;
+      for (let i = 0; i < 64; i += 1) {
+        const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        const ch = e & f ^ ~e & g;
+        const temp1 = h8 + S1 + ch + SHA256_K[i] + w[i] >>> 0;
+        const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        const maj = a & b ^ a & c ^ b & c;
+        const temp2 = S0 + maj >>> 0;
+        h8 = g;
+        g = f;
+        f = e;
+        e = d + temp1 >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2 >>> 0;
+      }
+      h0 = h0 + a >>> 0;
+      h1 = h1 + b >>> 0;
+      h2 = h2 + c >>> 0;
+      h3 = h3 + d >>> 0;
+      h4 = h4 + e >>> 0;
+      h5 = h5 + f >>> 0;
+      h6 = h6 + g >>> 0;
+      h7 = h7 + h8 >>> 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
+  }
+  function loadLocalFontsFromStorage() {
+    try {
+      const raw = globalThis.localStorage?.getItem(LOCAL_FONTS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const r = item;
+        const id = typeof r.id === "string" ? r.id : "";
+        const file = typeof r.file === "string" ? r.file : "";
+        const name = typeof r.name === "string" ? r.name : "";
+        const fmt = typeof r.format === "string" ? r.format : "";
+        if (!id || !file || !name || !isAllowedFontFormat(fmt)) continue;
+        out.push({
+          id,
+          file,
+          name,
+          format: fmt,
+          size: typeof r.size === "number" && Number.isFinite(r.size) ? r.size : 0,
+          hash: typeof r.hash === "string" ? r.hash : "",
+          createdAt: typeof r.createdAt === "string" ? r.createdAt : (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  function saveLocalFontsToStorage(entries) {
+    try {
+      globalThis.localStorage?.setItem(LOCAL_FONTS_STORAGE_KEY, JSON.stringify(entries));
+    } catch {
+    }
+  }
+  function loadLocalTypoFromStorage() {
+    try {
+      const raw = globalThis.localStorage?.getItem(LOCAL_TYPO_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out = {};
+      for (const role of TYPOGRAPHY_ROLES) {
+        const v = parsed[role];
+        if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+        const rec = v;
+        const entry = {};
+        if (typeof rec.fontId === "string") entry.fontId = rec.fontId;
+        if (typeof rec.size === "number" && Number.isFinite(rec.size)) entry.size = rec.size;
+        if (typeof rec.weight === "number" && Number.isFinite(rec.weight)) entry.weight = rec.weight;
+        if (typeof rec.lineHeight === "number" && Number.isFinite(rec.lineHeight)) entry.lineHeight = rec.lineHeight;
+        if (Object.keys(entry).length > 0) out[role] = entry;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+  function saveLocalTypoToStorage(map) {
+    try {
+      if (Object.keys(map).length === 0) {
+        globalThis.localStorage?.removeItem(LOCAL_TYPO_STORAGE_KEY);
+      } else {
+        globalThis.localStorage?.setItem(LOCAL_TYPO_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch {
+    }
+  }
   function fontFamilyOf(id) {
     return `TLFont_${String(id).replace(/[^a-zA-Z0-9_]/g, "_")}`;
   }
@@ -28836,15 +31531,7 @@ ${annotation}` : annotation;
       }
     } catch {
     }
-    let h1 = 2166136261;
-    let h2 = 16777619;
-    for (let i = 0; i < bytes.length; i += 1) {
-      const byte = bytes[i] ?? 0;
-      h1 ^= byte;
-      h1 = Math.imul(h1, 16777619) >>> 0;
-      h2 = Math.imul(h2 ^ byte, 2246822519) >>> 0;
-    }
-    return `fnv-${h1.toString(16)}-${h2.toString(16)}-${bytes.length}`;
+    return sha256Hex(bytes);
   }
   function bytesToBase64(bytes) {
     let binary = "";
@@ -28865,20 +31552,38 @@ ${annotation}` : annotation;
     if (err instanceof Error) return err.message;
     return String(err ?? "字体操作失败");
   }
-  function makeId() {
-    return `ft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  function makeId(prefix = "ft") {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   }
   function createFontsRuntime(opts) {
     const { workspace, toast, onTypographyApplied, onChange } = opts;
     const loaded = /* @__PURE__ */ new Map();
     const missing = /* @__PURE__ */ new Map();
     const listeners = /* @__PURE__ */ new Set();
+    let localFonts = loadLocalFontsFromStorage();
+    let localTypo = loadLocalTypoFromStorage();
     let currentSettings = workspace.getSettings();
     let lastKey = "";
     let refreshSeq = 0;
     let refreshPromise = Promise.resolve();
     let warnedSig = "";
     let inited = false;
+    function isLocalFont(id) {
+      return Boolean(id && localFonts.some((f) => f.id === id));
+    }
+    function getEffectiveRoleConfig(role) {
+      const roles = currentSettings.typography?.roles ?? defaultTypography();
+      const base = roles[role] ?? DEFAULT_TYPOGRAPHY[role];
+      const override = localTypo[role];
+      if (!override) return base;
+      const overrideFontId = typeof override.fontId === "string" && isLocalFont(override.fontId) ? override.fontId : void 0;
+      return {
+        fontId: overrideFontId ?? base.fontId,
+        size: override.size ?? base.size,
+        weight: override.weight ?? base.weight,
+        lineHeight: override.lineHeight ?? base.lineHeight
+      };
+    }
     function emitChange() {
       if (onChange) {
         try {
@@ -28922,8 +31627,7 @@ ${annotation}` : annotation;
       }
     }
     function getFontFamilyForRole(role) {
-      const roles = currentSettings.typography?.roles ?? defaultTypography();
-      const cfg = roles[role];
+      const cfg = getEffectiveRoleConfig(role);
       if (cfg && cfg.fontId && loaded.has(cfg.fontId)) {
         return `"${fontFamilyOf(cfg.fontId)}", ${DEFAULT_FONT_STACK}`;
       }
@@ -28931,10 +31635,11 @@ ${annotation}` : annotation;
     }
     function applyTypographyCssVars(settings) {
       currentSettings = settings ?? currentSettings ?? workspace.getSettings();
-      const roles = currentSettings.typography?.roles ?? defaultTypography();
       const rootStyle = document.documentElement.style;
+      const effectiveRoles = {};
       for (const role of TYPOGRAPHY_ROLES) {
-        const cfg = roles[role] ?? DEFAULT_TYPOGRAPHY[role];
+        const cfg = getEffectiveRoleConfig(role);
+        effectiveRoles[role] = cfg;
         const family = getFontFamilyForRole(role);
         const size = `${cfg.size}px`;
         const weight = String(cfg.weight);
@@ -28948,7 +31653,7 @@ ${annotation}` : annotation;
         rootStyle.setProperty(`--typo-${role}-weight`, weight);
         rootStyle.setProperty(`--typo-${role}-line`, line);
       }
-      const pt = computePrintTypographyPt(roles);
+      const pt = computePrintTypographyPt(effectiveRoles);
       rootStyle.setProperty("--print-title-size", pt.title);
       rootStyle.setProperty("--print-title-weight", String(pt.titleWeight));
       rootStyle.setProperty("--print-title-line", String(pt.titleLineHeight));
@@ -29077,7 +31782,7 @@ ${annotation}` : annotation;
       }
     }
     function manifestKey(settings) {
-      return `${JSON.stringify(settings.fonts)}|${workspace.status}|${workspace.isServerManaged ? "s" : workspace.getHandle() ? "h" : "n"}`;
+      return `${JSON.stringify(settings.fonts)}|${JSON.stringify(localFonts)}|${workspace.status}|${workspace.isServerManaged ? "s" : workspace.getHandle() ? "h" : "n"}`;
     }
     function refresh(nextSettings) {
       currentSettings = nextSettings ?? currentSettings ?? workspace.getSettings();
@@ -29086,7 +31791,10 @@ ${annotation}` : annotation;
       lastKey = key;
       const seq = ++refreshSeq;
       const manifest = currentSettings.fonts;
-      const validIds = new Set(manifest.map((f) => f.id));
+      const validIds = /* @__PURE__ */ new Set([
+        ...manifest.map((f) => f.id),
+        ...localFonts.map((f) => f.id)
+      ]);
       for (const id of Array.from(loaded.keys())) {
         if (!validIds.has(id)) {
           unload(id);
@@ -29100,7 +31808,18 @@ ${annotation}` : annotation;
       }
       const isRootReady = workspace.status === "ready" && (workspace.isServerManaged || workspace.getHandle() !== null);
       refreshPromise = (async () => {
-        await Promise.all(manifest.map((font) => restoreFromCacheOne(font)));
+        await Promise.all([
+          ...manifest.map((font) => restoreFromCacheOne(font)),
+          ...localFonts.map(async (font) => {
+            const ok = await restoreFromCacheOne(font);
+            if (ok) {
+              const rec = loaded.get(font.id);
+              if (rec) loaded.set(font.id, { ...rec, from: "local" });
+            } else if (!loaded.has(font.id)) {
+              missing.set(font.id, "本机字体缓存缺失，请重新选择该字体文件");
+            }
+          })
+        ]);
         if (seq !== refreshSeq) return;
         applyTypographyCssVars(currentSettings);
         if (isRootReady) {
@@ -29287,6 +32006,98 @@ ${annotation}` : annotation;
       emitChange();
       return results;
     }
+    async function uploadLocalFontFile(file) {
+      const originalName = file?.name || "字体";
+      const ext2 = fontFormatOfName(originalName);
+      if (!isAllowedFontFormat(ext2)) {
+        throw new Error("不支持的字体格式（仅支持 woff2 / woff / ttf / otf）");
+      }
+      if (!file.size) {
+        throw new Error("文件为空");
+      }
+      if (file.size > MAX_FONT_BYTES) {
+        throw new Error(`文件超过 ${formatFontBytes(MAX_FONT_BYTES)} 上限`);
+      }
+      if (localFonts.length >= MAX_FONTS) {
+        throw new Error(`本机字体最多保存 ${MAX_FONTS} 个`);
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const hash = await hashFontBytes(bytes);
+      const dup = localFonts.find((f) => f.hash === hash);
+      if (dup) {
+        throw new Error(`与已有本机字体「${dup.name}」内容相同`);
+      }
+      const id = makeId("lft");
+      const face = await loadFontFace(id, bytes);
+      const existingFiles = localFonts.map((f) => f.file);
+      const fileName = uniqueFileName(sanitizeFontFileName(originalName), existingFiles);
+      const entry = {
+        id,
+        file: fileName,
+        name: baseName2(originalName).trim().slice(0, 60) || "本机字体",
+        format: ext2,
+        size: bytes.length,
+        hash,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      localFonts = [...localFonts, entry];
+      saveLocalFontsToStorage(localFonts);
+      loaded.set(id, { face, bytes, hash, format: ext2, from: "local" });
+      missing.delete(id);
+      await putCachedFont({
+        id,
+        bytes,
+        hash,
+        format: ext2,
+        name: entry.name
+      });
+      lastKey = "";
+      applyTypographyCssVars(currentSettings);
+      emitChange();
+      return entry;
+    }
+    async function uploadLocalFiles(files) {
+      const results = { added: [], skipped: [], errors: [] };
+      const list2 = Array.from(files);
+      if (list2.length === 0) return results;
+      for (const file of list2) {
+        const name = file?.name || "字体";
+        const ext2 = fontFormatOfName(name);
+        if (!isAllowedFontFormat(ext2)) {
+          results.skipped.push({
+            name,
+            reason: "不支持的字体格式（仅支持 woff2 / woff / ttf / otf）"
+          });
+          continue;
+        }
+        if (!file.size) {
+          results.errors.push({ name, reason: "文件为空" });
+          continue;
+        }
+        if (file.size > MAX_FONT_BYTES) {
+          results.skipped.push({ name, reason: `文件超过 ${formatFontBytes(MAX_FONT_BYTES)} 上限` });
+          continue;
+        }
+        if (localFonts.length >= MAX_FONTS) {
+          results.skipped.push({ name, reason: `本机字体最多保存 ${MAX_FONTS} 个` });
+          continue;
+        }
+        try {
+          const entry = await uploadLocalFontFile(file);
+          results.added.push(entry);
+        } catch (err) {
+          const msg = getErrorMessage2(err);
+          if (msg.includes("内容相同") || msg.includes("上限") || msg.includes("最多保存")) {
+            results.skipped.push({ name, reason: msg });
+          } else {
+            results.errors.push({ name, reason: msg });
+          }
+        }
+      }
+      applyTypographyCssVars(currentSettings);
+      emitChange();
+      return results;
+    }
     async function renameFont(id, name) {
       let trimmed = String(name || "").trim();
       if (!trimmed) {
@@ -29294,6 +32105,13 @@ ${annotation}` : annotation;
       }
       if (trimmed.length > 60) {
         trimmed = trimmed.slice(0, 60);
+      }
+      if (isLocalFont(id)) {
+        localFonts = localFonts.map((f) => f.id === id ? { ...f, name: trimmed } : f);
+        saveLocalFontsToStorage(localFonts);
+        lastKey = "";
+        emitChange();
+        return true;
       }
       const ok = await workspace.saveSettings((draft) => {
         const entry = draft.fonts.find((f) => f.id === id);
@@ -29308,6 +32126,26 @@ ${annotation}` : annotation;
       return true;
     }
     async function deleteFont(id) {
+      if (isLocalFont(id)) {
+        localFonts = localFonts.filter((f) => f.id !== id);
+        saveLocalFontsToStorage(localFonts);
+        let typoChanged = false;
+        for (const role of TYPOGRAPHY_ROLES) {
+          if (localTypo[role]?.fontId === id) {
+            delete localTypo[role].fontId;
+            if (Object.keys(localTypo[role]).length === 0) delete localTypo[role];
+            typoChanged = true;
+          }
+        }
+        if (typoChanged) saveLocalTypoToStorage(localTypo);
+        unload(id);
+        missing.delete(id);
+        await deleteCachedFont(id);
+        lastKey = "";
+        applyTypographyCssVars(currentSettings);
+        emitChange();
+        return true;
+      }
       const entry = workspace.getSettings().fonts.find((f) => f.id === id);
       if (!entry) return false;
       const writableOk = await workspace.ensureWritable({ allowRequest: true });
@@ -29349,6 +32187,25 @@ ${annotation}` : annotation;
       return true;
     }
     async function setRole(role, patch) {
+      if (patch.fontId !== void 0 && isLocalFont(patch.fontId)) {
+        localTypo[role] = { ...localTypo[role] ?? {}, fontId: patch.fontId };
+        saveLocalTypoToStorage(localTypo);
+        applyTypographyCssVars(currentSettings);
+        emitChange();
+        return true;
+      }
+      let clearedLocal = false;
+      if (patch.fontId !== void 0 && localTypo[role]?.fontId) {
+        delete localTypo[role].fontId;
+        if (Object.keys(localTypo[role]).length === 0) delete localTypo[role];
+        saveLocalTypoToStorage(localTypo);
+        clearedLocal = true;
+      }
+      if (clearedLocal && workspace.status !== "ready") {
+        applyTypographyCssVars(currentSettings);
+        emitChange();
+        return true;
+      }
       const ok = await workspace.saveSettings((draft) => {
         const cfg = draft.typography.roles[role];
         if (!cfg) return false;
@@ -29358,13 +32215,23 @@ ${annotation}` : annotation;
         if (patch.lineHeight !== void 0) cfg.lineHeight = Number(patch.lineHeight);
         return true;
       });
-      if (!ok) return false;
+      if (!ok) {
+        if (clearedLocal) {
+          applyTypographyCssVars(currentSettings);
+          emitChange();
+        }
+        return false;
+      }
       currentSettings = workspace.getSettings();
       applyTypographyCssVars(currentSettings);
       emitChange();
       return true;
     }
     async function resetRole(role) {
+      if (localTypo[role]) {
+        delete localTypo[role];
+        saveLocalTypoToStorage(localTypo);
+      }
       const def2 = DEFAULT_TYPOGRAPHY[role];
       return setRole(role, {
         fontId: def2.fontId,
@@ -29374,6 +32241,8 @@ ${annotation}` : annotation;
       });
     }
     async function resetTypography() {
+      localTypo = {};
+      saveLocalTypoToStorage(localTypo);
       const ok = await workspace.saveSettings((draft) => {
         draft.typography = { roles: defaultTypography() };
       });
@@ -29403,9 +32272,13 @@ ${annotation}` : annotation;
       ready: () => refreshPromise,
       applyTypographyCssVars,
       getFontFamilyForRole,
+      getEffectiveRoleConfig,
       cssForFamilies,
       uploadFontFile,
       uploadFiles,
+      uploadLocalFontFile,
+      uploadLocalFiles,
+      isLocalFont,
       renameFont,
       deleteFont,
       setRole,
@@ -29417,6 +32290,9 @@ ${annotation}` : annotation;
         return () => {
           listeners.delete(listener);
         };
+      },
+      get localFonts() {
+        return localFonts;
       },
       get loadedIds() {
         return Array.from(loaded.keys());
@@ -29463,6 +32339,8 @@ ${annotation}` : annotation;
     let fontStatusEl = null;
     let uploadBtn = null;
     let uploadInput = null;
+    let uploadLocalBtn = null;
+    let uploadLocalInput = null;
     let generalStatusEl = null;
     let generalTabEl = null;
     let activeTab = "shortcuts";
@@ -29860,39 +32738,44 @@ ${annotation}` : annotation;
       return wrap2;
     }
     function roleUsesOfFont(fontId) {
-      const roles = workspace.getSettings().typography.roles;
-      return TYPOGRAPHY_ROLES.filter((role) => roles[role].fontId === fontId).map(
-        (role) => ROLE_META[role].label
-      );
+      return TYPOGRAPHY_ROLES.filter(
+        (role) => fonts.getEffectiveRoleConfig(role).fontId === fontId
+      ).map((role) => ROLE_META[role].label);
     }
     function renderFontList() {
       if (!fontListEl) return;
       clear(fontListEl);
-      const fontEntries = workspace.getSettings().fonts;
-      if (fontEntries.length === 0) {
+      const sharedEntries = workspace.getSettings().fonts;
+      const localEntries = fonts.localFonts;
+      const allEntries = [
+        ...sharedEntries.map((entry) => ({ entry, isLocal: false })),
+        ...localEntries.map((entry) => ({ entry, isLocal: true }))
+      ];
+      if (allEntries.length === 0) {
         fontListEl.appendChild(
           h(
             "div",
             { class: "font-empty" },
-            "还没有上传字体。点击「上传字体」添加 woff2 / woff / ttf / otf 文件，字体文件会保存到应用根目录 fonts/，所有项目共用。"
+            "还没有上传字体。点击「上传字体」添加到应用根目录 fonts/（局域网共享），或点击「选择本机字体」仅在当前设备使用（不上传服务端）。"
           )
         );
         return;
       }
       const ul = h("ul", { class: "font-list" });
       const ready = isReady();
-      for (const entry of fontEntries) {
+      for (const { entry, isLocal } of allEntries) {
         const st = fonts.getStatus(entry.id);
-        const stateText = st.state === "loaded" ? "已加载" : st.state === "missing" ? `无法加载：${st.error}` : "加载中…";
+        const stateText = st.state === "loaded" ? isLocal ? "仅本机 · 已加载" : "已加载" : st.state === "missing" ? `无法加载：${st.error}` : "加载中…";
         const stateClass = st.state === "loaded" ? "is-ok" : st.state === "missing" ? "is-error" : "";
         const used = roleUsesOfFont(entry.id);
         const previewFamily = st.state === "loaded" ? `"${fontFamilyOf(entry.id)}", var(--font)` : "var(--font)";
+        const canEditEntry = isLocal || ready;
         const nameInput = h("input", {
           class: "input font-name-input",
           type: "text",
           value: entry.name,
           maxlength: "60",
-          disabled: !ready,
+          disabled: !canEditEntry,
           "data-font-rename": entry.id,
           "aria-label": "字体显示名称",
           title: "修改显示名称后按回车或点别处保存",
@@ -29933,15 +32816,16 @@ ${annotation}` : annotation;
           {
             class: "btn btn-small btn-danger",
             type: "button",
-            disabled: !ready,
+            disabled: !canEditEntry,
             "data-font-delete": entry.id,
-            title: "从应用根目录 fonts/ 删除这个字体文件",
+            title: isLocal ? "仅从当前浏览器移除此本机字体缓存" : "从应用根目录 fonts/ 删除这个字体文件",
             onClick: () => {
               void dialog.confirm({
-                title: "删除字体",
-                message: `删除字体「${entry.name}」？
+                title: isLocal ? "移除本机字体" : "删除字体",
+                message: isLocal ? `移除本机字体「${entry.name}」？
+仅清理当前浏览器缓存，不会影响你磁盘上的原字体文件。` : `删除字体「${entry.name}」？
 字体文件会从应用根目录 fonts/ 移除；正在使用它的排版角色会回退到默认系统字体（保留字号、字重与行高）。`,
-                okLabel: "删除",
+                okLabel: isLocal ? "移除" : "删除",
                 cancelLabel: "取消",
                 danger: true
               }).then(async (ok) => {
@@ -29951,15 +32835,15 @@ ${annotation}` : annotation;
                   setFontStatus("未授权访问应用根目录，修改未保存", "error");
                   return;
                 }
-                setFontStatus(`已删除字体「${entry.name}」`, "ok");
+                setFontStatus(`已${isLocal ? "移除本机" : "删除"}字体「${entry.name}」`, "ok");
                 renderFontsAll();
               });
             }
           },
-          "删除"
+          isLocal ? "移除" : "删除"
         );
         ul.appendChild(
-          h("li", { class: "font-item", "data-font-id": entry.id }, [
+          h("li", { class: `font-item${isLocal ? " is-local-font" : ""}`, "data-font-id": entry.id }, [
             h("div", { class: "font-item-main" }, [
               h("div", { class: "font-preview-line", style: { fontFamily: previewFamily } }, "时间轴 Aa 123"),
               h("div", { class: "font-name-row" }, [
@@ -29974,7 +32858,7 @@ ${annotation}` : annotation;
                 )
               ]),
               h("div", { class: "font-meta" }, [
-                `${entry.file} · ${entry.format.toUpperCase()} · ${formatFontBytes(entry.size)}`,
+                `${entry.file} · ${entry.format.toUpperCase()} · ${formatFontBytes(entry.size)}${isLocal ? " · 仅当前设备" : ""}`,
                 used.length > 0 ? h("span", { class: "font-used" }, `使用中：${used.join(" / ")}`) : null
               ])
             ]),
@@ -30000,17 +32884,18 @@ ${annotation}` : annotation;
       if (!fontRolesEl) return;
       clear(fontRolesEl);
       const currentSettings = workspace.getSettings();
-      const roles = currentSettings.typography.roles;
       const fontEntries = currentSettings.fonts;
+      const localEntries = fonts.localFonts;
       const ready = isReady();
+      const canPickFont = ready || localEntries.length > 0;
       for (const role of TYPOGRAPHY_ROLES) {
-        const cfg = roles[role] ?? DEFAULT_TYPOGRAPHY[role];
+        const cfg = fonts.getEffectiveRoleConfig(role);
         const meta = ROLE_META[role];
         const fontSelect = h(
           "select",
           {
             class: "select typo-input",
-            disabled: !ready,
+            disabled: !canPickFont,
             "data-role-font": role,
             onChange: (ev) => {
               const select = ev.currentTarget;
@@ -30020,7 +32905,11 @@ ${annotation}` : annotation;
                   refreshFontsAfterRoleChange();
                   return;
                 }
-                setFontStatus(`已保存排版设置：${meta.label}字体`, "ok");
+                const isLocal = fonts.isLocalFont(select.value);
+                setFontStatus(
+                  isLocal ? `已为当前设备应用本机字体（${meta.label}，未上传服务端）` : `已保存排版设置：${meta.label}字体`,
+                  "ok"
+                );
                 refreshFontsAfterRoleChange();
               });
             }
@@ -30030,6 +32919,11 @@ ${annotation}` : annotation;
             ...fontEntries.map((f) => {
               const st = fonts.getStatus(f.id);
               const suffix = st.state === "missing" ? "（无法加载）" : "";
+              return h("option", { value: f.id }, f.name + suffix);
+            }),
+            ...localEntries.map((f) => {
+              const st = fonts.getStatus(f.id);
+              const suffix = st.state === "missing" ? "（本机·无法加载）" : "（本机）";
               return h("option", { value: f.id }, f.name + suffix);
             })
           ]
@@ -30210,6 +33104,33 @@ ${annotation}` : annotation;
       }
       renderFontsAll();
     }
+    async function handleLocalFontFiles(files) {
+      if (files.length === 0) return;
+      setFontStatus("正在加载本机字体（仅当前设备，不上传服务端）…");
+      const res = await fonts.uploadLocalFiles(files);
+      const parts = [];
+      if (res.added.length > 0) {
+        parts.push(`已载入 ${res.added.length} 个本机字体：${res.added.map((f) => f.name).join("、")}`);
+      }
+      if (res.skipped.length > 0) {
+        parts.push(
+          `跳过 ${res.skipped.length} 个（${res.skipped.map((x) => `${x.name}：${x.reason}`).join("；")}）`
+        );
+      }
+      if (res.errors.length > 0) {
+        parts.push(
+          `失败 ${res.errors.length} 个（${res.errors.map((x) => `${x.name}：${x.reason}`).join("；")}）`
+        );
+      }
+      const kind = res.errors.length > 0 ? "error" : res.skipped.length > 0 ? "warn" : "ok";
+      setFontStatus(parts.join("；") || "没有可加载的本机字体", kind);
+      if (res.added.length > 0) {
+        toast.show(`已载入 ${res.added.length} 个本机字体（仅当前设备生效）`, {
+          kind: res.skipped.length > 0 || res.errors.length > 0 ? "warn" : "info"
+        });
+      }
+      renderFontsAll();
+    }
     function buildFontsTab() {
       uploadInput = h("input", {
         type: "file",
@@ -30225,6 +33146,20 @@ ${annotation}` : annotation;
         }
       });
       uploadInput.style.display = "none";
+      uploadLocalInput = h("input", {
+        type: "file",
+        class: "font-upload-local-input",
+        multiple: true,
+        accept: ".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf",
+        "aria-label": "选择本机字体文件（仅当前设备）",
+        onChange: (ev) => {
+          const input = ev.currentTarget;
+          const files = Array.from(input.files ?? []);
+          input.value = "";
+          void handleLocalFontFiles(files);
+        }
+      });
+      uploadLocalInput.style.display = "none";
       uploadBtn = h(
         "button",
         {
@@ -30246,6 +33181,19 @@ ${annotation}` : annotation;
           }
         },
         "上传字体"
+      );
+      uploadLocalBtn = h(
+        "button",
+        {
+          class: "btn",
+          type: "button",
+          "data-action": "font-upload-local",
+          title: "直接选择当前设备的本地字体文件，仅在本机浏览器生效，绝不上传至服务端",
+          onClick: () => {
+            uploadLocalInput?.click();
+          }
+        },
+        "选择本机字体"
       );
       fontStatusEl = h("div", { class: "font-status", role: "status", "aria-live": "polite" });
       fontListEl = h("div", { class: "font-list-box" });
@@ -30281,12 +33229,12 @@ ${annotation}` : annotation;
         h(
           "p",
           { class: "dialog-hint settings-lead" },
-          "字体库属于整个应用：字体文件保存在应用根目录 fonts/，清单与排版设置写入 settings.json，不进入任何项目文件夹；换机或分享项目时缺字体则回退默认系统字体。"
+          "「上传字体」保存到应用根目录 fonts/（局域网多设备自动共享并带缓存）；远程设备也可点「选择本机字体」选用当前设备本地字体，仅在本机生效、不上传服务端。"
         ),
         h("section", { class: "font-section" }, [
           h("div", { class: "font-section-head" }, [
             h("h3", { class: "font-section-title" }, "全局字体库"),
-            h("div", { class: "font-section-actions" }, [uploadBtn, uploadInput])
+            h("div", { class: "font-section-actions" }, [uploadLocalBtn, uploadLocalInput, uploadBtn, uploadInput])
           ]),
           fontListEl
         ]),
@@ -30613,6 +33561,8 @@ ${annotation}` : annotation;
       fontStatusEl = null;
       uploadBtn = null;
       uploadInput = null;
+      uploadLocalBtn = null;
+      uploadLocalInput = null;
       generalStatusEl = null;
       generalTabEl = null;
       if (activeTab === "fonts") {
@@ -30655,6 +33605,8 @@ ${annotation}` : annotation;
       fontStatusEl = null;
       uploadBtn = null;
       uploadInput = null;
+      uploadLocalBtn = null;
+      uploadLocalInput = null;
       generalStatusEl = null;
       generalTabEl = null;
       unsubWorkspace?.();
@@ -30752,7 +33704,7 @@ ${annotation}` : annotation;
   }
 
   // src/ui/features/settings/help-modal.ts
-  var LOCAL_SEEN_KEY = "timeline-edit.help.localSeen";
+  var LOCAL_SEEN_KEY = "timeline-editor.help.localSeen";
   function getLocalSeen() {
     try {
       return window.localStorage.getItem(LOCAL_SEEN_KEY) === "1";
@@ -30871,7 +33823,7 @@ ${annotation}` : annotation;
                   "子节点"
                 ])
               ]),
-              h("div", { class: "help-map-unfiled" }, "未归类区（有未归类节点时显示在画布底部）")
+              h("div", { class: "help-map-unfiled" }, "自由画板（当前页 / 项目全局 / 跨项目资料库，点击底边胶囊展开或收起）")
             ]),
             h("div", { class: "help-map-panel" }, [
               h("div", { class: "help-map-panel-title" }, [badge(4), "属性面板"]),
@@ -31474,14 +34426,12 @@ ${annotation}` : annotation;
       canvasEl: document.getElementById("canvas"),
       dialog,
       toast,
-      onKnowledgeSelectionChanged: (nodeId) => {
+      menu: controller.menu,
+      onKnowledgeSelectionChanged: (_nodeId) => {
         const panelEl = document.getElementById("panel");
         if (!panelEl) return;
-        if (nodeId) {
-          knowledgeFeature.renderKnowledgePanel(panelEl);
-        } else {
-          controller.panel.render();
-        }
+        if (knowledgeFeature.renderKnowledgePanel(panelEl)) return;
+        controller.panel.render();
       },
       onRefreshWorkbench: () => {
         controller.unfiledWorkbench?.render();
@@ -31516,6 +34466,17 @@ ${annotation}` : annotation;
               controller.unfiledWorkbench?.render();
               controller.actions.refresh();
             }
+          });
+        },
+        onSettingsUpdated: () => {
+          void workspace.readFromRoot().catch(() => {
+          });
+        },
+        onKnowledgeUpdated: () => {
+          void knowledgeFs.load().then((k) => {
+            knowledgeStore.load(k);
+            controller.unfiledWorkbench?.render();
+          }).catch(() => {
           });
         }
       });
@@ -31807,9 +34768,9 @@ ${annotation}` : annotation;
     let helpModal;
     let print;
     let prevAutoSaveOn = true;
-    const APPEARANCE_STORAGE_KEY = "timeline-edit.ui.appearance";
-    const CANVAS_GRID_STORAGE_KEY = "timeline-edit.ui.canvasGrid";
-    const TOUCH_HINT_STORAGE_KEY = "timeline-edit.ui.touchHintSeen";
+    const APPEARANCE_STORAGE_KEY = "timeline-editor.ui.appearance";
+    const CANVAS_GRID_STORAGE_KEY = "timeline-editor.ui.canvasGrid";
+    const TOUCH_HINT_STORAGE_KEY = "timeline-editor.ui.touchHintSeen";
     function readLocalAppearance() {
       try {
         const v = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);

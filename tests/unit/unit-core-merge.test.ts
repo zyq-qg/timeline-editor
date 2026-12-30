@@ -278,7 +278,7 @@ describe('unit-core (part 3): 三方结构合并与行级差异对比 (R-10.4)',
       };
     }
     const base: Project = {
-      format: 'timeline-edit',
+      format: 'timeline-editor',
       version: 4,
       meta: { title: '深树合并', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
       viewState: { view: 'vertical', activePage: 'p1', connector: 'curve', collapsed: {} },

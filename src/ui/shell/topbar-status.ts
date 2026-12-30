@@ -14,7 +14,7 @@ import {
 import { clear, h } from '../dom.ts';
 import type { AssetRuntimeProvider } from '../types.ts';
 
-const HIDE_TIPS_STORAGE_KEY = 'timeline-edit.ui.hideStatusTips';
+const HIDE_TIPS_STORAGE_KEY = 'timeline-editor.ui.hideStatusTips';
 
 export interface TopbarStatusOptions {
   store: TimelineStore;

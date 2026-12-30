@@ -1,12 +1,17 @@
 import {
   branchColor,
-  computeAutoTidyPositions,
+  colorChoicesForTheme,
+  colorLabelsForTheme,
+  computeAutoTidyWithComments,
+  computeCommentBounds,
+  computeCommentGatherPositions,
   computeFreeformSnap,
   findNextFreeSlot,
   guessMime,
   hasOwn,
   mediaKind,
   uid,
+  type FreeformComment,
   type FreeformPos,
   type KnowledgeStore,
   type RectBox,
@@ -15,7 +20,7 @@ import {
 import type { KnowledgeFsApi } from '../../../platform/knowledge-fs.ts';
 import { clear, h, svgEl } from '../../dom.ts';
 import type { KnowledgeWorkbenchAdapter } from '../../unfiled/unfiled-workbench.ts';
-import type { AssetRuntimeProvider, DialogApi, ToastApi } from '../../types.ts';
+import type { AssetRuntimeProvider, ContextMenuApi, DialogApi, ToastApi } from '../../types.ts';
 
 export interface KnowledgeFeatureOptions {
   knowledgeStore: KnowledgeStore;
@@ -26,6 +31,7 @@ export interface KnowledgeFeatureOptions {
   canvasEl: HTMLElement;
   dialog: DialogApi;
   toast: ToastApi;
+  menu?: ContextMenuApi;
   onKnowledgeSelectionChanged: (nodeId: string | null) => void;
   onRefreshWorkbench: () => void;
 }
@@ -39,11 +45,10 @@ export interface KnowledgeFeatureApi {
 }
 
 /**
- * 跨项目灵感 / 知识库 UI 适配器：
+ * 跨项目资料库 UI 适配器：
  * - 多分类胶囊标签栏（增/改/右键删除分类，各分类独立 2D 画板 + 6 轴智能对齐线）；
- * - 右侧属性面板无缝编辑选中知识库节点（打字不失焦、支持上传/预览图片并写入 knowledge/assets/）；
- * - 与项目节点选中态严格互斥；
- * - 项目 ⇄ 知识库双向克隆（按 assetIdMap 精确拷贝素材字节，显式栈完整克隆子节点树）。
+ * - 完整支持拉框多选、多选整组拖拽、蓝图备注组（聚拢排布、整体拖拽、自适应包裹、属性面板编辑与安全解散）；
+ * - 与项目节点选中态严格互斥；支持项目 ⇄ 资料库双向带图子树克隆。
  */
 export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): KnowledgeFeatureApi {
   const {
@@ -55,11 +60,22 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     canvasEl,
     dialog,
     toast,
+    menu,
     onKnowledgeSelectionChanged,
     onRefreshWorkbench,
   } = opts;
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressTrailingClick = false;
+  let activeDragCleanup: (() => void) | null = null;
+
+  function armTrailingClickSuppression(): void {
+    suppressTrailingClick = true;
+    setTimeout(() => {
+      suppressTrailingClick = false;
+    }, 0);
+  }
+
   function scheduleSave(): void {
     if (saveTimer !== null) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -79,7 +95,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     if (!item) return;
     const titleEl = item.querySelector<HTMLElement>('.node-title');
     if (titleEl) {
-      titleEl.textContent = node.title || '未命名知识卡片';
+      titleEl.textContent = node.title || '未命名资料卡片';
       titleEl.classList.toggle('is-empty', !node.title);
     }
     const bodyEl = item.querySelector<HTMLElement>('.node-body');
@@ -118,7 +134,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     }
     const cat = knowledgeStore.activeCategory();
     onRefreshWorkbench();
-    toast.show(`已将「${node.title || '未命名节点'}」存入知识库 · ${cat.title}`);
+    toast.show(`已将「${node.title || '未命名节点'}」存入资料库 · ${cat.title}`);
     return true;
   }
 
@@ -130,7 +146,6 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     const bundle = knowledgeStore.cloneSubtreeToProject(knowledgeNodeId);
     if (!bundle) return null;
 
-    // 按精确 ID 映射拷贝媒体字节到项目运行时
     for (const oldAid of Object.keys(bundle.assetIdMap)) {
       const newAid = bundle.assetIdMap[oldAid]!;
       const meta = bundle.assets[newAid];
@@ -169,8 +184,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       }
     };
 
-    // 显式栈克隆完整子树
-    projectStore.batch('从知识库复制到项目', () => {
+    projectStore.batch('从资料库复制到项目', () => {
       const stack: Array<{ srcId: string; dstId: string }> = [{ srcId: bundle.rootId, dstId: rootNewId }];
       const seen = new Set<string>();
       while (stack.length > 0) {
@@ -214,7 +228,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   }
 
   function renderToolbarExtra(): HTMLElement {
-    const bar = h('div', { class: 'knowledge-cat-bar', role: 'tablist', 'aria-label': '知识库分类' });
+    const bar = h('div', { class: 'knowledge-cat-bar', role: 'tablist', 'aria-label': '资料库分类' });
     const activeId = knowledgeStore.activeCategory().id;
 
     for (const cat of knowledgeStore.data.categories) {
@@ -234,7 +248,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
             onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
           },
           ondblclick: () => {
-            void promptCategoryTitle('重命名知识库分类', cat.title, '输入分类名称').then((val) => {
+            void promptCategoryTitle('重命名资料库分类', cat.title, '输入分类名称').then((val) => {
               if (val) {
                 knowledgeStore.renameCategory(cat.id, val);
                 onRefreshWorkbench();
@@ -244,15 +258,16 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
           oncontextmenu: (ev: MouseEvent) => {
             ev.preventDefault();
             if (knowledgeStore.data.categories.length <= 1) {
-              toast.show('至少需要保留一个知识库分类', { kind: 'warn' });
+              toast.show('至少需要保留一个资料库分类', { kind: 'warn' });
               return;
             }
             void dialog
               .confirm({
                 title: `删除分类「${cat.title}」？`,
-                message: cat.rootIds.length > 0
-                  ? `该分类下有 ${cat.rootIds.length} 张知识卡片，删除后将一并移除。`
-                  : '确定删除此空分类吗？',
+                message:
+                  cat.rootIds.length > 0
+                    ? `该分类下有 ${cat.rootIds.length} 张资料卡片，删除后将一并移除。`
+                    : '确定删除此空分类吗？',
                 okLabel: '删除',
                 cancelLabel: '取消',
                 danger: true,
@@ -278,7 +293,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
           type: 'button',
           'data-action': 'add-knowledge-cat',
           onclick: () => {
-            void promptCategoryTitle('新建知识库分类', '', '例如：人物设定、灵感碎片、历史资料').then((val) => {
+            void promptCategoryTitle('新建资料库分类', '', '例如：人物设定、灵感碎片、历史资料').then((val) => {
               if (val) {
                 knowledgeStore.addCategory(val);
                 onRefreshWorkbench();
@@ -293,10 +308,50 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     return bar;
   }
 
+  function measureKnowledgeItems(stageEl: HTMLElement, excludeIds?: ReadonlySet<string>): RectBox[] {
+    const out: RectBox[] = [];
+    const items = stageEl.querySelectorAll<HTMLElement>(':scope > .knowledge-item');
+    for (let i = 0; i < items.length; i++) {
+      const el = items[i]!;
+      const id = el.dataset.knowledgeNodeId || '';
+      if (!id || excludeIds?.has(id)) continue;
+      out.push({
+        id,
+        x: parseFloat(el.style.left) || 0,
+        y: parseFloat(el.style.top) || 0,
+        width: Math.max(el.offsetWidth, 120),
+        height: Math.max(el.offsetHeight, 44),
+      });
+    }
+    return out;
+  }
+
+  function measureKnowledgeCommentFrames(stageEl: HTMLElement, excludeId?: string): RectBox[] {
+    const out: RectBox[] = [];
+    const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
+    for (let i = 0; i < frames.length; i++) {
+      const el = frames[i]!;
+      const cid = el.dataset.commentId || '';
+      if (!cid || cid === excludeId) continue;
+      out.push({
+        id: `cm:${cid}`,
+        x: parseFloat(el.style.left) || 0,
+        y: parseFloat(el.style.top) || 0,
+        width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+        height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80),
+      });
+    }
+    return out;
+  }
+
   function renderBoard(
     stageEl: HTMLElement,
     guidesEl: SVGSVGElement,
-    onSelect: (id: string | null) => void
+    boardEl: HTMLElement,
+    onSelect: (id: string | null) => void,
+    pendingRenameCommentId?: string | null,
+    onConsumedPendingRename?: () => void,
+    onDragStateChange?: (active: boolean) => void
   ): void {
     const cat = knowledgeStore.activeCategory();
     if (cat.rootIds.length === 0) {
@@ -304,32 +359,20 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         h(
           'div',
           { class: 'unfiled-empty' },
-          `知识库「${cat.title}」为空：跨项目常驻保存在应用根目录 knowledge/。可点击「＋ 新建游离节点」或右键节点「存入知识库」。`
+          `资料库「${cat.title}」为空：跨项目常驻保存在应用根目录 knowledge/。可点击「＋ 新建节点」或右键节点「存入资料库」，也支持框选与 C 键添加备注组。`
         )
       );
       return;
     }
 
-    const measurePeers = (excludeId?: string): RectBox[] => {
-      const out: RectBox[] = [];
-      const items = stageEl.querySelectorAll<HTMLElement>(':scope > .knowledge-item');
-      for (let i = 0; i < items.length; i++) {
-        const el = items[i]!;
-        const id = el.dataset.knowledgeNodeId || '';
-        if (!id || id === excludeId) continue;
-        out.push({
-          id,
-          x: parseFloat(el.style.left) || 0,
-          y: parseFloat(el.style.top) || 0,
-          width: Math.max(el.offsetWidth, 120),
-          height: Math.max(el.offsetHeight, 44),
-        });
-      }
-      return out;
-    };
-
     const drawGuides = (guides: ReturnType<typeof computeFreeformSnap>['guides']): void => {
       clear(guidesEl);
+      if (guides.length === 0) return;
+      const w = Math.max(stageEl.scrollWidth, stageEl.clientWidth, 1);
+      const hPx = Math.max(stageEl.scrollHeight, stageEl.clientHeight, 1);
+      guidesEl.setAttribute('viewBox', `0 0 ${w} ${hPx}`);
+      guidesEl.style.width = `${w}px`;
+      guidesEl.style.height = `${hPx}px`;
       for (const g of guides) {
         guidesEl.appendChild(
           svgEl(
@@ -342,15 +385,102 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       }
     };
 
+    const syncCommentFramesDom = (): void => {
+      const boxById = new Map<string, RectBox>();
+      for (const b of measureKnowledgeItems(stageEl)) boxById.set(b.id, b);
+      for (const cm of cat.comments) {
+        const frame = stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${cm.id}"]`);
+        if (!frame) continue;
+        const memberBoxes = cm.nodeIds.map((id) => boxById.get(id)).filter((b): b is RectBox => Boolean(b));
+        const bounds = computeCommentBounds(memberBoxes);
+        if (!bounds) continue;
+        frame.style.left = `${bounds.x}px`;
+        frame.style.top = `${bounds.y}px`;
+        frame.style.width = `${bounds.width}px`;
+        frame.style.height = `${bounds.height}px`;
+      }
+    };
+
+    const setCommentDropHighlight = (targetId: string | null): void => {
+      const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i]!;
+        el.classList.toggle('is-drop-into', Boolean(targetId && el.dataset.commentId === targetId));
+      }
+    };
+
+    const hitCommentAt = (cx: number, cy: number, excludeId?: string | null): string | null => {
+      const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
+      for (let i = frames.length - 1; i >= 0; i--) {
+        const el = frames[i]!;
+        const cid = el.dataset.commentId || '';
+        if (!cid || cid === excludeId) continue;
+        const x = parseFloat(el.style.left) || 0;
+        const y = parseFloat(el.style.top) || 0;
+        const w = parseFloat(el.style.width) || el.offsetWidth;
+        const hPx = parseFloat(el.style.height) || el.offsetHeight;
+        if (cx >= x && cx <= x + w && cy >= y && cy <= y + hPx) return cid;
+      }
+      return null;
+    };
+
+    const startInlineRename = (frameEl: HTMLElement, cm: FreeformComment): void => {
+      const titleEl = frameEl.querySelector<HTMLElement>('.freeform-comment-title');
+      if (!titleEl || frameEl.querySelector('.freeform-comment-input')) return;
+      const input = h('input', {
+        class: 'freeform-comment-input',
+        type: 'text',
+        value: cm.title,
+        placeholder: '输入备注标题…',
+        onclick: (ev: MouseEvent) => ev.stopPropagation(),
+        onpointerdown: (ev: PointerEvent) => ev.stopPropagation(),
+      }) as HTMLInputElement;
+      let done = false;
+      const finish = (save: boolean): void => {
+        if (done) return;
+        done = true;
+        const next = input.value.trim() || '备注';
+        input.remove();
+        titleEl.hidden = false;
+        if (save && next !== cm.title) {
+          knowledgeStore.updateComment(cat.id, cm.id, { title: next });
+          onRefreshWorkbench();
+          onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+        }
+      };
+      input.addEventListener('keydown', (ev: KeyboardEvent) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener('blur', () => finish(true));
+      titleEl.hidden = true;
+      titleEl.parentElement?.insertBefore(input, titleEl);
+      input.focus();
+      input.select();
+    };
+
     const placed: RectBox[] = [];
+    const placedBoxMap = new Map<string, RectBox>();
+    const itemEls: Array<{ id: string; el: HTMLElement }> = [];
+    const selectedIds = knowledgeStore.selectedNodeIds;
+
     cat.rootIds.forEach((nid, index) => {
       const node = knowledgeStore.data.nodes[nid];
       if (!node) return;
       const savedPos = hasOwn(cat.positions, nid) ? cat.positions[nid] : undefined;
-      const pos = savedPos ?? findNextFreeSlot(placed, 190, 78, 860, 20, 20);
-      placed.push({ id: nid, x: pos.x, y: pos.y, width: 190, height: 78 });
+      const pos = savedPos ?? findNextFreeSlot(placed, 190, 78, boardEl.clientWidth || 860, 20, 20);
+      const box: RectBox = { id: nid, x: pos.x, y: pos.y, width: 190, height: 78 };
+      placed.push(box);
+      placedBoxMap.set(nid, box);
 
-      const selected = knowledgeStore.selectedNodeId === nid;
+      const selected = selectedIds.includes(nid);
+      const primary = knowledgeStore.selectedNodeId === nid;
       const cardColor = node.color || branchColor(index, projectStore.viewState.theme);
       const thumbNodes: HTMLElement[] = [];
       for (const m of node.media) {
@@ -364,19 +494,78 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       const cardEl = h(
         'div',
         {
-          class: `node-card knowledge-card${selected ? ' is-selected is-primary' : ''}`,
+          class: `node-card knowledge-card${selected ? ' is-selected' : ''}${primary ? ' is-primary' : ''}`,
+          draggable: false,
           style: { '--branch': cardColor, '--card-bg': cardColor, '--card-fg': '#fff' },
           onclick: (ev: MouseEvent) => {
+            if (suppressTrailingClick) {
+              suppressTrailingClick = false;
+              return;
+            }
             ev.stopPropagation();
             projectStore.select(null);
-            knowledgeStore.select(nid);
-            onSelect(nid);
+            knowledgeStore.select(nid, {
+              additive: ev.ctrlKey || ev.metaKey,
+              range: ev.shiftKey,
+            });
+            onSelect(knowledgeStore.selectedNodeId);
             onRefreshWorkbench();
-            onKnowledgeSelectionChanged(nid);
+            onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+          },
+          oncontextmenu: (ev: MouseEvent) => {
+            if (!menu) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (!knowledgeStore.selectedNodeIds.includes(nid)) {
+              projectStore.select(null);
+              knowledgeStore.select(nid);
+              onRefreshWorkbench();
+            }
+            const curSel = knowledgeStore.selectedNodeIds;
+            const owningCm = cat.comments.find((c) => c.nodeIds.includes(nid)) ?? null;
+            menu.open(ev.clientX, ev.clientY, [
+              {
+                label: curSel.length > 1 ? `为 ${curSel.length} 张卡片添加备注组` : '添加备注组',
+                hint: 'C',
+                onClick: () => {
+                  const cid = adapter.createCommentFromSelection(stageEl, boardEl.clientWidth || 860);
+                  if (cid) {
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                    toast.show(`已将 ${curSel.length} 张资料卡片聚拢为备注组`);
+                  }
+                },
+              },
+              ...(owningCm
+                ? [
+                    {
+                      label: `移出备注组「${owningCm.title || '备注'}」`,
+                      onClick: () => {
+                        knowledgeStore.setCommentMembership(cat.id, curSel, null);
+                        onRefreshWorkbench();
+                      },
+                    },
+                  ]
+                : []),
+              { separator: true },
+              {
+                label: '复制到当前项目',
+                onClick: () => cloneKnowledgeToProject(nid),
+              },
+              {
+                label: curSel.length > 1 ? `删除 ${curSel.length} 张资料卡片` : '删除卡片',
+                danger: true,
+                onClick: () => {
+                  knowledgeStore.deleteNodes(curSel);
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(null);
+                },
+              },
+            ]);
           },
         },
         [
-          h('div', { class: `node-title${node.title ? '' : ' is-empty'}` }, node.title || '未命名知识卡片'),
+          h('div', { class: `node-title${node.title ? '' : ' is-empty'}` }, node.title || '未命名资料卡片'),
           node.body ? h('div', { class: 'node-body' }, node.body.slice(0, 120)) : null,
           thumbNodes.length > 0 ? h('div', { class: 'knowledge-card-thumbs' }, thumbNodes) : null,
           h('div', { class: 'knowledge-card-actions' }, [
@@ -385,7 +574,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
               {
                 class: 'btn btn-small',
                 type: 'button',
-                title: '复制此卡片及子卡片到当前项目（保留知识库原件）',
+                title: '复制此卡片及子卡片到当前项目（保留资料库原件）',
                 onclick: (ev: MouseEvent) => {
                   ev.stopPropagation();
                   cloneKnowledgeToProject(nid);
@@ -421,108 +610,555 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         [cardEl]
       );
 
-      let pid: number | null = null;
-      let sx = 0;
-      let sy = 0;
-      let ol = 0;
-      let ot = 0;
-      let moved = false;
-      let lastPos = pos;
-
       itemEl.addEventListener('pointerdown', (ev: PointerEvent) => {
+        suppressTrailingClick = false;
         if (ev.button !== 0 || ev.pointerType === 'touch') return;
         if (ev.target instanceof Element && ev.target.closest('button, a, input, textarea')) return;
-        pid = ev.pointerId;
-        sx = ev.clientX;
-        sy = ev.clientY;
-        ol = parseFloat(itemEl.style.left) || 20;
-        ot = parseFloat(itemEl.style.top) || 20;
-        moved = false;
-        lastPos = { x: ol, y: ot };
-        try {
-          itemEl.setPointerCapture(ev.pointerId);
-        } catch {
-          /* 忽略 */
+
+        activeDragCleanup?.();
+
+        const pid = ev.pointerId;
+        const sx = ev.clientX;
+        const sy = ev.clientY;
+        const sScrollL = boardEl.scrollLeft;
+        const sScrollT = boardEl.scrollTop;
+        let moved = false;
+        let lastDelta = { dx: 0, dy: 0 };
+        let hoverCmId: string | null = null;
+        const ownCm = cat.comments.find((c) => c.nodeIds.includes(nid))?.id ?? undefined;
+
+        const curSel = knowledgeStore.selectedNodeIds;
+        const movingIds = curSel.length > 1 && curSel.includes(nid) ? curSel : [nid];
+        const movingEls = new Map<string, HTMLElement>();
+        const origins = new Map<string, FreeformPos>();
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxR = -Infinity;
+        let maxB = -Infinity;
+        for (const id of movingIds) {
+          const el =
+            id === nid
+              ? itemEl
+              : stageEl.querySelector<HTMLElement>(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
+          if (!el) continue;
+          const ox = parseFloat(el.style.left) || 20;
+          const oy = parseFloat(el.style.top) || 20;
+          const ow = Math.max(el.offsetWidth, 120);
+          const oh = Math.max(el.offsetHeight, 44);
+          movingEls.set(id, el);
+          origins.set(id, { x: ox, y: oy });
+          if (ox < minX) minX = ox;
+          if (oy < minY) minY = oy;
+          if (ox + ow > maxR) maxR = ox + ow;
+          if (oy + oh > maxB) maxB = oy + oh;
         }
-      });
-      itemEl.addEventListener('pointermove', (ev: PointerEvent) => {
-        if (pid === null || ev.pointerId !== pid) return;
-        const dx = ev.clientX - sx;
-        const dy = ev.clientY - sy;
-        if (!moved && Math.hypot(dx, dy) < 4) return;
-        moved = true;
-        itemEl.classList.add('is-dragging-freeform');
+        const groupBox = {
+          x: Number.isFinite(minX) ? minX : 20,
+          y: Number.isFinite(minY) ? minY : 20,
+          width: Math.max(120, maxR - minX),
+          height: Math.max(44, maxB - minY),
+        };
 
-        const cRect = canvasEl.getBoundingClientRect();
-        const overCanvas =
-          ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom;
-        canvasEl.classList.toggle('is-drop-from-unfiled', overCanvas);
+        const cleanupListeners = (): void => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+        };
 
-        const snap = computeFreeformSnap(
-          { x: ol + dx, y: ot + dy, width: Math.max(itemEl.offsetWidth, 120), height: Math.max(itemEl.offsetHeight, 44) },
-          measurePeers(nid),
-          { disableSnap: ev.altKey }
-        );
-        lastPos = { x: snap.x, y: snap.y };
-        itemEl.style.left = `${snap.x}px`;
-        itemEl.style.top = `${snap.y}px`;
-        drawGuides(overCanvas ? [] : snap.guides);
-      });
-      const finish = (ev: PointerEvent): void => {
-        if (pid === null || ev.pointerId !== pid) return;
-        const wasMoved = moved;
-        pid = null;
-        moved = false;
-        itemEl.classList.remove('is-dragging-freeform');
-        canvasEl.classList.remove('is-drop-from-unfiled');
-        drawGuides([]);
-        try {
-          itemEl.releasePointerCapture(ev.pointerId);
-        } catch {
-          /* 忽略 */
-        }
-        if (!wasMoved) return;
-
-        const cRect = canvasEl.getBoundingClientRect();
-        if (ev.clientX >= cRect.left && ev.clientX <= cRect.right && ev.clientY >= cRect.top && ev.clientY <= cRect.bottom) {
-          const hit = document.elementFromPoint(ev.clientX, ev.clientY);
-          const axisEl = hit instanceof Element ? hit.closest<HTMLElement>('.axis[data-axis-id]') : null;
-          const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
-          if (axisId) {
-            cloneKnowledgeToProject(nid, axisId);
-            knowledgeStore.setPositions(cat.id, { [nid]: { x: ol, y: ot } });
-            onRefreshWorkbench();
-            return;
+        const onMove = (moveEv: PointerEvent): void => {
+          if (moveEv.pointerId !== pid) return;
+          const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
+          const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
+          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+          if (!moved) {
+            moved = true;
+            onDragStateChange?.(true);
+            try {
+              window.getSelection()?.removeAllRanges();
+            } catch {
+              /* 忽略 */
+            }
+            for (const el of movingEls.values()) el.classList.add('is-dragging-freeform');
           }
-        }
-        knowledgeStore.setPositions(cat.id, { [nid]: lastPos });
-      };
-      itemEl.addEventListener('pointerup', finish);
-      itemEl.addEventListener('pointercancel', finish);
+          moveEv.preventDefault();
+
+          const cRect = canvasEl.getBoundingClientRect();
+          const overCanvas =
+            moveEv.clientX >= cRect.left && moveEv.clientX <= cRect.right && moveEv.clientY >= cRect.top && moveEv.clientY <= cRect.bottom;
+          canvasEl.classList.toggle('is-drop-from-unfiled', overCanvas);
+
+          const movingSet = new Set(movingEls.keys());
+          const peers = [...measureKnowledgeItems(stageEl, movingSet), ...measureKnowledgeCommentFrames(stageEl, ownCm)];
+          const snap = computeFreeformSnap(
+            { x: groupBox.x + rawDx, y: groupBox.y + rawDy, width: groupBox.width, height: groupBox.height },
+            peers,
+            { disableSnap: moveEv.altKey }
+          );
+          const dx = snap.x - groupBox.x;
+          const dy = snap.y - groupBox.y;
+          lastDelta = { dx, dy };
+
+          for (const [id, el] of movingEls) {
+            const o = origins.get(id)!;
+            el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+            el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+          }
+          syncCommentFramesDom();
+          drawGuides(overCanvas ? [] : snap.guides);
+
+          if (!overCanvas && !moveEv.altKey) {
+            const pEl = movingEls.get(nid);
+            const cx = (parseFloat(pEl?.style.left || '0') || 0) + (pEl?.offsetWidth || 160) / 2;
+            const cy = (parseFloat(pEl?.style.top || '0') || 0) + (pEl?.offsetHeight || 60) / 2;
+            hoverCmId = hitCommentAt(cx, cy, ownCm ?? null);
+            setCommentDropHighlight(hoverCmId);
+          } else {
+            hoverCmId = null;
+            setCommentDropHighlight(null);
+          }
+        };
+
+        const finish = (upEv: PointerEvent): void => {
+          if (upEv.pointerId !== pid) return;
+          cleanupListeners();
+          const wasMoved = moved;
+          const dropCm = hoverCmId;
+          moved = false;
+          hoverCmId = null;
+          for (const el of movingEls.values()) el.classList.remove('is-dragging-freeform');
+          canvasEl.classList.remove('is-drop-from-unfiled');
+          setCommentDropHighlight(null);
+          drawGuides([]);
+          if (!wasMoved) return;
+          armTrailingClickSuppression();
+
+          const isCancel = upEv.type === 'pointercancel';
+          onDragStateChange?.(false);
+
+          const cRect = canvasEl.getBoundingClientRect();
+          if (
+            !isCancel &&
+            upEv.clientX >= cRect.left &&
+            upEv.clientX <= cRect.right &&
+            upEv.clientY >= cRect.top &&
+            upEv.clientY <= cRect.bottom
+          ) {
+            const hit = document.elementFromPoint(upEv.clientX, upEv.clientY);
+            const axisEl = hit instanceof Element ? hit.closest<HTMLElement>('.axis[data-axis-id]') : null;
+            const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
+            if (axisId) {
+              for (const id of movingIds) cloneKnowledgeToProject(id, axisId);
+              onRefreshWorkbench();
+              return;
+            }
+          }
+
+          const nextPos: Record<string, FreeformPos> = {};
+          let changed = false;
+          for (const [id, o] of origins) {
+            const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
+            const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
+            nextPos[id] = { x: nx, y: ny };
+            if (nx !== o.x || ny !== o.y) changed = true;
+          }
+          if (changed) knowledgeStore.setPositions(cat.id, nextPos);
+          if (dropCm) {
+            knowledgeStore.setCommentMembership(cat.id, movingIds, dropCm);
+            toast.show('已加入资料库备注组');
+            onRefreshWorkbench();
+          }
+        };
+
+        activeDragCleanup = cleanupListeners;
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+      });
 
       stageEl.appendChild(itemEl);
+      itemEls.push({ id: nid, el: itemEl });
     });
+
+    // 测量真实卡片尺寸并渲染资料库蓝图备注框
+    for (const { id, el } of itemEls) {
+      const prev = placedBoxMap.get(id)!;
+      placedBoxMap.set(id, {
+        id,
+        x: prev.x,
+        y: prev.y,
+        width: Math.max(el.offsetWidth, 120),
+        height: Math.max(el.offsetHeight, 44),
+      });
+    }
+
+    for (const cm of cat.comments) {
+      const memberBoxes = cm.nodeIds.map((id) => placedBoxMap.get(id)).filter((b): b is RectBox => Boolean(b));
+      const bounds = computeCommentBounds(memberBoxes);
+      if (!bounds) continue;
+
+      const titleSpan = h('span', { class: 'freeform-comment-title' }, cm.title || '备注');
+      const countSpan = h('span', { class: 'freeform-comment-count' }, String(cm.nodeIds.length));
+      const closeBtn = h(
+        'button',
+        {
+          class: 'freeform-comment-close',
+          type: 'button',
+          title: '仅移除备注框（保留组内资料卡片）',
+          'aria-label': '解散备注框',
+          onpointerdown: (ev: PointerEvent) => ev.stopPropagation(),
+          onclick: (ev: MouseEvent) => {
+            ev.stopPropagation();
+            if (knowledgeStore.dissolveComment(cat.id, cm.id)) {
+              toast.show('已解散备注框（组内资料卡片已保留）');
+              onRefreshWorkbench();
+              onKnowledgeSelectionChanged(null);
+            }
+          },
+        },
+        '×'
+      );
+
+      const headEl = h(
+        'div',
+        {
+          class: 'freeform-comment-head',
+          title: '拖动移动整个备注组；双击重命名',
+          ondblclick: (ev: MouseEvent) => {
+            ev.stopPropagation();
+            startInlineRename(frameEl, cm);
+          },
+        },
+        [titleSpan, countSpan, closeBtn]
+      );
+
+      const frameEl = h(
+        'div',
+        {
+          class: `freeform-comment${knowledgeStore.selectedCommentId === cm.id ? ' is-selected' : ''}`,
+          dataset: { commentId: cm.id },
+          style: {
+            left: `${bounds.x}px`,
+            top: `${bounds.y}px`,
+            width: `${bounds.width}px`,
+            height: `${bounds.height}px`,
+            ...(cm.color ? { '--comment-accent': cm.color } : {}),
+          },
+          onclick: (ev: MouseEvent) => {
+            if (suppressTrailingClick) {
+              suppressTrailingClick = false;
+              return;
+            }
+            if (ev.target instanceof Element && ev.target.closest('button, input')) return;
+            ev.stopPropagation();
+            projectStore.select(null);
+            knowledgeStore.selectComment(cm.id);
+            onRefreshWorkbench();
+            onKnowledgeSelectionChanged(null);
+          },
+          oncontextmenu: (ev: MouseEvent) => {
+            if (!menu) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            projectStore.select(null);
+            knowledgeStore.selectComment(cm.id);
+            onKnowledgeSelectionChanged(null);
+            menu.open(ev.clientX, ev.clientY, [
+              {
+                label: '重命名备注',
+                onClick: () => startInlineRename(frameEl, cm),
+              },
+              {
+                label: '整理组内卡片',
+                onClick: () => {
+                  const all = measureKnowledgeItems(stageEl);
+                  const memberSet = new Set(cm.nodeIds);
+                  const memberBoxes = all.filter((b) => memberSet.has(b.id));
+                  const obstacles = [
+                    ...all.filter((b) => !memberSet.has(b.id)),
+                    ...measureKnowledgeCommentFrames(stageEl, cm.id),
+                  ];
+                  const gathered = computeCommentGatherPositions(memberBoxes, obstacles, boardEl.clientWidth || 860);
+                  knowledgeStore.setPositions(cat.id, gathered);
+                  onRefreshWorkbench();
+                },
+              },
+              {
+                label: `选中组内全部卡片 (${cm.nodeIds.length})`,
+                onClick: () => {
+                  knowledgeStore.selectNodes(cm.nodeIds);
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
+                },
+              },
+              { separator: true },
+              {
+                label: '解散备注框（保留卡片）',
+                hint: 'Delete',
+                onClick: () => {
+                  if (knowledgeStore.dissolveComment(cat.id, cm.id)) {
+                    toast.show('已解散备注框（组内资料卡片已保留）');
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  }
+                },
+              },
+              {
+                label: `删除备注组及 ${cm.nodeIds.length} 张卡片`,
+                danger: true,
+                onClick: () => {
+                  knowledgeStore.deleteCommentWithNodes(cat.id, cm.id);
+                  toast.show('已删除备注组及组内资料卡片');
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(null);
+                },
+              },
+            ]);
+          },
+        },
+        [headEl]
+      );
+
+      frameEl.addEventListener('pointerdown', (ev: PointerEvent) => {
+        suppressTrailingClick = false;
+        if (ev.button !== 0 || ev.pointerType === 'touch' || ev.shiftKey) return;
+        if (ev.target instanceof Element && ev.target.closest('button, input')) return;
+        ev.stopPropagation();
+
+        activeDragCleanup?.();
+
+        const pid = ev.pointerId;
+        const sx = ev.clientX;
+        const sy = ev.clientY;
+        const sScrollL = boardEl.scrollLeft;
+        const sScrollT = boardEl.scrollTop;
+        let moved = false;
+        let lastDelta = { dx: 0, dy: 0 };
+        const frameOrigin = {
+          x: parseFloat(frameEl.style.left) || 8,
+          y: parseFloat(frameEl.style.top) || 8,
+          width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
+          height: parseFloat(frameEl.style.height) || frameEl.offsetHeight,
+        };
+        const memberOrigins = new Map<string, FreeformPos>();
+        const memberEls = new Map<string, HTMLElement>();
+        for (const id of cm.nodeIds) {
+          const el = stageEl.querySelector<HTMLElement>(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
+          if (!el) continue;
+          memberEls.set(id, el);
+          memberOrigins.set(id, { x: parseFloat(el.style.left) || 20, y: parseFloat(el.style.top) || 20 });
+        }
+
+        const cleanupListeners = (): void => {
+          window.removeEventListener('pointermove', onCmMove);
+          window.removeEventListener('pointerup', finishCm);
+          window.removeEventListener('pointercancel', finishCm);
+          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+        };
+
+        const onCmMove = (moveEv: PointerEvent): void => {
+          if (moveEv.pointerId !== pid) return;
+          const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
+          const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
+          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+          if (!moved) {
+            moved = true;
+            onDragStateChange?.(true);
+            try {
+              window.getSelection()?.removeAllRanges();
+            } catch {
+              /* 忽略 */
+            }
+            frameEl.classList.add('is-dragging-freeform');
+            for (const el of memberEls.values()) el.classList.add('is-dragging-freeform');
+          }
+          moveEv.preventDefault();
+          const memberSet = new Set(cm.nodeIds);
+          const peers = [...measureKnowledgeItems(stageEl, memberSet), ...measureKnowledgeCommentFrames(stageEl, cm.id)];
+          const snap = computeFreeformSnap(
+            { x: frameOrigin.x + rawDx, y: frameOrigin.y + rawDy, width: frameOrigin.width, height: frameOrigin.height },
+            peers,
+            { disableSnap: moveEv.altKey, minPad: 8 }
+          );
+          const dx = snap.x - frameOrigin.x;
+          const dy = snap.y - frameOrigin.y;
+          lastDelta = { dx, dy };
+          frameEl.style.left = `${snap.x}px`;
+          frameEl.style.top = `${snap.y}px`;
+          for (const [id, el] of memberEls) {
+            const o = memberOrigins.get(id)!;
+            el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+            el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+          }
+          drawGuides(snap.guides);
+        };
+
+        const finishCm = (upEv: PointerEvent): void => {
+          if (upEv.pointerId !== pid) return;
+          cleanupListeners();
+          const wasMoved = moved;
+          moved = false;
+          frameEl.classList.remove('is-dragging-freeform');
+          for (const el of memberEls.values()) el.classList.remove('is-dragging-freeform');
+          drawGuides([]);
+          if (!wasMoved) return;
+          armTrailingClickSuppression();
+          onDragStateChange?.(false);
+          const nextPos: Record<string, FreeformPos> = {};
+          for (const [id, o] of memberOrigins) {
+            nextPos[id] = { x: Math.max(16, Math.round(o.x + lastDelta.dx)), y: Math.max(16, Math.round(o.y + lastDelta.dy)) };
+          }
+          knowledgeStore.setPositions(cat.id, nextPos);
+        };
+
+        activeDragCleanup = cleanupListeners;
+        window.addEventListener('pointermove', onCmMove);
+        window.addEventListener('pointerup', finishCm);
+        window.addEventListener('pointercancel', finishCm);
+      });
+      stageEl.appendChild(frameEl);
+
+      if (pendingRenameCommentId && pendingRenameCommentId === cm.id) {
+        onConsumedPendingRename?.();
+        queueMicrotask(() => startInlineRename(frameEl, cm));
+      }
+    }
   }
 
   function renderKnowledgePanel(panelEl: HTMLElement): boolean {
-    // 严格互斥：只要项目节点或时间轴被选中，立即放弃知识库焦点
     if (projectStore.selection.nodeId !== null || projectStore.selection.axisId !== null) {
-      if (knowledgeStore.selectedNodeId !== null) {
+      if (knowledgeStore.selectedNodeId !== null || knowledgeStore.selectedCommentId !== null) {
         knowledgeStore.select(null);
       }
       return false;
     }
 
+    const cat = knowledgeStore.activeCategory();
+
+    // 1. 资料库备注组属性面板
+    const cmId = knowledgeStore.selectedCommentId;
+    if (cmId) {
+      const cm = cat.comments.find((c) => c.id === cmId);
+      if (cm) {
+        const theme = projectStore.viewState.theme;
+        const choices = colorChoicesForTheme(theme);
+        const labels = colorLabelsForTheme(theme);
+
+        const titleInput = h('input', {
+          class: 'input',
+          type: 'text',
+          value: cm.title,
+          placeholder: '备注组标题',
+          oninput: (ev: Event) => {
+            const val = (ev.target as HTMLInputElement).value;
+            knowledgeStore.updateComment(cat.id, cm.id, { title: val });
+            const titleEl = document.querySelector<HTMLElement>(
+              `.freeform-comment[data-comment-id="${cm.id}"] .freeform-comment-title`
+            );
+            if (titleEl) titleEl.textContent = val || '备注';
+          },
+        });
+
+        const swatches = h(
+          'div',
+          { class: 'swatches' },
+          choices.map((val, idx) =>
+            h('button', {
+              class: `swatch${cm.color === val ? ' is-active' : ''}${val ? '' : ' swatch-auto'}`,
+              type: 'button',
+              title: val ? (labels[idx] ?? val) : '默认蓝灰',
+              style: { '--swatch': val || '#64748b' },
+              onclick: () => {
+                knowledgeStore.updateComment(cat.id, cm.id, { color: val });
+                onRefreshWorkbench();
+                onKnowledgeSelectionChanged(null);
+              },
+            })
+          )
+        );
+
+        clear(panelEl);
+        panelEl.appendChild(
+          h('div', { class: 'panel-inner comment-panel' }, [
+            h('div', { class: 'knowledge-panel-badge' }, `资料库 · ${cat.title} · 备注组（${cm.nodeIds.length}）`),
+            h('h2', { class: 'panel-title' }, '编辑资料库备注组'),
+            h('label', { class: 'field' }, [h('span', { class: 'field-label' }, '备注标题'), titleInput]),
+            h('div', { class: 'field' }, [h('span', { class: 'field-label' }, '备注框配色'), swatches]),
+            h('div', { class: 'panel-footer' }, [
+              h(
+                'button',
+                {
+                  class: 'btn',
+                  type: 'button',
+                  onclick: () => {
+                    knowledgeStore.dissolveComment(cat.id, cm.id);
+                    toast.show('已解散备注框（组内资料卡片已保留）');
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  },
+                },
+                '解散备注框（保留卡片）'
+              ),
+              h(
+                'button',
+                {
+                  class: 'btn btn-danger',
+                  type: 'button',
+                  onclick: () => {
+                    knowledgeStore.deleteCommentWithNodes(cat.id, cm.id);
+                    toast.show('已删除备注组及组内资料卡片');
+                    onRefreshWorkbench();
+                    onKnowledgeSelectionChanged(null);
+                  },
+                },
+                '删除备注组及卡片'
+              ),
+            ]),
+          ])
+        );
+        return true;
+      }
+    }
+
+    // 2. 资料库多选卡片汇总面板
+    if (knowledgeStore.selectedNodeIds.length > 1) {
+      const selIds = knowledgeStore.selectedNodeIds;
+      clear(panelEl);
+      panelEl.appendChild(
+        h('div', { class: 'panel-inner knowledge-panel' }, [
+          h('div', { class: 'knowledge-panel-badge' }, `资料库 · ${cat.title}`),
+          h('h2', { class: 'panel-title' }, `已选中 ${selIds.length} 张资料卡片`),
+          h('p', { class: 'panel-hint' }, '可直接拖动整批卡片，或按 C 键聚拢为蓝图备注组。'),
+          h('div', { class: 'knowledge-panel-actions' }, [
+            h(
+              'button',
+              {
+                class: 'btn btn-danger',
+                type: 'button',
+                onclick: () => {
+                  knowledgeStore.deleteNodes(selIds);
+                  onRefreshWorkbench();
+                  onKnowledgeSelectionChanged(null);
+                },
+              },
+              `删除这 ${selIds.length} 张卡片`
+            ),
+          ]),
+        ])
+      );
+      return true;
+    }
+
+    // 3. 单张资料卡片编辑面板
     const nid = knowledgeStore.selectedNodeId;
     if (!nid || !hasOwn(knowledgeStore.data.nodes, nid)) return false;
     const node = knowledgeStore.data.nodes[nid]!;
-    const cat = knowledgeStore.activeCategory();
 
     const titleInput = h('input', {
       class: 'input',
       type: 'text',
       value: node.title,
-      placeholder: '知识卡片标题',
+      placeholder: '资料卡片标题',
       oninput: (ev: Event) => {
         knowledgeStore.setField(nid, 'title', (ev.target as HTMLInputElement).value);
         patchCardDom(nid);
@@ -587,8 +1223,8 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     clear(panelEl);
     panelEl.appendChild(
       h('div', { class: 'panel-inner knowledge-panel' }, [
-        h('div', { class: 'knowledge-panel-badge' }, `知识库 · ${cat.title}`),
-        h('h2', { class: 'panel-title' }, '编辑知识卡片'),
+        h('div', { class: 'knowledge-panel-badge' }, `资料库 · ${cat.title}`),
+        h('h2', { class: 'panel-title' }, '编辑资料卡片'),
         h('label', { class: 'field' }, [h('span', { class: 'field-label' }, '标题'), titleInput]),
         h('label', { class: 'field' }, [h('span', { class: 'field-label' }, '正文'), bodyArea]),
         h('div', { class: 'knowledge-panel-media' }, [
@@ -636,6 +1272,23 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   const adapter: KnowledgeWorkbenchAdapter = {
     getCount: () => knowledgeStore.totalRootCount(),
     getSelectedNodeId: () => knowledgeStore.selectedNodeId,
+    getSelectedNodeIds: () => knowledgeStore.selectedNodeIds,
+    getSelectedCommentId: () => knowledgeStore.selectedCommentId,
+    getActiveCategoryRootIds: () => [...knowledgeStore.activeCategory().rootIds],
+    selectNodes: (ids, primaryId) => {
+      knowledgeStore.selectNodes(ids, primaryId);
+    },
+    selectComment: (commentId) => {
+      knowledgeStore.selectComment(commentId);
+    },
+    openCreateCategoryDialog: () => {
+      void promptCategoryTitle('新建资料库分类', '', '例如：人物设定、灵感碎片、历史资料').then((val) => {
+        if (val) {
+          knowledgeStore.addCategory(val);
+          onRefreshWorkbench();
+        }
+      });
+    },
     renderToolbarExtra,
     renderBoard,
     addNode: (pos) => {
@@ -645,10 +1298,40 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       onKnowledgeSelectionChanged(id);
       return id;
     },
-    autoTidy: (containerWidth) => {
+    createCommentFromSelection: (stageEl, containerWidth) => {
       const cat = knowledgeStore.activeCategory();
-      const cards = cat.rootIds.map((id) => ({ id, width: 190, height: 84 }));
-      knowledgeStore.setPositions(cat.id, computeAutoTidyPositions(cards, containerWidth, 20, 20));
+      const selIds = knowledgeStore.selectedNodeIds.filter((id) => cat.rootIds.includes(id));
+      if (selIds.length === 0) return null;
+      const selSet = new Set(selIds);
+      const allBoxes = measureKnowledgeItems(stageEl);
+      const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
+      const obstacles = [
+        ...allBoxes.filter((b) => !selSet.has(b.id)),
+        ...measureKnowledgeCommentFrames(stageEl),
+      ];
+      const gathered = computeCommentGatherPositions(selectedBoxes, obstacles, containerWidth);
+      projectStore.select(null);
+      return knowledgeStore.createComment(cat.id, selIds, gathered, '备注', '');
+    },
+    dissolveSelectedComment: () => {
+      const cmId = knowledgeStore.selectedCommentId;
+      if (!cmId) return false;
+      return knowledgeStore.dissolveComment(knowledgeStore.activeCategory().id, cmId);
+    },
+    autoTidy: (stageEl, containerWidth) => {
+      const cat = knowledgeStore.activeCategory();
+      const cards = cat.rootIds.map((id) => {
+        const el = stageEl.querySelector<HTMLElement>(`.knowledge-item[data-knowledge-node-id="${id}"]`);
+        return {
+          id,
+          width: el ? Math.max(el.offsetWidth, 140) : 190,
+          height: el ? Math.max(el.offsetHeight, 56) : 84,
+        };
+      });
+      knowledgeStore.setPositions(
+        cat.id,
+        computeAutoTidyWithComments(cards, cat.comments, containerWidth, 24, 20)
+      );
       onRefreshWorkbench();
     },
     onDropFromProject: (nodeIds, pos) => {
@@ -659,6 +1342,8 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   };
 
   function destroy(): void {
+    activeDragCleanup?.();
+    activeDragCleanup = null;
     if (saveTimer !== null) {
       clearTimeout(saveTimer);
       saveTimer = null;

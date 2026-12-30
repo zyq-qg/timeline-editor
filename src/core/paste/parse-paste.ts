@@ -1,7 +1,7 @@
 import type { TimelineStore } from '../store/store.ts';
 
 /** 内部剪贴板写进 text/plain 的标记，用来识别本工具复制的节点 */
-export const NODE_CLIP_PREFIX = 'timeline-edit:node:' as const;
+export const NODE_CLIP_PREFIX = 'timeline-editor:node:' as const;
 
 /** 大纲里允许的列表前缀：- * + 1. 1) 一、等 */
 const BULLET_PREFIX_RE = /^[\s\u3000]*(?:[-*+]|\d+[.)]|[一二三四五六七八九十]+[、.])\s+/;

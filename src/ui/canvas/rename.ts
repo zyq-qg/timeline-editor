@@ -29,8 +29,10 @@ export function createInlineRename(
   let activeFinish: ((save: boolean) => boolean) | null = null;
 
   function findNodeTitleEl(nodeId: string): HTMLElement | null {
-    return canvasEl.querySelector<HTMLElement>(
-      `li.node[data-node-id="${escapeAttrValue(nodeId)}"] > .node-card > .node-title`
+    const sel = `li.node[data-node-id="${escapeAttrValue(nodeId)}"] > .node-card > .node-title`;
+    return (
+      canvasEl.querySelector<HTMLElement>(sel) ??
+      document.querySelector<HTMLElement>(`#unfiled-workbench ${sel}`)
     );
   }
 

@@ -8,6 +8,7 @@ import { emptyProject, findAxis } from './tree.ts';
 import type {
   Asset,
   Axis,
+  FreeformComment,
   FreeformPos,
   LinkRef,
   MediaRef,
@@ -310,7 +311,39 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
         }
       }
 
-      pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos });
+      const unfiledComments: FreeformComment[] = [];
+      if (Array.isArray(rp.unfiledComments)) {
+        const unfiledSet = new Set(unfiled);
+        const claimedByComment = new Set<string>();
+        const seenCommentIds = new Set<string>();
+        for (const rc of rp.unfiledComments) {
+          if (!isPlainObject(rc)) continue;
+          let cid = asString(rc.id, '').trim();
+          if (!cid || cid.startsWith('unfiled:') || seenCommentIds.has(cid)) {
+            cid = uid('cm');
+            while (seenCommentIds.has(cid)) cid = uid('cm');
+          }
+          const memberIds: string[] = [];
+          if (Array.isArray(rc.nodeIds)) {
+            for (const nid of rc.nodeIds) {
+              if (typeof nid === 'string' && unfiledSet.has(nid) && !claimedByComment.has(nid)) {
+                claimedByComment.add(nid);
+                memberIds.push(nid);
+              }
+            }
+          }
+          if (memberIds.length === 0) continue;
+          seenCommentIds.add(cid);
+          unfiledComments.push({
+            id: cid,
+            title: asString(rc.title, '备注'),
+            color: asString(rc.color, ''),
+            nodeIds: memberIds,
+          });
+        }
+      }
+
+      pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos, unfiledComments });
     }
   }
 
@@ -330,6 +363,38 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
       if (isPlainObject(pos) && typeof pos.x === 'number' && Number.isFinite(pos.x) && typeof pos.y === 'number' && Number.isFinite(pos.y)) {
         setOwn(globalUnfiledPos, nid, { x: Math.max(0, Math.round(pos.x)), y: Math.max(0, Math.round(pos.y)) });
       }
+    }
+  }
+
+  const globalUnfiledComments: FreeformComment[] = [];
+  if (Array.isArray(raw.globalUnfiledComments)) {
+    const globalSet = new Set(globalUnfiled);
+    const claimedByComment = new Set<string>();
+    const seenCommentIds = new Set<string>();
+    for (const rc of raw.globalUnfiledComments) {
+      if (!isPlainObject(rc)) continue;
+      let cid = asString(rc.id, '').trim();
+      if (!cid || cid.startsWith('unfiled:') || seenCommentIds.has(cid)) {
+        cid = uid('cm');
+        while (seenCommentIds.has(cid)) cid = uid('cm');
+      }
+      const memberIds: string[] = [];
+      if (Array.isArray(rc.nodeIds)) {
+        for (const nid of rc.nodeIds) {
+          if (typeof nid === 'string' && globalSet.has(nid) && !claimedByComment.has(nid)) {
+            claimedByComment.add(nid);
+            memberIds.push(nid);
+          }
+        }
+      }
+      if (memberIds.length === 0) continue;
+      seenCommentIds.add(cid);
+      globalUnfiledComments.push({
+        id: cid,
+        title: asString(rc.title, '备注'),
+        color: asString(rc.color, ''),
+        nodeIds: memberIds,
+      });
     }
   }
 
@@ -510,6 +575,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
       nodes,
       globalUnfiled,
       globalUnfiledPos,
+      globalUnfiledComments,
     },
     warnings,
   };

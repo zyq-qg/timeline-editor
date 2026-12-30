@@ -755,22 +755,72 @@ button:disabled { cursor: default; opacity: 0.4; }
 
 .unfiled-resizer {
   position: relative;
-  height: 5px;
+  height: 1px;
   flex: none;
   background: var(--line);
   cursor: row-resize;
-  z-index: 10;
-  border-top: 1px solid var(--line-strong);
+  z-index: 12;
+}
+.unfiled-resizer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: -4px;
 }
 .unfiled-resizer:hover,
 .unfiled-resizer:focus-visible,
 body.is-resizing-unfiled .unfiled-resizer {
-  background: #c7d9ee;
+  background: var(--select);
   outline: none;
 }
+
+.unfiled-collapse-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 42px;
+  height: 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  z-index: 2;
+}
+.unfiled-collapse-btn:hover {
+  color: var(--text);
+  border-color: var(--select);
+  background: var(--surface-2);
+}
+.unfiled-collapse-btn:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+
 .workspace-center.is-unfiled-collapsed .unfiled-resizer {
-  height: 1px;
+  height: 0;
   cursor: default;
+}
+.workspace-center.is-unfiled-collapsed .unfiled-resizer::before {
+  display: none;
+}
+.workspace-center.is-unfiled-collapsed .unfiled-collapse-btn {
+  top: 0;
+  left: 50%;
+  transform: translate(-50%, -100%);
+  border-radius: 8px 8px 0 0;
+  border-bottom: 0;
+}
+.workspace-center.is-unfiled-collapsed .unfiled-collapse-btn svg {
+  transform: rotate(180deg);
 }
 body.is-resizing-unfiled {
   cursor: row-resize !important;
@@ -783,12 +833,16 @@ body.is-resizing-unfiled {
   display: flex;
   flex-direction: column;
   background: var(--surface-2);
-  border-top: 1px solid var(--line);
+  border-top: 0;
   min-height: 0;
   position: relative;
 }
 .unfiled-workbench.is-collapsed {
-  height: auto;
+  height: 0 !important;
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  border-top: 0;
 }
 .unfiled-workbench.is-collapsed .unfiled-extra-bar,
 .unfiled-workbench.is-collapsed .unfiled-board {
@@ -848,6 +902,14 @@ body.is-resizing-unfiled {
   overflow: auto;
   position: relative;
 }
+.unfiled-board.is-pan-ready {
+  cursor: grab;
+}
+.unfiled-board.is-panning,
+.unfiled-board.is-panning * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
 .unfiled-stage {
   position: relative;
   min-width: 100%;
@@ -863,7 +925,7 @@ body.is-resizing-unfiled {
   overflow: visible;
 }
 .snap-guide {
-  stroke-width: 1;
+  stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 .snap-guide-align {
@@ -871,12 +933,16 @@ body.is-resizing-unfiled {
 }
 .snap-guide-gap {
   stroke: #3b82f6;
-  stroke-dasharray: 3 2;
+  stroke-dasharray: 4 3;
 }
 .unfiled-item {
   position: absolute;
   z-index: 2;
   cursor: grab;
+  touch-action: none;
+}
+.unfiled-item .node-title {
+  user-select: none;
 }
 .unfiled-item.is-dragging-freeform {
   z-index: 15;
@@ -885,10 +951,110 @@ body.is-resizing-unfiled {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
   border-radius: var(--radius);
 }
+body.is-dragging-freeform,
+body.is-dragging-freeform * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
 .unfiled-item-list {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+/* UE 蓝图风格备注组框 */
+.freeform-comment {
+  --comment-accent: #64748b;
+  position: absolute;
+  z-index: 1;
+  border: 1.5px solid color-mix(in srgb, var(--comment-accent) 62%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--comment-accent) 11%, transparent);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.freeform-comment.is-selected {
+  border-color: var(--select);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--select) 22%, transparent), 0 4px 14px rgba(15, 23, 42, 0.1);
+}
+.freeform-comment.is-drop-into {
+  border-color: var(--select);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--select) 16%, transparent);
+}
+.freeform-comment.is-dragging-freeform {
+  z-index: 12;
+  cursor: grabbing;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+}
+.freeform-comment-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 8.5px 8.5px 0 0;
+  background: color-mix(in srgb, var(--comment-accent) 26%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--comment-accent) 32%, transparent);
+  user-select: none;
+}
+.freeform-comment-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.freeform-comment-input {
+  flex: 1;
+  min-width: 60px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--select);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  outline: none;
+}
+.freeform-comment-count {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+.freeform-comment-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.65;
+}
+.freeform-comment-close:hover {
+  opacity: 1;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 .unfiled-empty {
   padding: 28px 20px;
@@ -1190,7 +1356,9 @@ body.is-resizing-unfiled {
     position: relative;
   }
   .panel-resizer,
-  .panel-collapse-btn {
+  .panel-collapse-btn,
+  .unfiled-resizer,
+  .unfiled-collapse-btn {
     display: none !important;
   }
   .panel {
@@ -1219,6 +1387,8 @@ body.is-resizing-unfiled {
     top: 82px;
     bottom: 52px;
     height: auto !important;
+    overflow: visible;
+    visibility: visible !important;
     z-index: 38;
   }
   body.mobile-view-unfiled .unfiled-workbench .unfiled-extra-bar,
@@ -3457,7 +3627,7 @@ body.has-canvas-grid .canvas {
 
 .unfiled-workbench {
   background: var(--tray-board-bg);
-  border-top: 1px solid var(--line-strong);
+  border-top: 0;
 }
 .unfiled-header,
 .unfiled-extra-bar {
@@ -3608,6 +3778,8 @@ body.has-canvas-grid .canvas {
     position: absolute;
     inset: 0;
     height: auto !important;
+    overflow: visible;
+    visibility: visible !important;
     z-index: 40;
   }
   body.mobile-view-panel .mobile-drawer-backdrop,

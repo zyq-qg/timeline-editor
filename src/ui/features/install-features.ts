@@ -301,14 +301,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     canvasEl: document.getElementById('canvas')!,
     dialog,
     toast,
-    onKnowledgeSelectionChanged: (nodeId) => {
+    menu: controller.menu,
+    onKnowledgeSelectionChanged: (_nodeId) => {
       const panelEl = document.getElementById('panel');
       if (!panelEl) return;
-      if (nodeId) {
-        knowledgeFeature.renderKnowledgePanel(panelEl);
-      } else {
-        controller.panel.render();
-      }
+      if (knowledgeFeature.renderKnowledgePanel(panelEl)) return;
+      controller.panel.render();
     },
     onRefreshWorkbench: () => {
       controller.unfiledWorkbench?.render();
@@ -346,6 +344,18 @@ export function installFeatures(controller: AppController): InstalledFeatures {
             controller.actions.refresh();
           },
         });
+      },
+      onSettingsUpdated: () => {
+        void workspace.readFromRoot().catch(() => {});
+      },
+      onKnowledgeUpdated: () => {
+        void knowledgeFs
+          .load()
+          .then((k) => {
+            knowledgeStore.load(k);
+            controller.unfiledWorkbench?.render();
+          })
+          .catch(() => {});
       },
     });
     const collabModal = createCollabModal({ client: lanClient, dialog, toast });
@@ -667,9 +677,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   let prevAutoSaveOn = true;
 
-  const APPEARANCE_STORAGE_KEY = 'timeline-edit.ui.appearance';
-  const CANVAS_GRID_STORAGE_KEY = 'timeline-edit.ui.canvasGrid';
-  const TOUCH_HINT_STORAGE_KEY = 'timeline-edit.ui.touchHintSeen';
+  const APPEARANCE_STORAGE_KEY = 'timeline-editor.ui.appearance';
+  const CANVAS_GRID_STORAGE_KEY = 'timeline-editor.ui.canvasGrid';
+  const TOUCH_HINT_STORAGE_KEY = 'timeline-editor.ui.touchHintSeen';
 
   function readLocalAppearance(): UiAppearance | null {
     try {

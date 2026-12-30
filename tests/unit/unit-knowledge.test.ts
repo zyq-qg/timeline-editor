@@ -60,4 +60,42 @@ describe('unit-knowledge: 跨项目灵感知识库状态机、分类管理与带
     assert.ok(newProjAssetId && newProjAssetId !== kAssetId);
     assert.equal(bundle.assets[newProjAssetId]?.name, 'ref.png');
   });
+
+  it('资料库分类支持多选与蓝图备注组（创建、序列化往返与解散保留卡片）', () => {
+    const ks = createKnowledgeStore();
+    const catId = ks.activeCategory().id;
+    const k1 = ks.addNode(catId, { x: 40, y: 40 });
+    const k2 = ks.addNode(catId, { x: 400, y: 240 });
+    ks.selectNodes([k1, k2]);
+    assert.deepEqual(ks.selectedNodeIds, [k1, k2]);
+
+    const cmId = ks.createComment(
+      catId,
+      [k1, k2],
+      { [k1]: { x: 60, y: 80 }, [k2]: { x: 260, y: 80 } },
+      '角色关系组',
+      '#8fc7a4'
+    )!;
+    assert.ok(cmId);
+    assert.equal(ks.activeCategory().comments.length, 1);
+
+    const rt = normalizeKnowledgeData(JSON.parse(ks.serialize()));
+    assert.equal(rt.categories[0]?.comments.length, 1);
+    assert.equal(rt.categories[0]?.comments[0]?.title, '角色关系组');
+    assert.deepEqual(rt.categories[0]?.comments[0]?.nodeIds, [k1, k2]);
+
+    assert.equal(ks.dissolveComment(catId, cmId), true);
+    assert.equal(ks.activeCategory().comments.length, 0);
+    assert.equal(ks.activeCategory().rootIds.length, 2, '解散备注框应保留资料卡片');
+
+    // Ctrl 加选与 Shift 范围多选
+    const k3 = ks.addNode(catId, { x: 600, y: 240 });
+    ks.select(k1);
+    assert.deepEqual(ks.selectedNodeIds, [k1]);
+    ks.select(k3, { additive: true });
+    assert.deepEqual(ks.selectedNodeIds, [k1, k3]);
+    ks.select(k1);
+    ks.select(k3, { range: true });
+    assert.deepEqual(ks.selectedNodeIds, [k1, k2, k3]);
+  });
 });

@@ -1,7 +1,9 @@
+import { GLOBAL_UNFILED_ID } from '../constants.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import {
   buildDocOrderMap,
+  containerList,
   findAxis,
   findNode,
   findPage,
@@ -9,7 +11,13 @@ import {
   subtreeIds,
   topmost,
 } from '../model/tree.ts';
-import type { Asset, ClipboardData, ProjectContent, TimelineNode } from '../model/types.ts';
+import type {
+  Asset,
+  ClipboardData,
+  FreeformPos,
+  ProjectContent,
+  TimelineNode,
+} from '../model/types.ts';
 import { linkIsValid } from './links-assets.ts';
 
 function cloneNode(node: TimelineNode): TimelineNode {
@@ -72,6 +80,8 @@ export interface PasteTarget {
   nodeId?: string | null;
   axisId?: string | null;
   pageId?: string | null;
+  containerId?: string | null;
+  dropPos?: FreeformPos | null;
   asChild?: boolean;
 }
 
@@ -151,7 +161,16 @@ export function applyPasteToDraft(
   let insertAt = 0;
   let targetParentNodeId: string | null = null;
 
-  if (target.nodeId && hasOwn(draft.nodes, target.nodeId)) {
+  if (target.containerId) {
+    const cList = containerList(draft, target.containerId);
+    if (cList) {
+      list = cList;
+      insertAt = list.length;
+      if (hasOwn(draft.nodes, target.containerId)) {
+        targetParentNodeId = target.containerId;
+      }
+    }
+  } else if (target.nodeId && hasOwn(draft.nodes, target.nodeId)) {
     if (target.asChild) {
       const parent = draft.nodes[target.nodeId]!;
       list = parent.children;
@@ -200,6 +219,30 @@ export function applyPasteToDraft(
   }
 
   list.splice(insertAt, 0, ...newRoots);
+
+  if (target.containerId && target.dropPos) {
+    if (target.containerId === GLOBAL_UNFILED_ID) {
+      if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+      newRoots.forEach((id, idx) => {
+        setOwn(draft.globalUnfiledPos!, id, {
+          x: Math.max(16, Math.round(target.dropPos!.x + idx * 24)),
+          y: Math.max(16, Math.round(target.dropPos!.y + idx * 24)),
+        });
+      });
+    } else if (target.containerId.startsWith('unfiled:')) {
+      const pageId = target.containerId.slice('unfiled:'.length);
+      const page = findPage(draft, pageId);
+      if (page) {
+        if (!page.unfiledPos) page.unfiledPos = {};
+        newRoots.forEach((id, idx) => {
+          setOwn(page.unfiledPos!, id, {
+            x: Math.max(16, Math.round(target.dropPos!.x + idx * 24)),
+            y: Math.max(16, Math.round(target.dropPos!.y + idx * 24)),
+          });
+        });
+      }
+    }
+  }
 
   return {
     roots: newRoots,

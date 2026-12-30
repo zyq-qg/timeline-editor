@@ -38,7 +38,7 @@ export interface ProjectRegistryApi {
   findByFolderName(folderName: string): Promise<ProjectRegistryEntry | null>;
 }
 
-const DB_NAME = 'timeline-edit-project-registry';
+const DB_NAME = 'timeline-editor-project-registry';
 const DB_VERSION = 1;
 const STORE_ENTRIES = 'entries';
 const STORE_HANDLES = 'handles';

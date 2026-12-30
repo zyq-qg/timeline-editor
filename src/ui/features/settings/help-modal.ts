@@ -28,7 +28,7 @@ export interface HelpModalApi {
   readonly isOpen: boolean;
 }
 
-const LOCAL_SEEN_KEY = 'timeline-edit.help.localSeen';
+const LOCAL_SEEN_KEY = 'timeline-editor.help.localSeen';
 
 function getLocalSeen(): boolean {
   try {
@@ -164,7 +164,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
                 '子节点',
               ]),
             ]),
-            h('div', { class: 'help-map-unfiled' }, '未归类区（有未归类节点时显示在画布底部）'),
+            h('div', { class: 'help-map-unfiled' }, '自由画板（当前页 / 项目全局 / 跨项目资料库，点击底边胶囊展开或收起）'),
           ]),
           h('div', { class: 'help-map-panel' }, [
             h('div', { class: 'help-map-panel-title' }, [badge(4), '属性面板']),

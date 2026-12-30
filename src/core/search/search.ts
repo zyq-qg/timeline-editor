@@ -179,7 +179,7 @@ export function searchNodes(
         ancestors.pop();
         const whereParts =
           axis === null
-            ? [page.title, '未归类', ...ancestors]
+            ? [page.title, '自由画板', ...ancestors]
             : [page.title, ...ancestors];
 
         found.push({
@@ -236,7 +236,7 @@ export function searchNodes(
           fields: hit.fields,
           score: hit.score,
           path,
-          where: ['项目全局游离', ...ancestors].join(' › '),
+          where: ['项目全局自由画板', ...ancestors].join(' › '),
         });
       }
       for (let i = node.children.length - 1; i >= 0; i--) {

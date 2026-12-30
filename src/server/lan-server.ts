@@ -638,6 +638,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           const body = await readJsonBody(req);
           const norm = normalizeAppSettings(body);
           atomicWriteFileSync(settingsPath, JSON.stringify(norm, null, 2));
+          wsHub.broadcast(JSON.stringify({ type: 'settings-updated' }));
           sendJson(res, 200, norm);
           return;
         }
@@ -653,6 +654,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         const data = await readBinaryBody(req);
         const dst = path.join(fontsDir, fileName);
         atomicWriteFileSync(dst, data);
+        wsHub.broadcast(JSON.stringify({ type: 'settings-updated' }));
         sendJson(res, 200, { ok: true, file: fileName, size: data.length });
         return;
       }
@@ -670,12 +672,30 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           return;
         }
         if (req.method === 'GET') {
+          if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) {
+            res.writeHead(404);
+            res.end('Not Found');
+            return;
+          }
+          const stat = fs.statSync(fp);
+          const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, {
+              etag,
+              'cache-control': 'private, max-age=86400, must-revalidate',
+            });
+            res.end();
+            return;
+          }
+          res.setHeader('etag', etag);
+          res.setHeader('cache-control', 'private, max-age=86400, must-revalidate');
           const ext = path.extname(fileName).toLowerCase();
           serveFileWithRange(req, res, fp, MIME_MAP[ext] ?? 'application/octet-stream');
           return;
         }
         if (req.method === 'DELETE') {
           if (fs.existsSync(fp)) fs.unlinkSync(fp);
+          wsHub.broadcast(JSON.stringify({ type: 'settings-updated' }));
           sendJson(res, 200, { ok: true });
           return;
         }
@@ -836,6 +856,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           const body = await readJsonBody(req);
           const norm = normalizeKnowledgeData(body);
           atomicWriteFileSync(knowledgeFile, JSON.stringify(norm, null, 2));
+          wsHub.broadcast(JSON.stringify({ type: 'knowledge-updated' }));
           sendJson(res, 200, norm);
           return;
         }

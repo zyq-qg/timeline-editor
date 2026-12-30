@@ -824,13 +824,13 @@ async function main(): Promise<void> {
         assert.strictEqual(prevented, false);
       });
 
-      await suite.check('粘贴节点标记 timeline-edit:node: 粘为选中节点的子节点', async () => {
+      await suite.check('粘贴节点标记 timeline-editor:node: 粘为选中节点的子节点', async () => {
         const ids = await setupPaste();
         await page.evaluate(`TL.store.select(${JSON.stringify(ids.a)}); return true;`);
         await hlp.press('c', { ctrlKey: true });
 
         await page.evaluate(`TL.store.select(${JSON.stringify(ids.b)}); return true;`);
-        const prevented = await dispatchPasteText(page, `timeline-edit:node:${ids.a}`);
+        const prevented = await dispatchPasteText(page, `timeline-editor:node:${ids.a}`);
         assert.strictEqual(prevented, true);
 
         const r = await page.evaluate<{ kids: string[]; kidTitle: string; toast: string }>(
@@ -976,8 +976,8 @@ async function main(): Promise<void> {
         assert.strictEqual(unfiled.count, 1);
         assert.strictEqual(unfiled.body, '空白画布粘入内容');
         assert.strictEqual(unfiled.sectionVisible, true);
-        assert.strictEqual(unfiled.sectionTitle, '游离工作区');
-        assert.match(unfiled.toast, /未归类/);
+        assert.strictEqual(unfiled.sectionTitle, '自由画板');
+        assert.match(unfiled.toast, /自由画板/);
         assert.strictEqual(unfiled.isWarn, true);
       });
     });
@@ -2022,7 +2022,7 @@ async function main(): Promise<void> {
           innerWidth: number;
           reexpandedWidth: number;
         }>(
-          `localStorage.removeItem('timeline-edit.ui.panelLayout');` +
+          `localStorage.removeItem('timeline-editor.ui.panelLayout');` +
             `const ws = document.getElementById('workspace');` +
             `const resizer = document.getElementById('panel-resizer');` +
             `const toggle = document.getElementById('btn-panel-toggle');` +
@@ -2036,7 +2036,7 @@ async function main(): Promise<void> {
             `resizer.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: startX - 100, clientY: startY }));` +
             `resizer.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: startX - 100, clientY: startY }));` +
             `const draggedWidth = Math.round(panel.getBoundingClientRect().width);` +
-            `const saved = JSON.parse(localStorage.getItem('timeline-edit.ui.panelLayout') || '{}');` +
+            `const saved = JSON.parse(localStorage.getItem('timeline-editor.ui.panelLayout') || '{}');` +
             `resizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));` +
             `const resetWidth = Math.round(panel.getBoundingClientRect().width);` +
             `toggle.click();` +
@@ -2045,7 +2045,7 @@ async function main(): Promise<void> {
             `const btnRect = toggle.getBoundingClientRect();` +
             `toggle.click();` +
             `const reexpandedWidth = Math.round(panel.getBoundingClientRect().width);` +
-            `localStorage.removeItem('timeline-edit.ui.panelLayout');` +
+            `localStorage.removeItem('timeline-editor.ui.panelLayout');` +
             `return {` +
             `  initialWidth,` +
             `  draggedWidth,` +
@@ -2080,7 +2080,7 @@ async function main(): Promise<void> {
 
       await suite.check('状态栏：上下文键帽提示 + 用户自主关闭与重新开启', async () => {
         await tabsPage.evaluate(
-          `localStorage.removeItem('timeline-edit.ui.hideStatusTips');` +
+          `localStorage.removeItem('timeline-editor.ui.hideStatusTips');` +
             `TL.store.reset();` +
             `TL.store.select(null);` +
             `return true;`,
@@ -2122,7 +2122,7 @@ async function main(): Promise<void> {
           `return {` +
             `  helpHidden: document.getElementById('statusbar-help').hidden,` +
             `  showHidden: document.getElementById('btn-status-tips-show').hidden,` +
-            `  stored: localStorage.getItem('timeline-edit.ui.hideStatusTips'),` +
+            `  stored: localStorage.getItem('timeline-editor.ui.hideStatusTips'),` +
             `};`,
         );
         assert.strictEqual(closedState.helpHidden, true);
@@ -2138,7 +2138,7 @@ async function main(): Promise<void> {
           `return {` +
             `  helpHidden: document.getElementById('statusbar-help').hidden,` +
             `  showHidden: document.getElementById('btn-status-tips-show').hidden,` +
-            `  stored: localStorage.getItem('timeline-edit.ui.hideStatusTips'),` +
+            `  stored: localStorage.getItem('timeline-editor.ui.hideStatusTips'),` +
             `};`,
         );
         assert.strictEqual(reopenedState.helpHidden, false);
@@ -2146,7 +2146,7 @@ async function main(): Promise<void> {
         assert.strictEqual(reopenedState.stored, '0');
 
         await tabsPage.evaluate(
-          `localStorage.removeItem('timeline-edit.ui.hideStatusTips');` +
+          `localStorage.removeItem('timeline-editor.ui.hideStatusTips');` +
             `TL.store.reset();` +
             `return true;`,
         );

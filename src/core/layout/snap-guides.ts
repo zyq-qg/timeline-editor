@@ -1,5 +1,11 @@
 import type { FreeformPos } from '../model/types.ts';
 
+export const COMMENT_PAD_X = 16;
+export const COMMENT_PAD_TOP = 40;
+export const COMMENT_PAD_BOTTOM = 16;
+export const COMMENT_INNER_GAP = 18;
+export const COMMENT_MIN_WIDTH = 200;
+
 export interface RectBox {
   id: string;
   x: number;
@@ -194,8 +200,53 @@ export function computeFreeformSnap(
   const guides: SnapGuideLine[] = [];
   const finalX = bestX ? (bestX as AxisCandidate).pos : baseX;
   const finalY = bestY ? (bestY as AxisCandidate).pos : baseY;
-  if (bestX) guides.push((bestX as AxisCandidate).guide);
-  if (bestY) guides.push((bestY as AxisCandidate).guide);
+
+  if (bestX) {
+    const gx = { ...(bestX as AxisCandidate).guide };
+    if (gx.kind === 'align') {
+      let minY = Math.min(gx.from, finalY - 8);
+      let maxY = Math.max(gx.to, finalY + mh + 8);
+      for (const peer of peers) {
+        const pL = peer.x;
+        const pR = peer.x + peer.width;
+        const pCx = peer.x + peer.width / 2;
+        if (
+          Math.abs(pL - gx.coord) <= 1 ||
+          Math.abs(pR - gx.coord) <= 1 ||
+          Math.abs(pCx - gx.coord) <= 1
+        ) {
+          minY = Math.min(minY, peer.y - 8);
+          maxY = Math.max(maxY, peer.y + peer.height + 8);
+        }
+      }
+      gx.from = Math.round(minY);
+      gx.to = Math.round(maxY);
+    }
+    guides.push(gx);
+  }
+  if (bestY) {
+    const gy = { ...(bestY as AxisCandidate).guide };
+    if (gy.kind === 'align') {
+      let minX = Math.min(gy.from, finalX - 8);
+      let maxX = Math.max(gy.to, finalX + mw + 8);
+      for (const peer of peers) {
+        const pT = peer.y;
+        const pB = peer.y + peer.height;
+        const pCy = peer.y + peer.height / 2;
+        if (
+          Math.abs(pT - gy.coord) <= 1 ||
+          Math.abs(pB - gy.coord) <= 1 ||
+          Math.abs(pCy - gy.coord) <= 1
+        ) {
+          minX = Math.min(minX, peer.x - 8);
+          maxX = Math.max(maxX, peer.x + peer.width + 8);
+        }
+      }
+      gy.from = Math.round(minX);
+      gy.to = Math.round(maxX);
+    }
+    guides.push(gy);
+  }
 
   return {
     x: Math.round(finalX),
@@ -204,6 +255,228 @@ export function computeFreeformSnap(
     snappedY: bestY !== null,
     guides,
   };
+}
+
+/** 计算包裹一组画板成员卡片的蓝图备注框外接几何矩形 */
+export function computeCommentBounds(
+  memberBoxes: readonly RectBox[]
+): Omit<RectBox, 'id'> | null {
+  if (memberBoxes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxR = -Infinity;
+  let maxB = -Infinity;
+  for (const b of memberBoxes) {
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.width > maxR) maxR = b.x + b.width;
+    if (b.y + b.height > maxB) maxB = b.y + b.height;
+  }
+  const x = Math.max(8, Math.round(minX - COMMENT_PAD_X));
+  const y = Math.max(8, Math.round(minY - COMMENT_PAD_TOP));
+  const contentW = maxR - minX;
+  const width = Math.max(COMMENT_MIN_WIDTH, Math.round(contentW + COMMENT_PAD_X * 2));
+  const height = Math.round(maxB - minY + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM);
+  return { x, y, width, height };
+}
+
+function rectsOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+  margin = 12
+): boolean {
+  return (
+    a.x < b.x + b.width + margin &&
+    a.x + a.width + margin > b.x &&
+    a.y < b.y + b.height + margin &&
+    a.y + a.height + margin > b.y
+  );
+}
+
+/** 将一组卡片按紧凑流式网格打包成相对偏移量与包裹外框总宽高 */
+function packGroupCards(
+  cards: ReadonlyArray<{ id: string; width: number; height: number }>,
+  maxRowWidth: number,
+  gap = COMMENT_INNER_GAP
+): {
+  offsets: Record<string, FreeformPos>;
+  innerWidth: number;
+  innerHeight: number;
+  frameWidth: number;
+  frameHeight: number;
+} {
+  const offsets: Record<string, FreeformPos> = {};
+  let cx = 0;
+  let cy = 0;
+  let rowH = 0;
+  let maxRight = 0;
+
+  for (const card of cards) {
+    const w = Math.max(120, Math.ceil(card.width || 180));
+    const h = Math.max(48, Math.ceil(card.height || 72));
+    if (cx > 0 && cx + w > maxRowWidth) {
+      cx = 0;
+      cy += rowH + gap;
+      rowH = 0;
+    }
+    offsets[card.id] = { x: cx, y: cy };
+    cx += w + gap;
+    if (cx - gap > maxRight) maxRight = cx - gap;
+    if (h > rowH) rowH = h;
+  }
+
+  const innerWidth = Math.max(120, maxRight);
+  const innerHeight = Math.max(48, cy + rowH);
+  const frameWidth = Math.max(COMMENT_MIN_WIDTH, innerWidth + COMMENT_PAD_X * 2);
+  const frameHeight = innerHeight + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM;
+  return { offsets, innerWidth, innerHeight, frameWidth, frameHeight };
+}
+
+/**
+ * 为多个选中的（可能原本不相邻的）画板节点计算自动聚拢位置：
+ * - 按原阅读顺序（先行带后列）紧密排列成整齐区块；
+ * - 锚点优先取选中群原左上角，若与未选中的障碍物（卡片或其他备注框）重叠则自动寻找最近空位。
+ */
+export function computeCommentGatherPositions(
+  selectedBoxes: readonly RectBox[],
+  obstacleBoxes: readonly RectBox[],
+  containerWidth = 860
+): Record<string, FreeformPos> {
+  if (selectedBoxes.length === 0) return {};
+  const sorted = [...selectedBoxes].sort((a, b) => {
+    if (Math.abs(a.y - b.y) <= 36) return a.x - b.x;
+    return a.y - b.y;
+  });
+
+  const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(sorted.length))));
+  const avgW =
+    sorted.reduce((sum, b) => sum + Math.max(120, b.width || 180), 0) / sorted.length;
+  const idealRowW = Math.min(
+    Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 360),
+    Math.max(360, containerWidth - COMMENT_PAD_X * 2 - 48)
+  );
+  const packed = packGroupCards(sorted, idealRowW, COMMENT_INNER_GAP);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const b of sorted) {
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+  }
+
+  let frameX = Math.max(16, Math.round(minX - COMMENT_PAD_X));
+  let frameY = Math.max(16, Math.round(minY - COMMENT_PAD_TOP));
+
+  const candidate = { x: frameX, y: frameY, width: packed.frameWidth, height: packed.frameHeight };
+  const collides = obstacleBoxes.some((obs) => rectsOverlap(candidate, obs, 14));
+  if (collides) {
+    const free = findNextFreeSlot(
+      obstacleBoxes,
+      packed.frameWidth,
+      packed.frameHeight,
+      Math.max(containerWidth, packed.frameWidth + 40),
+      24,
+      16
+    );
+    frameX = free.x;
+    frameY = free.y;
+  }
+
+  const out: Record<string, FreeformPos> = {};
+  for (const b of sorted) {
+    const rel = packed.offsets[b.id]!;
+    out[b.id] = {
+      x: Math.round(frameX + COMMENT_PAD_X + rel.x),
+      y: Math.round(frameY + COMMENT_PAD_TOP + rel.y),
+    };
+  }
+  return out;
+}
+
+/**
+ * 含备注组的自动整理排布：
+ * - 先在各备注组内部紧凑排布成员卡片，将每个备注组视为不可拆散的整体宏块；
+ * - 再将全部备注组宏块与未分组的独立卡片一起流式排布，输出每张卡片的最终绝对坐标。
+ */
+export function computeAutoTidyWithComments(
+  cards: ReadonlyArray<{ id: string; width: number; height: number }>,
+  comments: ReadonlyArray<{ id: string; nodeIds: readonly string[] }>,
+  containerWidth: number,
+  gap = 24,
+  padding = 20
+): Record<string, FreeformPos> {
+  if (comments.length === 0) {
+    return computeAutoTidyPositions(cards, containerWidth, 20, padding);
+  }
+  const cardById = new Map<string, { id: string; width: number; height: number }>();
+  for (const c of cards) cardById.set(c.id, c);
+
+  interface MacroBlock {
+    id: string;
+    width: number;
+    height: number;
+    kind: 'card' | 'comment';
+    memberOffsets?: Record<string, FreeformPos>;
+  }
+
+  const groupedIds = new Set<string>();
+  const blocks: MacroBlock[] = [];
+  const usableW = Math.max(320, containerWidth - padding * 2);
+
+  for (const cm of comments) {
+    const members: Array<{ id: string; width: number; height: number }> = [];
+    for (const nid of cm.nodeIds) {
+      if (groupedIds.has(nid)) continue;
+      const card = cardById.get(nid);
+      if (card) {
+        groupedIds.add(nid);
+        members.push(card);
+      }
+    }
+    if (members.length === 0) continue;
+    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
+    const avgW = members.reduce((s, m) => s + Math.max(120, m.width || 180), 0) / members.length;
+    const maxInnerW = Math.min(
+      Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 320),
+      Math.max(240, usableW - COMMENT_PAD_X * 2)
+    );
+    const packed = packGroupCards(members, maxInnerW, COMMENT_INNER_GAP);
+    blocks.push({
+      id: cm.id,
+      width: packed.frameWidth,
+      height: packed.frameHeight,
+      kind: 'comment',
+      memberOffsets: packed.offsets,
+    });
+  }
+
+  for (const c of cards) {
+    if (groupedIds.has(c.id)) continue;
+    blocks.push({
+      id: c.id,
+      width: Math.max(120, Math.ceil(c.width || 180)),
+      height: Math.max(48, Math.ceil(c.height || 72)),
+      kind: 'card',
+    });
+  }
+
+  const blockPos = computeAutoTidyPositions(blocks, containerWidth, gap, padding);
+  const out: Record<string, FreeformPos> = {};
+  for (const b of blocks) {
+    const bp = blockPos[b.id]!;
+    if (b.kind === 'card') {
+      out[b.id] = bp;
+    } else if (b.memberOffsets) {
+      for (const nid of Object.keys(b.memberOffsets)) {
+        const rel = b.memberOffsets[nid]!;
+        out[nid] = {
+          x: Math.round(bp.x + COMMENT_PAD_X + rel.x),
+          y: Math.round(bp.y + COMMENT_PAD_TOP + rel.y),
+        };
+      }
+    }
+  }
+  return out;
 }
 
 /** 按实际渲染宽高流式自动排布异形卡片（行高取本行最高卡片高度，绝不重叠） */

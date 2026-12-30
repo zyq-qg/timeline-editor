@@ -5,6 +5,7 @@ import { emptyProject } from '../model/tree.ts';
 import type {
   Asset,
   Axis,
+  FreeformComment,
   LinkRef,
   MediaRef,
   Page,
@@ -211,6 +212,50 @@ function equalLinkArray(a: readonly LinkRef[], b: readonly LinkRef[]): boolean {
   return true;
 }
 
+function equalCommentArray(
+  a: readonly FreeformComment[] | undefined,
+  b: readonly FreeformComment[] | undefined
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  for (let i = 0; i < la.length; i++) {
+    const x = la[i];
+    const y = lb[i];
+    if (!x || !y || x.id !== y.id || x.title !== y.title || x.color !== y.color) return false;
+    if (!equalStringArray(x.nodeIds, y.nodeIds)) return false;
+  }
+  return true;
+}
+
+function mergeCommentsList(
+  localComments: readonly FreeformComment[] | undefined,
+  draftComments: readonly FreeformComment[] | undefined,
+  validRoots: readonly string[]
+): FreeformComment[] {
+  const validSet = new Set(validRoots);
+  const byId = new Map<string, FreeformComment>();
+  for (const cm of localComments ?? []) {
+    byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+  }
+  for (const cm of draftComments ?? []) {
+    byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+  }
+  const claimed = new Set<string>();
+  const out: FreeformComment[] = [];
+  for (const cm of byId.values()) {
+    const nextIds = cm.nodeIds.filter((nid) => {
+      if (!validSet.has(nid) || claimed.has(nid)) return false;
+      claimed.add(nid);
+      return true;
+    });
+    if (nextIds.length > 0) {
+      out.push({ id: cm.id, title: cm.title, color: cm.color, nodeIds: nextIds });
+    }
+  }
+  return out;
+}
+
 /**
  * 判断两份项目内容是否等价。
  * 忽略 meta.createdAt、meta.updatedAt 与 viewState 浏览状态，
@@ -244,6 +289,7 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
 
   // Pages & Axes（顺序敏感）
   if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
+  if (!equalCommentArray(a.globalUnfiledComments, b.globalUnfiledComments)) return false;
   if (a.pages.length !== b.pages.length) return false;
   for (let pi = 0; pi < a.pages.length; pi++) {
     const pa = a.pages[pi];
@@ -251,6 +297,7 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
     if (!pa || !pb) return false;
     if (pa.id !== pb.id || pa.title !== pb.title) return false;
     if (!equalStringArray(pa.unfiled, pb.unfiled)) return false;
+    if (!equalCommentArray(pa.unfiledComments, pb.unfiledComments)) return false;
     if (pa.axes.length !== pb.axes.length) return false;
     for (let ai = 0; ai < pa.axes.length; ai++) {
       const xa = pa.axes[ai];
@@ -1380,7 +1427,7 @@ export function mergeProjects(
   ).filter((nid) => isKept('node', nid));
   repairTreeStructure(pages, nodes, warnings, handledOrphans, globalUnfiled);
 
-  // 合并各页游离坐标与项目全局游离坐标（draft 优先，缺失回退 local）
+  // 合并各页自由画板坐标与蓝图备注组（draft 优先，缺失回退 local）
   for (const pg of pages) {
     const localPg = local.pages.find((p) => p.id === pg.id);
     const draftPg = draft.pages.find((p) => p.id === pg.id);
@@ -1392,6 +1439,7 @@ export function mergeProjects(
       if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
     }
     pg.unfiledPos = mergedPos;
+    pg.unfiledComments = mergeCommentsList(localPg?.unfiledComments, draftPg?.unfiledComments, pg.unfiled);
   }
   const globalUnfiledPos: Record<string, { x: number; y: number }> = {};
   for (const nid of globalUnfiled) {
@@ -1400,6 +1448,11 @@ export function mergeProjects(
       (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : undefined);
     if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
   }
+  const globalUnfiledComments = mergeCommentsList(
+    local.globalUnfiledComments,
+    draft.globalUnfiledComments,
+    globalUnfiled
+  );
 
   // 只保留仍被节点引用的素材（与 store.serialize 剪枝一致）
   const usedAssets = new Set<string>();
@@ -1495,6 +1548,7 @@ export function mergeProjects(
     nodes,
     globalUnfiled,
     globalUnfiledPos,
+    globalUnfiledComments,
   };
 
   const checked = normalizeProject(assembled);

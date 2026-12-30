@@ -13,6 +13,13 @@ export {
   type TopbarPopoversApi,
   type TopbarPopoversOptions,
 } from './topbar-popovers.ts';
+export {
+  createDockResizer,
+  type DockLayoutState,
+  type DockPlacement,
+  type DockResizerApi,
+  type DockResizerOptions,
+} from './dock-resizer.ts';
 export { createPanelResizer, type PanelResizerApi } from './panel-resizer.ts';
 export {
   createUnfiledResizer,

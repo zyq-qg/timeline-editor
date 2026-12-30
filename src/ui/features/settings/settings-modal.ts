@@ -92,6 +92,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   let fontStatusEl: HTMLElement | null = null;
   let uploadBtn: HTMLButtonElement | null = null;
   let uploadInput: HTMLInputElement | null = null;
+  let uploadLocalBtn: HTMLButtonElement | null = null;
+  let uploadLocalInput: HTMLInputElement | null = null;
   let generalStatusEl: HTMLElement | null = null;
   let generalTabEl: HTMLElement | null = null;
 
@@ -538,23 +540,27 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   /* ---------------- 字体分页 ---------------- */
 
   function roleUsesOfFont(fontId: string): string[] {
-    const roles = workspace.getSettings().typography.roles;
-    return TYPOGRAPHY_ROLES.filter((role) => roles[role].fontId === fontId).map(
-      (role) => ROLE_META[role].label
-    );
+    return TYPOGRAPHY_ROLES.filter(
+      (role) => fonts.getEffectiveRoleConfig(role).fontId === fontId
+    ).map((role) => ROLE_META[role].label);
   }
 
   function renderFontList(): void {
     if (!fontListEl) return;
     clear(fontListEl);
 
-    const fontEntries = workspace.getSettings().fonts;
-    if (fontEntries.length === 0) {
+    const sharedEntries = workspace.getSettings().fonts;
+    const localEntries = fonts.localFonts;
+    const allEntries = [
+      ...sharedEntries.map((entry) => ({ entry, isLocal: false })),
+      ...localEntries.map((entry) => ({ entry, isLocal: true })),
+    ];
+    if (allEntries.length === 0) {
       fontListEl.appendChild(
         h(
           'div',
           { class: 'font-empty' },
-          '还没有上传字体。点击「上传字体」添加 woff2 / woff / ttf / otf 文件，字体文件会保存到应用根目录 fonts/，所有项目共用。'
+          '还没有上传字体。点击「上传字体」添加到应用根目录 fonts/（局域网共享），或点击「选择本机字体」仅在当前设备使用（不上传服务端）。'
         )
       );
       return;
@@ -563,11 +569,13 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     const ul = h('ul', { class: 'font-list' });
     const ready = isReady();
 
-    for (const entry of fontEntries) {
+    for (const { entry, isLocal } of allEntries) {
       const st = fonts.getStatus(entry.id);
       const stateText =
         st.state === 'loaded'
-          ? '已加载'
+          ? isLocal
+            ? '仅本机 · 已加载'
+            : '已加载'
           : st.state === 'missing'
             ? `无法加载：${st.error}`
             : '加载中…';
@@ -576,13 +584,14 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       const used = roleUsesOfFont(entry.id);
       const previewFamily =
         st.state === 'loaded' ? `"${fontFamilyOf(entry.id)}", var(--font)` : 'var(--font)';
+      const canEditEntry = isLocal || ready;
 
       const nameInput = h('input', {
         class: 'input font-name-input',
         type: 'text',
         value: entry.name,
         maxlength: '60',
-        disabled: !ready,
+        disabled: !canEditEntry,
         'data-font-rename': entry.id,
         'aria-label': '字体显示名称',
         title: '修改显示名称后按回车或点别处保存',
@@ -627,15 +636,17 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         {
           class: 'btn btn-small btn-danger',
           type: 'button',
-          disabled: !ready,
+          disabled: !canEditEntry,
           'data-font-delete': entry.id,
-          title: '从应用根目录 fonts/ 删除这个字体文件',
+          title: isLocal ? '仅从当前浏览器移除此本机字体缓存' : '从应用根目录 fonts/ 删除这个字体文件',
           onClick: () => {
             void dialog
               .confirm({
-                title: '删除字体',
-                message: `删除字体「${entry.name}」？\n字体文件会从应用根目录 fonts/ 移除；正在使用它的排版角色会回退到默认系统字体（保留字号、字重与行高）。`,
-                okLabel: '删除',
+                title: isLocal ? '移除本机字体' : '删除字体',
+                message: isLocal
+                  ? `移除本机字体「${entry.name}」？\n仅清理当前浏览器缓存，不会影响你磁盘上的原字体文件。`
+                  : `删除字体「${entry.name}」？\n字体文件会从应用根目录 fonts/ 移除；正在使用它的排版角色会回退到默认系统字体（保留字号、字重与行高）。`,
+                okLabel: isLocal ? '移除' : '删除',
                 cancelLabel: '取消',
                 danger: true,
               })
@@ -646,16 +657,16 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
                   setFontStatus('未授权访问应用根目录，修改未保存', 'error');
                   return;
                 }
-                setFontStatus(`已删除字体「${entry.name}」`, 'ok');
+                setFontStatus(`已${isLocal ? '移除本机' : '删除'}字体「${entry.name}」`, 'ok');
                 renderFontsAll();
               });
           },
         },
-        '删除'
+        isLocal ? '移除' : '删除'
       );
 
       ul.appendChild(
-        h('li', { class: 'font-item', 'data-font-id': entry.id }, [
+        h('li', { class: `font-item${isLocal ? ' is-local-font' : ''}`, 'data-font-id': entry.id }, [
           h('div', { class: 'font-item-main' }, [
             h('div', { class: 'font-preview-line', style: { fontFamily: previewFamily } }, '时间轴 Aa 123'),
             h('div', { class: 'font-name-row' }, [
@@ -670,7 +681,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
               ),
             ]),
             h('div', { class: 'font-meta' }, [
-              `${entry.file} · ${entry.format.toUpperCase()} · ${formatFontBytes(entry.size)}`,
+              `${entry.file} · ${entry.format.toUpperCase()} · ${formatFontBytes(entry.size)}${isLocal ? ' · 仅当前设备' : ''}`,
               used.length > 0 ? h('span', { class: 'font-used' }, `使用中：${used.join(' / ')}`) : null,
             ]),
           ]),
@@ -704,19 +715,20 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     clear(fontRolesEl);
 
     const currentSettings = workspace.getSettings();
-    const roles = currentSettings.typography.roles;
     const fontEntries = currentSettings.fonts;
+    const localEntries = fonts.localFonts;
     const ready = isReady();
+    const canPickFont = ready || localEntries.length > 0;
 
     for (const role of TYPOGRAPHY_ROLES) {
-      const cfg = roles[role] ?? DEFAULT_TYPOGRAPHY[role];
+      const cfg = fonts.getEffectiveRoleConfig(role);
       const meta = ROLE_META[role];
 
       const fontSelect = h(
         'select',
         {
           class: 'select typo-input',
-          disabled: !ready,
+          disabled: !canPickFont,
           'data-role-font': role,
           onChange: (ev: Event) => {
             const select = ev.currentTarget as HTMLSelectElement;
@@ -726,7 +738,13 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
                 refreshFontsAfterRoleChange();
                 return;
               }
-              setFontStatus(`已保存排版设置：${meta.label}字体`, 'ok');
+              const isLocal = fonts.isLocalFont(select.value);
+              setFontStatus(
+                isLocal
+                  ? `已为当前设备应用本机字体（${meta.label}，未上传服务端）`
+                  : `已保存排版设置：${meta.label}字体`,
+                'ok'
+              );
               refreshFontsAfterRoleChange();
             });
           },
@@ -736,6 +754,11 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
           ...fontEntries.map((f) => {
             const st = fonts.getStatus(f.id);
             const suffix = st.state === 'missing' ? '（无法加载）' : '';
+            return h('option', { value: f.id }, f.name + suffix);
+          }),
+          ...localEntries.map((f) => {
+            const st = fonts.getStatus(f.id);
+            const suffix = st.state === 'missing' ? '（本机·无法加载）' : '（本机）';
             return h('option', { value: f.id }, f.name + suffix);
           }),
         ]
@@ -927,6 +950,34 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     renderFontsAll();
   }
 
+  async function handleLocalFontFiles(files: readonly File[]): Promise<void> {
+    if (files.length === 0) return;
+    setFontStatus('正在加载本机字体（仅当前设备，不上传服务端）…');
+    const res = await fonts.uploadLocalFiles(files);
+    const parts: string[] = [];
+    if (res.added.length > 0) {
+      parts.push(`已载入 ${res.added.length} 个本机字体：${res.added.map((f) => f.name).join('、')}`);
+    }
+    if (res.skipped.length > 0) {
+      parts.push(
+        `跳过 ${res.skipped.length} 个（${res.skipped.map((x) => `${x.name}：${x.reason}`).join('；')}）`
+      );
+    }
+    if (res.errors.length > 0) {
+      parts.push(
+        `失败 ${res.errors.length} 个（${res.errors.map((x) => `${x.name}：${x.reason}`).join('；')}）`
+      );
+    }
+    const kind = res.errors.length > 0 ? 'error' : res.skipped.length > 0 ? 'warn' : 'ok';
+    setFontStatus(parts.join('；') || '没有可加载的本机字体', kind);
+    if (res.added.length > 0) {
+      toast.show(`已载入 ${res.added.length} 个本机字体（仅当前设备生效）`, {
+        kind: res.skipped.length > 0 || res.errors.length > 0 ? 'warn' : 'info',
+      });
+    }
+    renderFontsAll();
+  }
+
   function buildFontsTab(): HTMLElement {
     uploadInput = h('input', {
       type: 'file',
@@ -942,6 +993,21 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       },
     }) as HTMLInputElement;
     uploadInput.style.display = 'none';
+
+    uploadLocalInput = h('input', {
+      type: 'file',
+      class: 'font-upload-local-input',
+      multiple: true,
+      accept: '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf',
+      'aria-label': '选择本机字体文件（仅当前设备）',
+      onChange: (ev: Event) => {
+        const input = ev.currentTarget as HTMLInputElement;
+        const files = Array.from(input.files ?? []);
+        input.value = '';
+        void handleLocalFontFiles(files);
+      },
+    }) as HTMLInputElement;
+    uploadLocalInput.style.display = 'none';
 
     uploadBtn = h(
       'button',
@@ -964,6 +1030,20 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         },
       },
       '上传字体'
+    ) as HTMLButtonElement;
+
+    uploadLocalBtn = h(
+      'button',
+      {
+        class: 'btn',
+        type: 'button',
+        'data-action': 'font-upload-local',
+        title: '直接选择当前设备的本地字体文件，仅在本机浏览器生效，绝不上传至服务端',
+        onClick: () => {
+          uploadLocalInput?.click();
+        },
+      },
+      '选择本机字体'
     ) as HTMLButtonElement;
 
     fontStatusEl = h('div', { class: 'font-status', role: 'status', 'aria-live': 'polite' });
@@ -1004,12 +1084,12 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       h(
         'p',
         { class: 'dialog-hint settings-lead' },
-        '字体库属于整个应用：字体文件保存在应用根目录 fonts/，清单与排版设置写入 settings.json，不进入任何项目文件夹；换机或分享项目时缺字体则回退默认系统字体。'
+        '「上传字体」保存到应用根目录 fonts/（局域网多设备自动共享并带缓存）；远程设备也可点「选择本机字体」选用当前设备本地字体，仅在本机生效、不上传服务端。'
       ),
       h('section', { class: 'font-section' }, [
         h('div', { class: 'font-section-head' }, [
           h('h3', { class: 'font-section-title' }, '全局字体库'),
-          h('div', { class: 'font-section-actions' }, [uploadBtn, uploadInput]),
+          h('div', { class: 'font-section-actions' }, [uploadLocalBtn, uploadLocalInput, uploadBtn, uploadInput]),
         ]),
         fontListEl,
       ]),
@@ -1375,6 +1455,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     fontStatusEl = null;
     uploadBtn = null;
     uploadInput = null;
+    uploadLocalBtn = null;
+    uploadLocalInput = null;
     generalStatusEl = null;
     generalTabEl = null;
 
@@ -1428,6 +1510,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     fontStatusEl = null;
     uploadBtn = null;
     uploadInput = null;
+    uploadLocalBtn = null;
+    uploadLocalInput = null;
     generalStatusEl = null;
     generalTabEl = null;
     unsubWorkspace?.();

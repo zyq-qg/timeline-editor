@@ -1,4 +1,4 @@
-export const FORMAT = 'timeline-edit' as const;
+export const FORMAT = 'timeline-editor' as const;
 export const VERSION = 4 as const;
 
 export const UNDO_LIMIT = 100;
@@ -105,8 +105,8 @@ export const DEFAULT_VIEW_ORIENTATION: ViewOrientation = 'vertical';
 export type AssetMode = 'embed' | 'path';
 export type MediaKind = 'image' | 'video' | 'audio' | 'other';
 
-export const PICKER_ID_PROJECT = 'timeline-edit-project';
-export const PICKER_ID_WORKSPACE = 'timeline-edit-workspace';
+export const PICKER_ID_PROJECT = 'timeline-editor-project';
+export const PICKER_ID_WORKSPACE = 'timeline-editor-workspace';
 
 export const PROJECT_FILE_NAME = 'timeline.json' as const;
 export const PROJECTS_REGISTRY_FILE = 'projects.json' as const;

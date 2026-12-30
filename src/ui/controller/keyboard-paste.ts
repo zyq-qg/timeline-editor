@@ -360,8 +360,8 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
         const msg = await deps.onAction.importMediaFiles(newId, mediaFiles);
         toast.show(
           msg
-            ? `${msg}（已放进「未归类」，拖到时间轴上即可归类）`
-            : '已新建一个未归类节点',
+            ? `${msg}（已放入「自由画板」，拖到时间轴上即可归类）`
+            : '已在自由画板新建节点',
           { kind: 'warn' }
         );
         return true;
@@ -395,8 +395,8 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
       const message = applyTextPasteToNode(newId, classified);
       toast.show(
         message
-          ? `${message}（已放进「未归类」，拖到时间轴上即可归类）`
-          : '已新建一个未归类节点',
+          ? `${message}（已放入「自由画板」，拖到时间轴上即可归类）`
+          : '已在自由画板新建节点',
         { kind: 'warn' }
       );
       return true;

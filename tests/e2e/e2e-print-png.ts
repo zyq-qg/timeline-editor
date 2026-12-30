@@ -597,7 +597,7 @@ try {
           };
         }
         const deepRaw = {
-          format: 'timeline-edit',
+          format: 'timeline-editor',
           version: 4,
           meta: { title: '深链测试', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
           viewState: { view: 'vertical', activePage: 'pg_deep', connector: 'curve', collapsed: {} },

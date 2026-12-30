@@ -15,7 +15,7 @@ import {
 } from './fsio.ts';
 import { isLanServerMode } from './lan-client.ts';
 
-const DB_NAME = 'timeline-edit-knowledge';
+const DB_NAME = 'timeline-editor-knowledge';
 const DB_VERSION = 1;
 const STORE_KV = 'kv';
 const KEY_DATA = 'knowledgeJson';

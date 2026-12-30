@@ -50,8 +50,10 @@ export function createLanClient(opts: {
   onRemoteProject?: () => void;
   onPeerCount?: (count: number) => void;
   onAuthRequired?: () => void;
+  onSettingsUpdated?: () => void;
+  onKnowledgeUpdated?: () => void;
 }): LanClientApi {
-  const { store, onRemoteProject, onPeerCount, onAuthRequired } = opts;
+  const { store, onRemoteProject, onPeerCount, onAuthRequired, onSettingsUpdated, onKnowledgeUpdated } = opts;
 
   let ws: WebSocket | null = null;
   let connected = false;
@@ -216,6 +218,10 @@ export function createLanClient(opts: {
           sessionInfo = { ...sessionInfo, peerCount: msg.peerCount };
           emitInfo();
         }
+      } else if (msg.type === 'settings-updated') {
+        onSettingsUpdated?.();
+      } else if (msg.type === 'knowledge-updated') {
+        onKnowledgeUpdated?.();
       }
     });
 

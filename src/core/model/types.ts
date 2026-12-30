@@ -65,13 +65,23 @@ export interface FreeformPos {
   y: number;
 }
 
+/** 自由画板 / 资料库中的蓝图备注组（将多个顶层画板节点聚拢并视为一组） */
+export interface FreeformComment {
+  id: string;
+  title: string;
+  color: string;
+  nodeIds: string[];
+}
+
 export interface Page {
   id: string;
   title: string;
   axes: Axis[];
   unfiled: string[];
-  /** 当前页游离节点工作区中各顶层节点的 2D 坐标 */
+  /** 当前页自由画板中各顶层节点的 2D 坐标 */
   unfiledPos?: Record<string, FreeformPos>;
+  /** 当前页自由画板中的蓝图备注组 */
+  unfiledComments?: FreeformComment[];
 }
 
 /** 参与撤销栈、脏检查和三方合并的纯内容状态 */
@@ -80,10 +90,12 @@ export interface ProjectContent {
   assets: Record<string, Asset>;
   pages: Page[];
   nodes: Record<string, TimelineNode>;
-  /** 项目全局游离节点（跨页面共享） */
+  /** 项目全局自由画板节点（跨页面共享） */
   globalUnfiled?: string[];
-  /** 项目全局游离节点的 2D 坐标 */
+  /** 项目全局自由画板节点的 2D 坐标 */
   globalUnfiledPos?: Record<string, FreeformPos>;
+  /** 项目全局自由画板的蓝图备注组 */
+  globalUnfiledComments?: FreeformComment[];
 }
 
 /** 完整的 v4 序列化项目结构 */

@@ -156,6 +156,7 @@ export function createAppController(): AppController {
   const workspaceEl = document.getElementById('workspace');
   const workspaceCenterEl = document.getElementById('workspace-center');
   const unfiledResizerEl = document.getElementById('unfiled-resizer');
+  const unfiledToggleBtn = document.getElementById('btn-unfiled-toggle');
   const unfiledWorkbenchEl = document.getElementById('unfiled-workbench');
   const resizerEl = document.getElementById('panel-resizer');
   const panelToggleBtn = document.getElementById('btn-panel-toggle');
@@ -507,6 +508,13 @@ export function createAppController(): AppController {
     renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
     renamePage: (pageId) => tabs.startRename(pageId),
     saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId),
+    createUnfiledCommentFromSelection: () => {
+      unfiledWorkbench?.createCommentFromSelection();
+    },
+    findCommentContainingNode: (nodeId) => unfiledWorkbench?.findCommentContainingNode(nodeId) ?? null,
+    removeNodesFromComment: (ids) => {
+      unfiledWorkbench?.removeNodesFromComment(ids);
+    },
   });
 
   // UI 统一动作钩子
@@ -582,7 +590,7 @@ export function createAppController(): AppController {
       : null;
   unfiledResizer =
     workspaceCenterEl && unfiledResizerEl && unfiledWorkbenchEl
-      ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledWorkbenchEl)
+      ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledToggleBtn, unfiledWorkbenchEl)
       : null;
   searchModal = createSearchModal(store, (nodeId) => {
     if (!gotoNode(store, canvasView, nodeId)) {
@@ -598,9 +606,19 @@ export function createAppController(): AppController {
     hooks,
     externalDnd: {
       onExternalDragOver: (clientX, clientY) => {
-        if (!unfiledWorkbenchEl || !unfiledWorkbench) return false;
+        if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
+        const collapsed = Boolean(unfiledResizer?.getState().collapsed);
         const rect = unfiledWorkbenchEl.getBoundingClientRect();
-        const over = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+        const centerRect = workspaceCenterEl.getBoundingClientRect();
+        const topEdge = collapsed ? centerRect.bottom - 28 : rect.top;
+        const bottomEdge = collapsed ? centerRect.bottom + 8 : rect.bottom;
+        const leftEdge = collapsed ? centerRect.left : rect.left;
+        const rightEdge = collapsed ? centerRect.right : rect.right;
+        const over =
+          clientX >= leftEdge &&
+          clientX <= rightEdge &&
+          clientY >= topEdge &&
+          clientY <= bottomEdge;
         unfiledWorkbench.setDropHover(over, clientX, clientY);
         return over;
       },
@@ -616,6 +634,13 @@ export function createAppController(): AppController {
       topbarStatus.render(lastInfo);
     },
   });
+  function renderSidePanel(): void {
+    if (!panelEl) return;
+    if (unfiledWorkbench?.renderCommentPanel(panelEl)) return;
+    if (features.renderKnowledgePanel && features.renderKnowledgePanel(panelEl)) return;
+    panel.render();
+  }
+
   unfiledWorkbench = unfiledWorkbenchEl
     ? createUnfiledWorkbench({
         workbenchEl: unfiledWorkbenchEl,
@@ -625,17 +650,24 @@ export function createAppController(): AppController {
         rename: canvasView.rename,
         resizer: unfiledResizer,
         hooks,
-        onCrossDropToCanvas: (nodeId, clientX, clientY) => {
+        menu,
+        dialog,
+        toast,
+        onPanelRefresh: () => {
+          renderSidePanel();
+        },
+        onCrossDropToCanvas: (nodeIds, clientX, clientY) => {
+          if (nodeIds.length === 0) return false;
           const hit = document.elementFromPoint(clientX, clientY);
           const targetNodeEl = hit instanceof Element ? hit.closest<HTMLElement>('li.node[data-node-id]') : null;
           if (targetNodeEl && canvasEl.contains(targetNodeEl)) {
             const targetId = targetNodeEl.dataset.nodeId;
-            if (targetId && targetId !== nodeId) {
+            if (targetId && !nodeIds.includes(targetId)) {
               const loc = store.locate(targetId);
               if (loc) {
                 const containerId = loc.parentId || loc.axisId;
                 if (containerId) {
-                  return store.moveNode(nodeId, containerId, loc.index + 1);
+                  return store.moveNodes(nodeIds, containerId, loc.index + 1);
                 }
               }
             }
@@ -644,7 +676,7 @@ export function createAppController(): AppController {
           const axisId = axisEl?.dataset.axisId || store.activePage().axes[0]?.id;
           if (!axisId) return false;
           const list = store.containerList(axisId);
-          return store.moveNode(nodeId, axisId, list ? list.length : 0);
+          return store.moveNodes(nodeIds, axisId, list ? list.length : 0);
         },
       })
     : null;
@@ -672,6 +704,12 @@ export function createAppController(): AppController {
 
     lastInfo = nextInfo;
 
+    // 仅保存状态标记变更（markSaved / markUnsaved）：只需刷新顶栏与状态栏，绝不重建画布与自由画板 DOM（防自动保存中断拖拽）
+    if (nextInfo.origin === 'io' && nextInfo.transient) {
+      topbarStatus.render(nextInfo);
+      return;
+    }
+
     if (nextInfo.origin === 'panel' && nextInfo.nodeId && nextInfo.field !== 'color') {
       const patched = canvasView.patchNode(nextInfo.nodeId);
       const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
@@ -692,9 +730,7 @@ export function createAppController(): AppController {
       unfiledWorkbench?.syncSelectionClasses();
       topbarStatus.render(nextInfo);
       const snap = focusKeeper.capture();
-      if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
-        panel.render();
-      }
+      renderSidePanel();
       focusKeeper.restore(snap);
       focusKeeper.syncTypingHint();
       if (topbarPopovers.isOpen) {
@@ -710,9 +746,7 @@ export function createAppController(): AppController {
 
     if (nextInfo.origin !== 'panel' || nextInfo.field === 'color') {
       const snap = focusKeeper.capture();
-      if (!(features.renderKnowledgePanel && panelEl && features.renderKnowledgePanel(panelEl))) {
-        panel.render();
-      }
+      renderSidePanel();
       focusKeeper.restore(snap);
     }
 

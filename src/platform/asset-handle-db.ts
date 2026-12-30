@@ -4,7 +4,7 @@
  * IndexedDB 不可用时静默降级为进程内 Map。
  */
 
-const DB_NAME = 'timeline-edit-asset-handles';
+const DB_NAME = 'timeline-editor-asset-handles';
 const DB_VERSION = 1;
 const STORE_NAME = 'handles';
 

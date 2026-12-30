@@ -94,7 +94,7 @@ type DirectoryPickerFn = (opts?: {
 
 const DENIED_SAVE_MESSAGE = '未授权访问应用根目录，修改未保存';
 const CORRUPT_SAVE_MESSAGE = 'settings.json 格式错误，已保留原文件未覆盖，修改未保存';
-const AUTH_SNOOZE_STORAGE_KEY = 'timeline-edit.workspace.snoozeUntil';
+const AUTH_SNOOZE_STORAGE_KEY = 'timeline-editor.workspace.snoozeUntil';
 
 function snoozeDurationMs(policy: AuthPromptPolicy): number {
   if (policy === '24h') return 24 * 60 * 60 * 1000;

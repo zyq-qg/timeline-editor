@@ -45,6 +45,7 @@ import {
 import type {
   ClipboardData,
   EditableNodeField,
+  FreeformComment,
   FreeformPos,
   LinkRef,
   Page,
@@ -136,6 +137,9 @@ function extractContent(project: Project): ProjectContent {
       nodes: structuredClone(project.nodes),
       globalUnfiled: Array.isArray(project.globalUnfiled) ? [...project.globalUnfiled] : [],
       globalUnfiledPos: project.globalUnfiledPos ? structuredClone(project.globalUnfiledPos) : {},
+      globalUnfiledComments: Array.isArray(project.globalUnfiledComments)
+        ? structuredClone(project.globalUnfiledComments)
+        : [],
     },
     true
   );
@@ -194,6 +198,7 @@ export function createStore() {
       nodes: content.nodes,
       globalUnfiled: content.globalUnfiled ?? [],
       globalUnfiledPos: content.globalUnfiledPos ?? {},
+      globalUnfiledComments: content.globalUnfiledComments ?? [],
     };
   }
 
@@ -468,23 +473,54 @@ export function createStore() {
     return nodeId;
   }
 
+  function cleanupCommentsList(
+    comments: FreeformComment[] | undefined,
+    validRoots: ReadonlySet<string>,
+    dead: ReadonlySet<string>
+  ): FreeformComment[] {
+    if (!Array.isArray(comments) || comments.length === 0) return [];
+    const claimed = new Set<string>();
+    const out: FreeformComment[] = [];
+    for (const cm of comments) {
+      const nextIds = cm.nodeIds.filter((nid) => {
+        if (dead.has(nid) || !validRoots.has(nid) || claimed.has(nid)) return false;
+        claimed.add(nid);
+        return true;
+      });
+      if (nextIds.length > 0) {
+        cm.nodeIds = nextIds;
+        out.push(cm);
+      }
+    }
+    return out;
+  }
+
   function cleanupPosMaps(draft: ProjectContent, removedIds: Iterable<string>): void {
     const dead = new Set(removedIds);
     for (const p of draft.pages) {
-      if (!p.unfiledPos) continue;
-      for (const id of Object.keys(p.unfiledPos)) {
-        if (dead.has(id) || !p.unfiled.includes(id)) {
-          delete p.unfiledPos[id];
+      const pSet = new Set(p.unfiled);
+      if (p.unfiledPos) {
+        for (const id of Object.keys(p.unfiledPos)) {
+          if (dead.has(id) || !pSet.has(id)) {
+            delete p.unfiledPos[id];
+          }
         }
       }
+      if (p.unfiledComments) {
+        p.unfiledComments = cleanupCommentsList(p.unfiledComments, pSet, dead);
+      }
     }
+    const gList = draft.globalUnfiled ?? [];
+    const gSet = new Set(gList);
     if (draft.globalUnfiledPos) {
-      const gList = draft.globalUnfiled ?? [];
       for (const id of Object.keys(draft.globalUnfiledPos)) {
-        if (dead.has(id) || !gList.includes(id)) {
+        if (dead.has(id) || !gSet.has(id)) {
           delete draft.globalUnfiledPos[id];
         }
       }
+    }
+    if (draft.globalUnfiledComments) {
+      draft.globalUnfiledComments = cleanupCommentsList(draft.globalUnfiledComments, gSet, dead);
     }
   }
 
@@ -544,6 +580,169 @@ export function createStore() {
     );
     emitFocusNodeAsync(nodeId);
     return nodeId;
+  }
+
+  function resolveScopeCommentsMut(
+    draft: ProjectContent,
+    targetContainerId: string
+  ): { roots: string[]; posMap: Record<string, FreeformPos>; comments: FreeformComment[] } | null {
+    if (targetContainerId === GLOBAL_UNFILED_ID) {
+      if (!draft.globalUnfiled) draft.globalUnfiled = [];
+      if (!draft.globalUnfiledPos) draft.globalUnfiledPos = {};
+      if (!draft.globalUnfiledComments) draft.globalUnfiledComments = [];
+      return {
+        roots: draft.globalUnfiled,
+        posMap: draft.globalUnfiledPos,
+        comments: draft.globalUnfiledComments,
+      };
+    }
+    if (targetContainerId.startsWith('unfiled:')) {
+      const pageId = targetContainerId.slice('unfiled:'.length);
+      const page = findPage(draft, pageId);
+      if (!page) return null;
+      if (!page.unfiledPos) page.unfiledPos = {};
+      if (!page.unfiledComments) page.unfiledComments = [];
+      return {
+        roots: page.unfiled,
+        posMap: page.unfiledPos,
+        comments: page.unfiledComments,
+      };
+    }
+    return null;
+  }
+
+  function createUnfiledComment(
+    targetContainerId: string,
+    nodeIds: readonly string[],
+    positions?: Readonly<Record<string, FreeformPos>>,
+    title = '备注',
+    color = ''
+  ): string | null {
+    const uniqueInput = Array.from(new Set(nodeIds));
+    if (uniqueInput.length === 0) return null;
+    const commentId = uid('cm');
+    let created = false;
+    commit('添加备注组', (draft) => {
+      const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+      if (!scopeObj) return;
+      const allowed = new Set(scopeObj.roots);
+      const validIds = uniqueInput.filter((id) => allowed.has(id));
+      if (validIds.length === 0) return;
+
+      const movingSet = new Set(validIds);
+      // 先从旧备注组中解绑，并自动清理变空的旧组
+      for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
+        const cm = scopeObj.comments[i]!;
+        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+        if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+      }
+
+      if (positions) {
+        for (const id of Object.keys(positions)) {
+          if (!hasOwn(positions, id) || !allowed.has(id)) continue;
+          const p = positions[id]!;
+          setOwn(scopeObj.posMap, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y)),
+          });
+        }
+      }
+
+      scopeObj.comments.push({
+        id: commentId,
+        title: title.trim() || '备注',
+        color,
+        nodeIds: validIds,
+      });
+      created = true;
+    });
+    return created ? commentId : null;
+  }
+
+  function updateUnfiledComment(
+    targetContainerId: string,
+    commentId: string,
+    patch: { title?: string; color?: string },
+    origin: StoreChangeInfo['origin'] = 'action'
+  ): boolean {
+    return commit(
+      patch.color !== undefined && patch.title === undefined ? '修改备注配色' : '修改备注标题',
+      (draft) => {
+        const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+        if (!scopeObj) return;
+        const target = scopeObj.comments.find((c) => c.id === commentId);
+        if (!target) return;
+        if (patch.title !== undefined) target.title = patch.title;
+        if (patch.color !== undefined) target.color = patch.color;
+      },
+      {
+        coalesce: patch.title !== undefined ? `comment-title:${commentId}` : null,
+        origin,
+      }
+    );
+  }
+
+  function dissolveUnfiledComment(targetContainerId: string, commentId: string): boolean {
+    return commit('解散备注框', (draft) => {
+      const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+      if (!scopeObj) return;
+      const idx = scopeObj.comments.findIndex((c) => c.id === commentId);
+      if (idx >= 0) scopeObj.comments.splice(idx, 1);
+    });
+  }
+
+  function deleteUnfiledCommentWithNodes(targetContainerId: string, commentId: string): number {
+    const comments =
+      targetContainerId === GLOBAL_UNFILED_ID
+        ? (content.globalUnfiledComments ?? [])
+        : targetContainerId.startsWith('unfiled:')
+          ? (findPage(content, targetContainerId.slice('unfiled:'.length))?.unfiledComments ?? [])
+          : [];
+    const target = comments.find((c) => c.id === commentId);
+    if (!target) return 0;
+    const memberIds = [...target.nodeIds];
+    let removedCount = 0;
+    batch('删除备注组及节点', () => {
+      if (memberIds.length > 0) {
+        removedCount = deleteNodes(memberIds);
+      }
+      dissolveUnfiledComment(targetContainerId, commentId);
+    });
+    return removedCount;
+  }
+
+  function setUnfiledCommentMembership(
+    targetContainerId: string,
+    nodeIds: readonly string[],
+    targetCommentId: string | null
+  ): boolean {
+    const uniqueInput = Array.from(new Set(nodeIds));
+    if (uniqueInput.length === 0) return false;
+    return commit(targetCommentId ? '加入备注组' : '移出备注组', (draft) => {
+      const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+      if (!scopeObj) return;
+      const allowed = new Set(scopeObj.roots);
+      const validIds = uniqueInput.filter((id) => allowed.has(id));
+      if (validIds.length === 0) return;
+
+      const movingSet = new Set(validIds);
+      const targetCm = targetCommentId
+        ? scopeObj.comments.find((c) => c.id === targetCommentId)
+        : null;
+      if (targetCommentId && !targetCm) return;
+
+      for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
+        const cm = scopeObj.comments[i]!;
+        if (targetCm && cm.id === targetCm.id) continue;
+        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
+        if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+      }
+      if (targetCm) {
+        for (const id of validIds) {
+          if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
+        }
+      }
+    });
   }
 
   function setUnfiledPositions(
@@ -1101,12 +1300,19 @@ export function createStore() {
         }
       } else if (opts?.range && selection.nodeId && hasOwn(content.nodes, selection.nodeId)) {
         const order = pageOrder(content, activePage().id);
-        const a = order.indexOf(selection.nodeId);
-        const b = order.indexOf(nodeId);
+        let a = order.indexOf(selection.nodeId);
+        let b = order.indexOf(nodeId);
+        let targetList: readonly string[] = order;
+        if (a < 0 || b < 0) {
+          const gList = content.globalUnfiled ?? [];
+          a = gList.indexOf(selection.nodeId);
+          b = gList.indexOf(nodeId);
+          targetList = gList;
+        }
         if (a >= 0 && b >= 0) {
           const min = Math.min(a, b);
           const max = Math.max(a, b);
-          selection.nodeIds = order.slice(min, max + 1);
+          selection.nodeIds = targetList.slice(min, max + 1);
           selection.nodeId = nodeId;
         } else {
           selectSingleNodeInternal(nodeId);
@@ -1248,6 +1454,7 @@ export function createStore() {
       nodes: content.nodes,
       globalUnfiled: content.globalUnfiled ?? [],
       globalUnfiledPos: content.globalUnfiledPos ?? {},
+      globalUnfiledComments: content.globalUnfiledComments ?? [],
     };
     return JSON.stringify(snapshot, null, 2);
   }
@@ -1301,7 +1508,7 @@ export function createStore() {
     lastSavedAt = whenIso || new Date().toISOString();
     lastSavedKind = kind;
     lastCoalesceKey = null;
-    emit({ label: '已保存', origin: 'io' });
+    emit({ label: '已保存', origin: 'io', transient: true });
   }
 
   function markUnsaved(): void {
@@ -1309,7 +1516,7 @@ export function createStore() {
     lastSavedAt = '';
     lastSavedKind = '';
     lastCoalesceKey = null;
-    emit({ label: '', origin: 'io' });
+    emit({ label: '', origin: 'io', transient: true });
   }
 
   function subscribe(fn: (info: StoreChangeInfo) => void): () => void {
@@ -1380,6 +1587,11 @@ export function createStore() {
     addUnfiled,
     addGlobalUnfiled,
     setUnfiledPositions,
+    createUnfiledComment,
+    updateUnfiledComment,
+    dissolveUnfiledComment,
+    deleteUnfiledCommentWithNodes,
+    setUnfiledCommentMembership,
     deleteNodes,
     deleteNode,
     moveNodes,
