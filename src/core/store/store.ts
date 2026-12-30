@@ -19,7 +19,8 @@ import { bus } from '../utils/bus.ts';
 import { connectorStyle, nodeThemeId, viewOrientation } from '../utils/color.ts';
 import { hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
-import { normalizeProject } from '../model/schema.ts';
+import { normalizeProject, sanitizeCommentsForest } from '../model/schema.ts';
+import { analyzeCommentForest } from '../layout/snap-guides.ts';
 import { sanitizeWebTarget } from '../markdown/escape.ts';
 import {
   assetUsage,
@@ -44,6 +45,7 @@ import {
 } from '../model/tree.ts';
 import type {
   ClipboardData,
+  CreateCommentOptions,
   EditableNodeField,
   FreeformComment,
   FreeformPos,
@@ -51,6 +53,7 @@ import type {
   Page,
   Project,
   ProjectContent,
+  ReparentFreeformItemsOptions,
   SelectionState,
   StoreChangeInfo,
   TimelineNode,
@@ -479,20 +482,11 @@ export function createStore() {
     dead: ReadonlySet<string>
   ): FreeformComment[] {
     if (!Array.isArray(comments) || comments.length === 0) return [];
-    const claimed = new Set<string>();
-    const out: FreeformComment[] = [];
-    for (const cm of comments) {
-      const nextIds = cm.nodeIds.filter((nid) => {
-        if (dead.has(nid) || !validRoots.has(nid) || claimed.has(nid)) return false;
-        claimed.add(nid);
-        return true;
-      });
-      if (nextIds.length > 0) {
-        cm.nodeIds = nextIds;
-        out.push(cm);
-      }
+    const survivingNodes = new Set<string>();
+    for (const id of validRoots) {
+      if (!dead.has(id)) survivingNodes.add(id);
     }
-    return out;
+    return sanitizeCommentsForest(comments, survivingNodes);
   }
 
   function cleanupPosMaps(draft: ProjectContent, removedIds: Iterable<string>): void {
@@ -611,30 +605,66 @@ export function createStore() {
     return null;
   }
 
+  function replaceScopeComments(
+    draft: ProjectContent,
+    targetContainerId: string,
+    nextComments: FreeformComment[]
+  ): void {
+    if (targetContainerId === GLOBAL_UNFILED_ID) {
+      draft.globalUnfiledComments = nextComments;
+    } else if (targetContainerId.startsWith('unfiled:')) {
+      const page = findPage(draft, targetContainerId.slice('unfiled:'.length));
+      if (page) page.unfiledComments = nextComments;
+    }
+  }
+
   function createUnfiledComment(
     targetContainerId: string,
     nodeIds: readonly string[],
     positions?: Readonly<Record<string, FreeformPos>>,
     title = '备注',
-    color = ''
+    color = '',
+    opts?: CreateCommentOptions
   ): string | null {
-    const uniqueInput = Array.from(new Set(nodeIds));
-    if (uniqueInput.length === 0) return null;
+    const uniqueNodes = Array.from(new Set(nodeIds));
+    const uniqueChildComments = Array.from(new Set(opts?.childCommentIds ?? []));
+    if (uniqueNodes.length === 0 && uniqueChildComments.length === 0) return null;
     const commentId = uid('cm');
     let created = false;
-    commit('添加备注组', (draft) => {
+    const label = opts?.dissolveCommentIds?.length
+      ? '重新组合并备注'
+      : uniqueChildComments.length > 0
+        ? '添加外层备注组'
+        : '添加备注组';
+    commit(label, (draft) => {
       const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
       if (!scopeObj) return;
       const allowed = new Set(scopeObj.roots);
-      const validIds = uniqueInput.filter((id) => allowed.has(id));
-      if (validIds.length === 0) return;
+      const validIds = uniqueNodes.filter((id) => allowed.has(id));
+      const dissolveSet = new Set(opts?.dissolveCommentIds ?? []);
+      const existingIds = new Set(scopeObj.comments.map((c) => c.id));
+      const validChildren = uniqueChildComments.filter(
+        (cid) => existingIds.has(cid) && !dissolveSet.has(cid) && cid !== commentId
+      );
+      if (validIds.length === 0 && validChildren.length === 0) return;
 
-      const movingSet = new Set(validIds);
-      // 先从旧备注组中解绑，并自动清理变空的旧组
+      const movingNodes = new Set(validIds);
+      const movingChildren = new Set(validChildren);
+
+      // 移除被解散的旧备注组，并从原父备注组剥离即将转移的直属节点与子组
       for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
         const cm = scopeObj.comments[i]!;
-        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-        if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+        if (dissolveSet.has(cm.id)) {
+          scopeObj.comments.splice(i, 1);
+          continue;
+        }
+        cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+        if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+          cm.childCommentIds = cm.childCommentIds.filter(
+            (cid) => !movingChildren.has(cid) && !dissolveSet.has(cid)
+          );
+          if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+        }
       }
 
       if (positions) {
@@ -648,13 +678,28 @@ export function createStore() {
         }
       }
 
-      scopeObj.comments.push({
+      const newComment: FreeformComment = {
         id: commentId,
         title: title.trim() || '备注',
         color,
         nodeIds: validIds,
-      });
-      created = true;
+        ...(validChildren.length > 0 ? { childCommentIds: validChildren } : {}),
+      };
+      scopeObj.comments.push(newComment);
+
+      if (opts?.parentCommentId) {
+        const parentCm = scopeObj.comments.find((c) => c.id === opts.parentCommentId);
+        if (parentCm && parentCm.id !== commentId) {
+          if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+          if (!parentCm.childCommentIds.includes(commentId)) {
+            parentCm.childCommentIds.push(commentId);
+          }
+        }
+      }
+
+      const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+      replaceScopeComments(draft, targetContainerId, sanitized);
+      created = sanitized.some((c) => c.id === commentId);
     });
     return created ? commentId : null;
   }
@@ -682,13 +727,56 @@ export function createStore() {
     );
   }
 
-  function dissolveUnfiledComment(targetContainerId: string, commentId: string): boolean {
+  function dissolveUnfiledComments(
+    targetContainerId: string,
+    commentIds: readonly string[]
+  ): boolean {
+    const uniqueTargets = Array.from(new Set(commentIds));
+    if (uniqueTargets.length === 0) return false;
     return commit('解散备注框', (draft) => {
       const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
       if (!scopeObj) return;
-      const idx = scopeObj.comments.findIndex((c) => c.id === commentId);
-      if (idx >= 0) scopeObj.comments.splice(idx, 1);
+      const targetSet = new Set(uniqueTargets);
+      const allowed = new Set(scopeObj.roots);
+
+      // 自内向外（postOrder）逐个解散，将其直属节点与子组平滑提升给父备注组（若父组也待解散，链式继续提升）
+      const forest = analyzeCommentForest(scopeObj.comments);
+      for (const cid of forest.postOrderIds) {
+        if (!targetSet.has(cid)) continue;
+        const idx = scopeObj.comments.findIndex((c) => c.id === cid);
+        if (idx < 0) continue;
+        const cm = scopeObj.comments[idx]!;
+        const parentId = forest.parentOfComment.get(cid);
+        if (parentId) {
+          const parentCm = scopeObj.comments.find((c) => c.id === parentId);
+          if (parentCm) {
+            if (parentCm.childCommentIds) {
+              parentCm.childCommentIds = parentCm.childCommentIds.filter((x) => x !== cid);
+            }
+            for (const nid of cm.nodeIds) {
+              if (!parentCm.nodeIds.includes(nid)) parentCm.nodeIds.push(nid);
+            }
+            if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+              if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+              for (const subId of cm.childCommentIds) {
+                if (!parentCm.childCommentIds.includes(subId)) parentCm.childCommentIds.push(subId);
+              }
+            }
+            if (parentCm.childCommentIds && parentCm.childCommentIds.length === 0) {
+              delete parentCm.childCommentIds;
+            }
+          }
+        }
+        scopeObj.comments.splice(idx, 1);
+      }
+
+      const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+      replaceScopeComments(draft, targetContainerId, sanitized);
     });
+  }
+
+  function dissolveUnfiledComment(targetContainerId: string, commentId: string): boolean {
+    return dissolveUnfiledComments(targetContainerId, [commentId]);
   }
 
   function deleteUnfiledCommentWithNodes(targetContainerId: string, commentId: string): number {
@@ -698,17 +786,91 @@ export function createStore() {
         : targetContainerId.startsWith('unfiled:')
           ? (findPage(content, targetContainerId.slice('unfiled:'.length))?.unfiledComments ?? [])
           : [];
-    const target = comments.find((c) => c.id === commentId);
-    if (!target) return 0;
-    const memberIds = [...target.nodeIds];
+    const forest = analyzeCommentForest(comments);
+    if (!forest.byId.has(commentId)) return 0;
+    const allNodes = forest.subtreeNodeIds.get(commentId) ?? [];
+    const allSubComments = forest.subtreeCommentIds.get(commentId) ?? [commentId];
     let removedCount = 0;
     batch('删除备注组及节点', () => {
-      if (memberIds.length > 0) {
-        removedCount = deleteNodes(memberIds);
+      if (allNodes.length > 0) {
+        removedCount = deleteNodes(allNodes);
       }
-      dissolveUnfiledComment(targetContainerId, commentId);
+      dissolveUnfiledComments(targetContainerId, allSubComments);
     });
     return removedCount;
+  }
+
+  function reparentUnfiledItems(
+    targetContainerId: string,
+    opts: ReparentFreeformItemsOptions
+  ): boolean {
+    const uniqueNodes = Array.from(new Set(opts.nodeIds ?? []));
+    const uniqueComments = Array.from(new Set(opts.commentIds ?? []));
+    if (uniqueNodes.length === 0 && uniqueComments.length === 0) return false;
+    const targetParentId = opts.targetParentCommentId ?? null;
+    const commitLabel = opts.label || (targetParentId ? '移入备注组' : '移出备注组');
+
+    return commit(commitLabel, (draft) => {
+      const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
+      if (!scopeObj) return;
+      const allowed = new Set(scopeObj.roots);
+      const validNodes = uniqueNodes.filter((id) => allowed.has(id));
+      const forest = analyzeCommentForest(scopeObj.comments);
+      const targetCm = targetParentId
+        ? scopeObj.comments.find((c) => c.id === targetParentId) ?? null
+        : null;
+      if (targetParentId && !targetCm) return;
+
+      // 防止将备注组拖入自身或其后代子组形成环路
+      const validComments = uniqueComments.filter((cid) => {
+        if (!forest.byId.has(cid)) return false;
+        if (!targetParentId) return true;
+        const sub = forest.subtreeCommentIds.get(cid) ?? [cid];
+        return !sub.includes(targetParentId);
+      });
+
+      if (validNodes.length === 0 && validComments.length === 0) return;
+
+      const movingNodes = new Set(validNodes);
+      const movingComments = new Set(validComments);
+
+      for (const cm of scopeObj.comments) {
+        if (targetCm && cm.id === targetCm.id) continue;
+        if (movingNodes.size > 0) {
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+        }
+        if (movingComments.size > 0 && cm.childCommentIds && cm.childCommentIds.length > 0) {
+          cm.childCommentIds = cm.childCommentIds.filter((cid) => !movingComments.has(cid));
+          if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+        }
+      }
+
+      if (targetCm) {
+        for (const nid of validNodes) {
+          if (!targetCm.nodeIds.includes(nid)) targetCm.nodeIds.push(nid);
+        }
+        if (validComments.length > 0) {
+          if (!targetCm.childCommentIds) targetCm.childCommentIds = [];
+          for (const cid of validComments) {
+            if (!targetCm.childCommentIds.includes(cid)) targetCm.childCommentIds.push(cid);
+          }
+        }
+      }
+
+      if (opts.positions) {
+        for (const id of Object.keys(opts.positions)) {
+          if (!hasOwn(opts.positions, id) || !allowed.has(id)) continue;
+          const p = opts.positions[id]!;
+          setOwn(scopeObj.posMap, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y)),
+          });
+        }
+      }
+
+      const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+      replaceScopeComments(draft, targetContainerId, sanitized);
+    });
   }
 
   function setUnfiledCommentMembership(
@@ -716,32 +878,10 @@ export function createStore() {
     nodeIds: readonly string[],
     targetCommentId: string | null
   ): boolean {
-    const uniqueInput = Array.from(new Set(nodeIds));
-    if (uniqueInput.length === 0) return false;
-    return commit(targetCommentId ? '加入备注组' : '移出备注组', (draft) => {
-      const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
-      if (!scopeObj) return;
-      const allowed = new Set(scopeObj.roots);
-      const validIds = uniqueInput.filter((id) => allowed.has(id));
-      if (validIds.length === 0) return;
-
-      const movingSet = new Set(validIds);
-      const targetCm = targetCommentId
-        ? scopeObj.comments.find((c) => c.id === targetCommentId)
-        : null;
-      if (targetCommentId && !targetCm) return;
-
-      for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
-        const cm = scopeObj.comments[i]!;
-        if (targetCm && cm.id === targetCm.id) continue;
-        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-        if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
-      }
-      if (targetCm) {
-        for (const id of validIds) {
-          if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
-        }
-      }
+    return reparentUnfiledItems(targetContainerId, {
+      nodeIds,
+      targetParentCommentId: targetCommentId,
+      label: targetCommentId ? '加入备注组' : '移出备注组',
     });
   }
 
@@ -1590,7 +1730,9 @@ export function createStore() {
     createUnfiledComment,
     updateUnfiledComment,
     dissolveUnfiledComment,
+    dissolveUnfiledComments,
     deleteUnfiledCommentWithNodes,
+    reparentUnfiledItems,
     setUnfiledCommentMembership,
     deleteNodes,
     deleteNode,

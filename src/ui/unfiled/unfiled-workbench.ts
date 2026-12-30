@@ -1,14 +1,20 @@
 import {
+  COMMENT_PAD_TOP,
+  COMMENT_PAD_X,
   GLOBAL_UNFILED_ID,
+  analyzeCommentForest,
   branchColor,
   colorChoicesForTheme,
   colorLabelsForTheme,
+  computeAllCommentBounds,
   computeAutoTidyWithComments,
   computeCommentBounds,
   computeCommentGatherPositions,
   computeFreeformSnap,
+  computeMacroGatherPositions,
   findNextFreeSlot,
   hasOwn,
+  validateSameLevelSelection,
   type FreeformComment,
   type FreeformPos,
   type RectBox,
@@ -34,14 +40,20 @@ import type {
 
 export type UnfiledScope = 'page' | 'global' | 'knowledge';
 
+export type CommentCreateTriggerMode = 'ask' | 'wrap' | 'mergeOrJoin';
+export type CommentCreateResolvedAction = 'auto' | 'wrap' | 'merge' | 'join';
+
 export interface KnowledgeWorkbenchAdapter {
   getCount(): number;
   getSelectedNodeId(): string | null;
   getSelectedNodeIds(): string[];
   getSelectedCommentId(): string | null;
+  getSelectedCommentIds(): string[];
   getActiveCategoryRootIds(): string[];
-  selectNodes(ids: readonly string[], primaryId?: string | null): void;
-  selectComment(commentId: string | null): void;
+  getActiveCategoryComments(): readonly FreeformComment[];
+  selectNodes(ids: readonly string[], primaryId?: string | null, keepComments?: boolean): void;
+  selectComment(commentId: string | null, additive?: boolean): void;
+  selectComments(ids: readonly string[], keepNodes?: boolean): void;
   openCreateCategoryDialog(): void;
   renderToolbarExtra(): HTMLElement | null;
   renderBoard(
@@ -55,7 +67,15 @@ export interface KnowledgeWorkbenchAdapter {
   ): void;
   addNode(pos?: FreeformPos): string | null;
   createCommentFromSelection(stageEl: HTMLElement, containerWidth: number): string | null;
+  executeCommentAction(
+    stageEl: HTMLElement,
+    containerWidth: number,
+    action: CommentCreateResolvedAction,
+    parentCommentId: string | null,
+    ancestorDepth: number
+  ): string | null;
   dissolveSelectedComment(): boolean;
+  dissolveSelectedComments(): boolean;
   autoTidy(stageEl: HTMLElement, containerWidth: number): void;
   onDropFromProject?(nodeIds: readonly string[], pos: FreeformPos): void;
 }
@@ -84,9 +104,11 @@ export interface UnfiledWorkbenchApi {
   getScope(): UnfiledScope;
   getActiveContainerId(): string;
   getSelectedComment(): { containerId: string; comment: FreeformComment } | null;
+  getSelectedCommentIds(): string[];
+  selectComments(ids: readonly string[], keepNodes?: boolean): void;
   clearSelectedComment(): void;
   renderCommentPanel(panelEl: HTMLElement): boolean;
-  createCommentFromSelection(): string | null;
+  createCommentFromSelection(mode?: CommentCreateTriggerMode): string | null;
   findCommentContainingNode(nodeId: string): { containerId: string; comment: FreeformComment } | null;
   removeNodesFromComment(nodeIds: readonly string[]): boolean;
   revealNode(nodeId: string): boolean;
@@ -112,9 +134,10 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   let scope: UnfiledScope = 'page';
   let knowledgeAdapter: KnowledgeWorkbenchAdapter | null = null;
   let hoverExpandTimer: ReturnType<typeof setTimeout> | null = null;
-  let selectedCommentId: string | null = null;
+  let selectedCommentIds: string[] = [];
   let pendingRenameCommentId: string | null = null;
   let suppressTrailingClick = false;
+  let lastPointerAdditive = false;
   let isDraggingFreeform = false;
   let deferredRender = false;
   let activeDragCleanup: (() => void) | null = null;
@@ -126,8 +149,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     }, 0);
   }
 
-  const onCapturePointerDown = (): void => {
+  const onCapturePointerDown = (ev: PointerEvent): void => {
     suppressTrailingClick = false;
+    lastPointerAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
   };
   workbenchEl.addEventListener('pointerdown', onCapturePointerDown, true);
 
@@ -171,6 +195,8 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   let marqueeActive = false;
   let marqueeAdditive = false;
   let marqueeBaseIds: string[] = [];
+  let marqueeBaseCommentIds: string[] = [];
+  let marqueeStartCommentId: string | null = null;
   let marqueeBox: HTMLDivElement | null = null;
 
   function removeMarqueeBox(): void {
@@ -220,26 +246,50 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   }
 
   function getSelectedComment(): { containerId: string; comment: FreeformComment } | null {
-    if (!selectedCommentId || scope === 'knowledge') return null;
+    if (scope === 'knowledge' || selectedCommentIds.length !== 1) return null;
+    if (getSelectedBoardNodeIds().length > 0) return null;
+    const cid = selectedCommentIds[0]!;
     const { comments, containerId } = getScopeData();
-    const found = comments.find((c) => c.id === selectedCommentId);
+    const found = comments.find((c) => c.id === cid);
     if (!found) {
-      selectedCommentId = null;
+      selectedCommentIds = [];
       return null;
     }
     return { containerId, comment: found };
   }
 
+  function getSelectedBoardCommentIds(): string[] {
+    if (scope === 'knowledge') {
+      return knowledgeAdapter?.getSelectedCommentIds() ?? [];
+    }
+    const { comments } = getScopeData();
+    const valid = new Set(comments.map((c) => c.id));
+    selectedCommentIds = selectedCommentIds.filter((id) => valid.has(id));
+    return [...selectedCommentIds];
+  }
+
   function clearSelectedComment(): void {
-    if (selectedCommentId !== null) {
-      selectedCommentId = null;
+    if (selectedCommentIds.length > 0) {
+      selectedCommentIds = [];
       syncCommentSelectionClasses();
     }
   }
 
-  function selectComment(commentId: string | null): void {
-    selectedCommentId = commentId;
-    if (commentId) {
+  function selectComment(commentId: string | null, additive = false): void {
+    if (!commentId) {
+      clearSelectedComment();
+      opts.onPanelRefresh?.();
+      return;
+    }
+    if (additive) {
+      if (selectedCommentIds.includes(commentId)) {
+        selectedCommentIds = selectedCommentIds.filter((id) => id !== commentId);
+      } else {
+        selectedCommentIds = [...selectedCommentIds, commentId];
+      }
+      knowledgeAdapter?.selectComment(null);
+    } else {
+      selectedCommentIds = [commentId];
       if (store.selection.nodeId !== null || store.selection.axisId !== null) {
         store.select(null);
       }
@@ -249,13 +299,33 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     opts.onPanelRefresh?.();
   }
 
+  function selectComments(ids: readonly string[], keepNodes = false): void {
+    if (scope === 'knowledge' && knowledgeAdapter) {
+      knowledgeAdapter.selectComments(ids, keepNodes);
+      render();
+      opts.onPanelRefresh?.();
+      return;
+    }
+    const { comments } = getScopeData();
+    const valid = new Set(comments.map((c) => c.id));
+    selectedCommentIds = Array.from(new Set(ids)).filter((id) => valid.has(id));
+    if (!keepNodes && selectedCommentIds.length > 0) {
+      if (store.selection.nodeId !== null || store.selection.axisId !== null) {
+        store.select(null);
+      }
+    }
+    syncCommentSelectionClasses();
+    opts.onPanelRefresh?.();
+  }
+
   function syncCommentSelectionClasses(): void {
     if (!stageEl) return;
+    const selSet = new Set(selectedCommentIds);
     const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
     for (let i = 0; i < frames.length; i++) {
       const el = frames[i]!;
       const cid = el.dataset.commentId || '';
-      el.classList.toggle('is-selected', Boolean(cid && cid === selectedCommentId));
+      el.classList.toggle('is-selected', Boolean(cid && selSet.has(cid)));
     }
   }
 
@@ -302,9 +372,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         class: 'btn btn-small',
         type: 'button',
         'data-action': 'comment-unfiled',
-        title: '将选中的画板节点聚拢并添加蓝图备注框（快捷键 C）',
+        title: '为选中的画板节点或备注组添加备注（C 询问 / Shift+C 外层套组 / Alt+C 合并或加入）',
         onclick: () => {
-          createCommentFromSelection();
+          createCommentFromSelection('ask');
         },
       },
       '＋ 添加备注'
@@ -425,7 +495,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
 
           if (scope === 'knowledge' && knowledgeAdapter) {
             const catRoots = knowledgeAdapter.getActiveCategoryRootIds();
-            const selCount = knowledgeAdapter.getSelectedNodeIds().length;
+            const selCount =
+              knowledgeAdapter.getSelectedNodeIds().length +
+              knowledgeAdapter.getSelectedCommentIds().length;
             menu.open(ev.clientX, ev.clientY, [
               {
                 label: '在此处新建资料卡片',
@@ -452,11 +524,27 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
                 },
               },
               {
-                label: '为选中卡片添加备注组',
+                label: '为选中项添加备注组',
                 hint: 'C',
                 disabled: selCount === 0,
                 onClick: () => {
-                  createCommentFromSelection();
+                  createCommentFromSelection('ask');
+                },
+              },
+              {
+                label: '在外层套上一个组',
+                hint: 'Shift+C',
+                disabled: selCount === 0,
+                onClick: () => {
+                  createCommentFromSelection('wrap');
+                },
+              },
+              {
+                label: '合并重组 / 加入组',
+                hint: 'Alt+C',
+                disabled: selCount === 0,
+                onClick: () => {
+                  createCommentFromSelection('mergeOrJoin');
                 },
               },
               {
@@ -480,6 +568,8 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
 
           const { ids, containerId } = getScopeData();
           const selBoardIds = getSelectedBoardNodeIds();
+          const selBoardCommentIds = getSelectedBoardCommentIds();
+          const hasAnySel = selBoardIds.length + selBoardCommentIds.length > 0;
           menu.open(ev.clientX, ev.clientY, [
             {
               label: scope === 'global' ? '在此处新建全局节点' : '在此处新建节点',
@@ -510,11 +600,27 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
               },
             },
             {
-              label: '为选中节点添加备注组',
+              label: '为选中项添加备注组',
               hint: 'C',
-              disabled: selBoardIds.length === 0,
+              disabled: !hasAnySel,
               onClick: () => {
-                createCommentFromSelection();
+                createCommentFromSelection('ask');
+              },
+            },
+            {
+              label: '在外层套上一个组',
+              hint: 'Shift+C',
+              disabled: !hasAnySel,
+              onClick: () => {
+                createCommentFromSelection('wrap');
+              },
+            },
+            {
+              label: '合并重组 / 加入组',
+              hint: 'Alt+C',
+              disabled: !hasAnySel,
+              onClick: () => {
+                createCommentFromSelection('mergeOrJoin');
               },
             },
             {
@@ -560,7 +666,58 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     marqueeBox.style.width = `${Math.max(1, Math.round(right - left))}px`;
     marqueeBox.style.height = `${Math.max(1, Math.round(bottom - top))}px`;
 
-    const hit: string[] = marqueeAdditive ? [...marqueeBaseIds] : [];
+    const activeComments =
+      scope === 'knowledge'
+        ? (knowledgeAdapter?.getActiveCategoryComments() ?? [])
+        : getScopeData().comments;
+    const forest = analyzeCommentForest(activeComments);
+
+    // 排除起点所在的祖先备注框（例如按住 Shift 在某组内部拉框选子项时，不把该外框自身当成被框选对象）
+    const excludedStartAncestors = new Set<string>();
+    let curStart: string | undefined = marqueeStartCommentId ?? undefined;
+    while (curStart) {
+      excludedStartAncestors.add(curStart);
+      curStart = forest.parentOfComment.get(curStart);
+    }
+
+    // 完整包住某个备注组时，将该备注组作为整体单元选中，不再重复散选其内部子孙
+    const hitComments: string[] = marqueeAdditive ? [...marqueeBaseCommentIds] : [];
+    const seenComments = new Set<string>(hitComments);
+    const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i]!;
+      const cid = frame.dataset.commentId || '';
+      if (!cid || seenComments.has(cid) || excludedStartAncestors.has(cid)) continue;
+      const r = frame.getBoundingClientRect();
+      if (r.left >= left && r.right <= right && r.top >= top && r.bottom <= bottom) {
+        seenComments.add(cid);
+        hitComments.push(cid);
+      }
+    }
+
+    // 去重：若某外框已被选中，剥离其后代子组与后代叶子节点
+    const coveredByComments = new Set<string>();
+    const coveredNodesByComments = new Set<string>();
+    const topHitComments: string[] = [];
+    for (const cid of hitComments) {
+      let hasSelectedAncestor = false;
+      let p = forest.parentOfComment.get(cid);
+      while (p) {
+        if (seenComments.has(p)) {
+          hasSelectedAncestor = true;
+          break;
+        }
+        p = forest.parentOfComment.get(p);
+      }
+      if (hasSelectedAncestor) continue;
+      topHitComments.push(cid);
+      for (const sc of forest.subtreeCommentIds.get(cid) ?? []) coveredByComments.add(sc);
+      for (const sn of forest.subtreeNodeIds.get(cid) ?? []) coveredNodesByComments.add(sn);
+    }
+
+    const hit: string[] = marqueeAdditive
+      ? marqueeBaseIds.filter((id) => !coveredNodesByComments.has(id))
+      : [];
     const seen = new Set<string>(hit);
 
     if (scope === 'knowledge') {
@@ -568,7 +725,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       for (let i = 0; i < items.length; i++) {
         const item = items[i]!;
         const nid = item.dataset.knowledgeNodeId;
-        if (!nid || seen.has(nid)) continue;
+        if (!nid || seen.has(nid) || coveredNodesByComments.has(nid)) continue;
         const r = item.getBoundingClientRect();
         if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
           seen.add(nid);
@@ -576,8 +733,8 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         }
       }
       store.select(null);
-      knowledgeAdapter?.selectNodes(hit);
-      // 同步高亮选中卡片而不整树重绘中断框选
+      knowledgeAdapter?.selectNodes(hit, hit[0] ?? null, true);
+      knowledgeAdapter?.selectComments(topHitComments, true);
       for (let i = 0; i < items.length; i++) {
         const item = items[i]!;
         const nid = item.dataset.knowledgeNodeId || '';
@@ -587,6 +744,11 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
           card.classList.toggle('is-primary', hit[0] === nid);
         }
       }
+      const cmSelSet = new Set(topHitComments);
+      for (let i = 0; i < frames.length; i++) {
+        const f = frames[i]!;
+        f.classList.toggle('is-selected', cmSelSet.has(f.dataset.commentId || ''));
+      }
       return;
     }
 
@@ -594,15 +756,17 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     for (let i = 0; i < items.length; i++) {
       const item = items[i]!;
       const nid = item.dataset.unfiledNodeId;
-      if (!nid || seen.has(nid)) continue;
+      if (!nid || seen.has(nid) || coveredNodesByComments.has(nid)) continue;
       const r = item.getBoundingClientRect();
       if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
         seen.add(nid);
         hit.push(nid);
       }
     }
-    clearSelectedComment();
+    selectedCommentIds = topHitComments;
+    lastPointerAdditive = true;
     applyProjectSelection(hit);
+    syncCommentSelectionClasses();
   }
 
   function attachBoardMarqueeAndPan(board: HTMLElement): void {
@@ -635,8 +799,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       ) {
         return;
       }
+      const startCommentEl = target ? target.closest<HTMLElement>('.freeform-comment') : null;
       // 若点在备注框底板内，由备注框自身的整组拖拽处理器接管（除非按住 Shift 强制框选）
-      if (target && target.closest('.freeform-comment') && !ev.shiftKey) {
+      if (startCommentEl && !ev.shiftKey) {
         return;
       }
 
@@ -645,12 +810,14 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       boardStartX = ev.clientX;
       boardStartY = ev.clientY;
       marqueeActive = false;
+      marqueeStartCommentId = startCommentEl?.dataset.commentId || null;
       marqueeAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
       marqueeBaseIds = marqueeAdditive
         ? scope === 'knowledge'
           ? (knowledgeAdapter?.getSelectedNodeIds() ?? [])
           : store.selectedIds().filter((id) => getScopeData().ids.includes(id))
         : [];
+      marqueeBaseCommentIds = marqueeAdditive ? getSelectedBoardCommentIds() : [];
     };
 
     board.addEventListener('pointerdown', onDown);
@@ -713,36 +880,51 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     if (dialog && dialog.openCount > 0) return;
     if (menu && menu.isOpen) return;
 
-    // 快捷键 C：为自由画板（含当前页 / 项目全局 / 资料库）选中节点聚拢并添加蓝图备注框
-    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === 'c' || ev.key === 'C')) {
+    // 快捷键 C（询问/智能）、Shift+C（外层套组）、Alt+C（合并重组 / 加入组）
+    const isCKey = ev.key === 'c' || ev.key === 'C' || ev.code === 'KeyC';
+    if (!ev.ctrlKey && !ev.metaKey && isCKey) {
       const hasBoardSel =
-        scope === 'knowledge'
-          ? (knowledgeAdapter?.getSelectedNodeIds().length ?? 0) > 0
-          : getSelectedBoardNodeIds().length > 0;
+        getSelectedBoardNodeIds().length > 0 || getSelectedBoardCommentIds().length > 0;
       if (hasBoardSel && resizer && !resizer.getState().collapsed) {
-        ev.preventDefault();
-        createCommentFromSelection();
-        return;
+        if (!ev.altKey && !ev.shiftKey) {
+          ev.preventDefault();
+          createCommentFromSelection('ask');
+          return;
+        }
+        if (ev.shiftKey && !ev.altKey) {
+          ev.preventDefault();
+          createCommentFromSelection('wrap');
+          return;
+        }
+        if (ev.altKey && !ev.shiftKey) {
+          ev.preventDefault();
+          createCommentFromSelection('mergeOrJoin');
+          return;
+        }
       }
     }
 
-    // Delete / Backspace：选中备注框时默认仅解散备注框、保留组内节点（同 UE 蓝图安全习惯）
+    // Delete / Backspace：仅选中备注框时默认仅解散备注框、保留组内节点（同 UE 蓝图安全习惯）
     if (ev.key === 'Delete' || ev.key === 'Backspace') {
-      if (scope === 'knowledge' && knowledgeAdapter?.getSelectedCommentId()) {
+      if (
+        scope === 'knowledge' &&
+        (knowledgeAdapter?.getSelectedCommentIds().length ?? 0) > 0 &&
+        (knowledgeAdapter?.getSelectedNodeIds().length ?? 0) === 0
+      ) {
         ev.preventDefault();
-        if (knowledgeAdapter.dissolveSelectedComment()) {
+        if (knowledgeAdapter!.dissolveSelectedComments()) {
           toast?.show('已解散备注框（组内资料卡片已保留）');
           render();
           opts.onPanelRefresh?.();
         }
         return;
       }
-      const selCm = getSelectedComment();
-      if (selCm) {
+      const selCmIds = getSelectedBoardCommentIds();
+      if (selCmIds.length > 0 && getSelectedBoardNodeIds().length === 0) {
         ev.preventDefault();
-        const ok = store.dissolveUnfiledComment(selCm.containerId, selCm.comment.id);
-        if (ok) {
-          selectedCommentId = null;
+        const { containerId } = getScopeData();
+        if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+          selectedCommentIds = [];
           toast?.show('已解散备注框（组内节点已保留）');
           opts.onPanelRefresh?.();
         }
@@ -825,14 +1007,14 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     return boxes;
   }
 
-  function measureCommentFrameBoxes(excludeCommentId?: string): RectBox[] {
+  function measureCommentFrameBoxes(excludeCommentIds?: ReadonlySet<string>): RectBox[] {
     if (!stageEl) return [];
     const boxes: RectBox[] = [];
     const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
     for (let i = 0; i < frames.length; i++) {
       const el = frames[i]!;
       const id = el.dataset.commentId || '';
-      if (!id || id === excludeCommentId) continue;
+      if (!id || excludeCommentIds?.has(id)) continue;
       boxes.push({
         id: `cm:${id}`,
         x: parseFloat(el.style.left) || 0,
@@ -844,21 +1026,71 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     return boxes;
   }
 
-  function syncCommentBoxesDom(): void {
+  interface InitialCommentSnapshot {
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    depth: number;
+  }
+
+  function snapshotCommentFrames(comments: readonly FreeformComment[]): InitialCommentSnapshot[] {
+    if (!stageEl) return [];
+    const forest = analyzeCommentForest(comments);
+    const out: InitialCommentSnapshot[] = [];
+    const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
+    for (let i = 0; i < frames.length; i++) {
+      const el = frames[i]!;
+      const id = el.dataset.commentId || '';
+      if (!id) continue;
+      out.push({
+        id,
+        x: parseFloat(el.style.left) || 0,
+        y: parseFloat(el.style.top) || 0,
+        width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+        height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80),
+        depth: forest.depthOfComment.get(id) ?? 0,
+      });
+    }
+    // 深度从大到小排序（最内层优先命中）
+    out.sort((a, b) => b.depth - a.depth);
+    return out;
+  }
+
+  function hitSnapshotCommentAt(
+    snapshots: readonly InitialCommentSnapshot[],
+    cx: number,
+    cy: number,
+    excludedCommentIds: ReadonlySet<string>
+  ): string | null {
+    for (const s of snapshots) {
+      if (excludedCommentIds.has(s.id)) continue;
+      if (cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height) {
+        return s.id;
+      }
+    }
+    return null;
+  }
+
+  function syncCommentBoxesDom(optsSync?: {
+    excludeNodeIds?: ReadonlySet<string>;
+    excludeCommentIds?: ReadonlySet<string>;
+  }): void {
     if (!stageEl || scope === 'knowledge') return;
     const { comments } = getScopeData();
     const boxById = new Map<string, RectBox>();
-    for (const b of measureItemBoxes()) boxById.set(b.id, b);
+    for (const b of measureItemBoxes(optsSync?.excludeNodeIds)) boxById.set(b.id, b);
+    const forest = analyzeCommentForest(comments);
+    const boundsMap = computeAllCommentBounds(boxById, comments, forest);
 
     for (const cm of comments) {
+      if (optsSync?.excludeCommentIds?.has(cm.id)) continue;
       const frame = stageEl.querySelector<HTMLElement>(
         `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
       );
       if (!frame) continue;
-      const memberBoxes = cm.nodeIds
-        .map((id) => boxById.get(id))
-        .filter((b): b is RectBox => Boolean(b));
-      const bounds = computeCommentBounds(memberBoxes);
+      const bounds = boundsMap.get(cm.id);
       if (!bounds) continue;
       frame.style.left = `${bounds.x}px`;
       frame.style.top = `${bounds.y}px`;
@@ -897,35 +1129,368 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     return store.selectedIds().filter((id) => set.has(id));
   }
 
-  function hitCommentFrameAt(
-    centerX: number,
-    centerY: number,
-    excludeCommentId?: string | null
-  ): string | null {
-    if (!stageEl) return null;
-    const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
-    for (let i = frames.length - 1; i >= 0; i--) {
-      const el = frames[i]!;
-      const cid = el.dataset.commentId || '';
-      if (!cid || cid === excludeCommentId) continue;
-      const x = parseFloat(el.style.left) || 0;
-      const y = parseFloat(el.style.top) || 0;
-      const w = parseFloat(el.style.width) || el.offsetWidth;
-      const hPx = parseFloat(el.style.height) || el.offsetHeight;
-      if (centerX >= x && centerX <= x + w && centerY >= y && centerY <= y + hPx) {
-        return cid;
-      }
-    }
-    return null;
-  }
-
-  function setCommentDropHighlight(targetCommentId: string | null): void {
+  function setCommentDragFeedback(dropIntoId: string | null, dragOutFromId: string | null): void {
     if (!stageEl) return;
     const frames = stageEl.querySelectorAll<HTMLElement>(':scope > .freeform-comment');
     for (let i = 0; i < frames.length; i++) {
       const el = frames[i]!;
-      el.classList.toggle('is-drop-into', Boolean(targetCommentId && el.dataset.commentId === targetCommentId));
+      const cid = el.dataset.commentId || '';
+      el.classList.toggle('is-drop-into', Boolean(dropIntoId && cid === dropIntoId));
+      el.classList.toggle('is-drag-out', Boolean(dragOutFromId && cid === dragOutFromId));
     }
+  }
+
+  /**
+   * 统一自由画板拖拽引擎（同时服务于节点卡片与备注组框）：
+   * - 支持单节点/多选节点、单组/多选组、组+节点混合多选同步拖拽；
+   * - 拖拽开始时快照各备注组静态外框，精确支持“组外节点/组拖入组中”与“组内节点/组拖出”；
+   * - 拖拽至上方主画布时支持跨区落入时间轴。
+   */
+  function startFreeformDrag(params: {
+    ev: PointerEvent;
+    containerId: string;
+    primaryKind: 'node' | 'comment';
+    primaryId: string;
+    primaryEl: HTMLElement;
+  }): void {
+    if (!stageEl) return;
+    activeDragCleanup?.();
+
+    const { ev, containerId, primaryKind, primaryId, primaryEl } = params;
+    const { comments } = getScopeData();
+    const forest = analyzeCommentForest(comments);
+    const snapshots = snapshotCommentFrames(comments);
+
+    const selNodes = getSelectedBoardNodeIds();
+    const selComments = getSelectedBoardCommentIds();
+    const isPrimarySelected =
+      primaryKind === 'node' ? selNodes.includes(primaryId) : selComments.includes(primaryId);
+    const totalSel = selNodes.length + selComments.length;
+
+    let movingCommentIds: string[];
+    let movingNodeIds: string[];
+
+    if (isPrimarySelected && totalSel > 1) {
+      // 剥离被同时选中的外层组所覆盖的后代子组与后代叶子节点
+      const selCmSet = new Set(selComments);
+      movingCommentIds = selComments.filter((cid) => {
+        let p = forest.parentOfComment.get(cid);
+        while (p) {
+          if (selCmSet.has(p)) return false;
+          p = forest.parentOfComment.get(p);
+        }
+        return true;
+      });
+      const coveredNodes = new Set<string>();
+      for (const cid of movingCommentIds) {
+        for (const nid of forest.subtreeNodeIds.get(cid) ?? []) coveredNodes.add(nid);
+      }
+      movingNodeIds = selNodes.filter((nid) => !coveredNodes.has(nid));
+    } else if (primaryKind === 'comment') {
+      movingCommentIds = [primaryId];
+      movingNodeIds = [];
+    } else {
+      movingCommentIds = [];
+      movingNodeIds = [primaryId];
+    }
+
+    // 所有移动的备注组（含其全部后代子组）与全部移动的叶子节点
+    const movingSubtreeCommentIds = new Set<string>();
+    const movingLeafNodeIds: string[] = [];
+    const movingLeafSet = new Set<string>();
+    for (const cid of movingCommentIds) {
+      for (const sc of forest.subtreeCommentIds.get(cid) ?? [cid]) {
+        movingSubtreeCommentIds.add(sc);
+      }
+      for (const nid of forest.subtreeNodeIds.get(cid) ?? []) {
+        if (!movingLeafSet.has(nid)) {
+          movingLeafSet.add(nid);
+          movingLeafNodeIds.push(nid);
+        }
+      }
+    }
+    for (const nid of movingNodeIds) {
+      if (!movingLeafSet.has(nid)) {
+        movingLeafSet.add(nid);
+        movingLeafNodeIds.push(nid);
+      }
+    }
+
+    const primaryInitialParentId =
+      primaryKind === 'node'
+        ? (forest.parentOfNode.get(primaryId) ?? null)
+        : (forest.parentOfComment.get(primaryId) ?? null);
+
+    // 只有当所有移动顶层单元共享同一初始父组时，才启用整体拖入/拖出重挂；否则仅平移坐标
+    const unitParents = new Set<string | null>();
+    for (const nid of movingNodeIds) unitParents.add(forest.parentOfNode.get(nid) ?? null);
+    for (const cid of movingCommentIds) unitParents.add(forest.parentOfComment.get(cid) ?? null);
+    const canReparent = unitParents.size <= 1;
+
+    // 收集节点与备注框初始几何
+    const movingNodeEls = new Map<string, HTMLElement>();
+    const nodeOrigins = new Map<string, FreeformPos>();
+    const movingFrameEls = new Map<string, HTMLElement>();
+    const frameOrigins = new Map<string, { x: number; y: number; width: number; height: number }>();
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxR = -Infinity;
+    let maxB = -Infinity;
+
+    for (const nid of movingLeafNodeIds) {
+      const el =
+        primaryKind === 'node' && nid === primaryId
+          ? primaryEl
+          : stageEl.querySelector<HTMLElement>(`:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`);
+      if (!el) continue;
+      const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
+      const oy = parseFloat(el.style.top) || el.offsetTop || 20;
+      const ow = Math.max(el.offsetWidth, 120);
+      const oh = Math.max(el.offsetHeight, 44);
+      movingNodeEls.set(nid, el);
+      nodeOrigins.set(nid, { x: ox, y: oy });
+      if (ox < minX) minX = ox;
+      if (oy < minY) minY = oy;
+      if (ox + ow > maxR) maxR = ox + ow;
+      if (oy + oh > maxB) maxB = oy + oh;
+    }
+
+    for (const cid of movingSubtreeCommentIds) {
+      const el =
+        primaryKind === 'comment' && cid === primaryId
+          ? primaryEl
+          : stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${cid}"]`);
+      if (!el) continue;
+      const fx = parseFloat(el.style.left) || 8;
+      const fy = parseFloat(el.style.top) || 8;
+      const fw = Math.max(parseFloat(el.style.width) || el.offsetWidth, 180);
+      const fh = Math.max(parseFloat(el.style.height) || el.offsetHeight, 80);
+      movingFrameEls.set(cid, el);
+      frameOrigins.set(cid, { x: fx, y: fy, width: fw, height: fh });
+      if (fx < minX) minX = fx;
+      if (fy < minY) minY = fy;
+      if (fx + fw > maxR) maxR = fx + fw;
+      if (fy + fh > maxB) maxB = fy + fh;
+    }
+
+    const groupOriginBox = {
+      x: Number.isFinite(minX) ? minX : 16,
+      y: Number.isFinite(minY) ? minY : 16,
+      width: Math.max(120, maxR - minX),
+      height: Math.max(44, maxB - minY),
+    };
+    const primaryOriginBox =
+      primaryKind === 'comment'
+        ? (frameOrigins.get(primaryId) ?? groupOriginBox)
+        : (() => {
+            const o = nodeOrigins.get(primaryId) ?? { x: 20, y: 20 };
+            return {
+              x: o.x,
+              y: o.y,
+              width: Math.max(primaryEl.offsetWidth, 120),
+              height: Math.max(primaryEl.offsetHeight, 44),
+            };
+          })();
+
+    // 计算对齐参照物时排除自身、自身子树以及直接父级祖先框（防自吸附抖动）
+    const snapExcludedComments = new Set<string>(movingSubtreeCommentIds);
+    let anc: string | undefined = primaryInitialParentId ?? undefined;
+    while (anc) {
+      snapExcludedComments.add(anc);
+      anc = forest.parentOfComment.get(anc);
+    }
+
+    const pointerId = ev.pointerId;
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const startScrollLeft = boardEl?.scrollLeft ?? 0;
+    const startScrollTop = boardEl?.scrollTop ?? 0;
+    let moved = false;
+    let lastDelta = { dx: 0, dy: 0 };
+    let hoverTargetParentId: string | null = primaryInitialParentId;
+
+    const cleanupListeners = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+    };
+
+    const onMove = (moveEv: PointerEvent): void => {
+      if (moveEv.pointerId !== pointerId) return;
+      const scrollDx = (boardEl?.scrollLeft ?? 0) - startScrollLeft;
+      const scrollDy = (boardEl?.scrollTop ?? 0) - startScrollTop;
+      const rawDx = moveEv.clientX - startX + scrollDx;
+      const rawDy = moveEv.clientY - startY + scrollDy;
+      if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+      if (!moved) {
+        moved = true;
+        setFreeformDragging(true);
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          /* 忽略 */
+        }
+        for (const el of movingNodeEls.values()) el.classList.add('is-dragging-freeform');
+        for (const el of movingFrameEls.values()) el.classList.add('is-dragging-freeform');
+      }
+      moveEv.preventDefault();
+
+      const canvasRect = canvasEl.getBoundingClientRect();
+      const insideCanvas =
+        moveEv.clientX >= canvasRect.left &&
+        moveEv.clientX <= canvasRect.right &&
+        moveEv.clientY >= canvasRect.top &&
+        moveEv.clientY <= canvasRect.bottom;
+      canvasEl.classList.toggle('is-drop-from-unfiled', insideCanvas);
+
+      const peers = [
+        ...measureItemBoxes(movingLeafSet),
+        ...measureCommentFrameBoxes(snapExcludedComments),
+      ];
+      const minPad = primaryKind === 'comment' ? 8 : 16;
+      const snap = computeFreeformSnap(
+        {
+          x: groupOriginBox.x + rawDx,
+          y: groupOriginBox.y + rawDy,
+          width: groupOriginBox.width,
+          height: groupOriginBox.height,
+        },
+        peers,
+        { disableSnap: moveEv.altKey, minPad }
+      );
+
+      // 保持多选/整组内部相对位置不变形，统一约束整体不越出画板左上边界
+      const minEffDx = minPad - groupOriginBox.x;
+      const minEffDy = minPad - groupOriginBox.y;
+      const effDx = Math.max(minEffDx, snap.x - groupOriginBox.x);
+      const effDy = Math.max(minEffDy, snap.y - groupOriginBox.y);
+      lastDelta = { dx: effDx, dy: effDy };
+
+      for (const [id, el] of movingNodeEls) {
+        const o = nodeOrigins.get(id)!;
+        el.style.left = `${Math.max(16, Math.round(o.x + effDx))}px`;
+        el.style.top = `${Math.max(16, Math.round(o.y + effDy))}px`;
+      }
+      for (const [cid, el] of movingFrameEls) {
+        const o = frameOrigins.get(cid)!;
+        el.style.left = `${Math.max(8, Math.round(o.x + effDx))}px`;
+        el.style.top = `${Math.max(8, Math.round(o.y + effDy))}px`;
+      }
+
+      if (!insideCanvas && canReparent && !moveEv.altKey) {
+        const cx = primaryOriginBox.x + effDx + primaryOriginBox.width / 2;
+        const cy = primaryOriginBox.y + effDy + primaryOriginBox.height / 2;
+        hoverTargetParentId = hitSnapshotCommentAt(snapshots, cx, cy, movingSubtreeCommentIds);
+      } else {
+        hoverTargetParentId = primaryInitialParentId;
+      }
+
+      const isChangingParent = canReparent && hoverTargetParentId !== primaryInitialParentId;
+      setCommentDragFeedback(
+        isChangingParent ? hoverTargetParentId : null,
+        isChangingParent ? primaryInitialParentId : null
+      );
+
+      // 若正在脱离旧父组，则旧父组仅包裹静止剩余成员，让用户直观看到节点/子组被拖出
+      syncCommentBoxesDom({
+        excludeNodeIds: isChangingParent ? movingLeafSet : undefined,
+        excludeCommentIds: movingSubtreeCommentIds,
+      });
+      renderGuides(insideCanvas ? [] : snap.guides);
+      syncStageSize();
+    };
+
+    const onUp = (upEv: PointerEvent): void => {
+      if (upEv.pointerId !== pointerId) return;
+      cleanupListeners();
+      const wasMoved = moved;
+      const finalTargetParentId = hoverTargetParentId;
+      moved = false;
+      for (const el of movingNodeEls.values()) el.classList.remove('is-dragging-freeform');
+      for (const el of movingFrameEls.values()) el.classList.remove('is-dragging-freeform');
+      canvasEl.classList.remove('is-drop-from-unfiled');
+      setCommentDragFeedback(null, null);
+      renderGuides([]);
+      if (!wasMoved) return;
+
+      armTrailingClickSuppression();
+
+      const isCancel = upEv.type === 'pointercancel';
+      const canvasRect = canvasEl.getBoundingClientRect();
+      const droppedOnCanvas =
+        !isCancel &&
+        upEv.clientX >= canvasRect.left &&
+        upEv.clientX <= canvasRect.right &&
+        upEv.clientY >= canvasRect.top &&
+        upEv.clientY <= canvasRect.bottom;
+
+      isDraggingFreeform = false;
+      document.body.classList.remove('is-dragging-freeform');
+
+      if (droppedOnCanvas && opts.onCrossDropToCanvas && movingLeafNodeIds.length > 0) {
+        const accepted = opts.onCrossDropToCanvas(movingLeafNodeIds, upEv.clientX, upEv.clientY);
+        if (accepted) {
+          deferredRender = false;
+          return;
+        }
+      }
+
+      // 计算最终叶子节点坐标，并确保嵌套层级顶部留白充足防标题重叠
+      const targetParentDepth =
+        finalTargetParentId === null
+          ? 0
+          : (forest.depthOfComment.get(finalTargetParentId) ?? 0) + 1;
+      const selfSubtreeExtraDepth =
+        movingCommentIds.length > 0 ? 1 : 0;
+      const minLeafX = 16 + (targetParentDepth + selfSubtreeExtraDepth) * COMMENT_PAD_X;
+      const minLeafY = 16 + (targetParentDepth + selfSubtreeExtraDepth) * COMMENT_PAD_TOP;
+
+      let rawMinLeafX = Infinity;
+      let rawMinLeafY = Infinity;
+      for (const o of nodeOrigins.values()) {
+        const nx = Math.round(o.x + lastDelta.dx);
+        const ny = Math.round(o.y + lastDelta.dy);
+        if (nx < rawMinLeafX) rawMinLeafX = nx;
+        if (ny < rawMinLeafY) rawMinLeafY = ny;
+      }
+      const padShiftX = Number.isFinite(rawMinLeafX) && rawMinLeafX < minLeafX ? minLeafX - rawMinLeafX : 0;
+      const padShiftY = Number.isFinite(rawMinLeafY) && rawMinLeafY < minLeafY ? minLeafY - rawMinLeafY : 0;
+
+      const nextPositions: Record<string, FreeformPos> = {};
+      let changed = false;
+      for (const [id, o] of nodeOrigins) {
+        const nx = Math.max(16, Math.round(o.x + lastDelta.dx + padShiftX));
+        const ny = Math.max(16, Math.round(o.y + lastDelta.dy + padShiftY));
+        nextPositions[id] = { x: nx, y: ny };
+        if (nx !== o.x || ny !== o.y) changed = true;
+      }
+
+      const reparentChanged = !isCancel && canReparent && finalTargetParentId !== primaryInitialParentId;
+      if (reparentChanged) {
+        deferredRender = false;
+        store.reparentUnfiledItems(containerId, {
+          nodeIds: movingNodeIds,
+          commentIds: movingCommentIds,
+          targetParentCommentId: finalTargetParentId,
+          positions: changed ? nextPositions : undefined,
+          label: finalTargetParentId ? '移入备注组' : '移出备注组',
+        });
+        toast?.show(finalTargetParentId ? '已移入备注组' : '已移出备注组');
+      } else if (changed) {
+        deferredRender = false;
+        store.setUnfiledPositions(containerId, nextPositions);
+      } else if (deferredRender) {
+        deferredRender = false;
+        render();
+      }
+    };
+
+    activeDragCleanup = cleanupListeners;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   function attachItemDrag(itemEl: HTMLElement, nodeId: string, containerId: string): void {
@@ -941,192 +1506,13 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       const rootCard = directCardOf(itemEl.querySelector('li.node'));
       if (rootCard && !rootCard.contains(ev.target as Node)) return;
 
-      activeDragCleanup?.();
-
-      const pointerId = ev.pointerId;
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      const startScrollLeft = boardEl?.scrollLeft ?? 0;
-      const startScrollTop = boardEl?.scrollTop ?? 0;
-      let moved = false;
-      let lastDelta = { dx: 0, dy: 0 };
-      let hoverCommentId: string | null = null;
-      const ownCommentId = findCommentContainingNode(nodeId)?.comment.id ?? undefined;
-
-      // 多选联动：若当前拖动的卡片处于多选中，则整批选中的自由画板卡片同步移动
-      const selectedBoard = getSelectedBoardNodeIds();
-      const movingIds = selectedBoard.length > 1 && selectedBoard.includes(nodeId) ? selectedBoard : [nodeId];
-      const movingEls = new Map<string, HTMLElement>();
-      const origins = new Map<string, FreeformPos>();
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxR = -Infinity;
-      let maxB = -Infinity;
-
-      for (const id of movingIds) {
-        const el =
-          id === nodeId
-            ? itemEl
-            : stageEl?.querySelector<HTMLElement>(`:scope > .unfiled-item[data-unfiled-node-id="${id}"]`) ??
-              null;
-        if (!el) continue;
-        const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
-        const oy = parseFloat(el.style.top) || el.offsetTop || 20;
-        const ow = Math.max(el.offsetWidth, 120);
-        const oh = Math.max(el.offsetHeight, 44);
-        movingEls.set(id, el);
-        origins.set(id, { x: ox, y: oy });
-        if (ox < minX) minX = ox;
-        if (oy < minY) minY = oy;
-        if (ox + ow > maxR) maxR = ox + ow;
-        if (oy + oh > maxB) maxB = oy + oh;
-      }
-      const groupOriginBox = {
-        x: Number.isFinite(minX) ? minX : 20,
-        y: Number.isFinite(minY) ? minY : 20,
-        width: Math.max(120, maxR - minX),
-        height: Math.max(44, maxB - minY),
-      };
-
-      const cleanupListeners = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-      };
-
-      const onMove = (moveEv: PointerEvent): void => {
-        if (moveEv.pointerId !== pointerId) return;
-        const scrollDx = (boardEl?.scrollLeft ?? 0) - startScrollLeft;
-        const scrollDy = (boardEl?.scrollTop ?? 0) - startScrollTop;
-        const rawDx = moveEv.clientX - startX + scrollDx;
-        const rawDy = moveEv.clientY - startY + scrollDy;
-        if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-        if (!moved) {
-          moved = true;
-          setFreeformDragging(true);
-          try {
-            window.getSelection()?.removeAllRanges();
-          } catch {
-            /* 忽略 */
-          }
-          for (const el of movingEls.values()) el.classList.add('is-dragging-freeform');
-        }
-        moveEv.preventDefault();
-
-        const canvasRect = canvasEl.getBoundingClientRect();
-        const insideCanvas =
-          moveEv.clientX >= canvasRect.left &&
-          moveEv.clientX <= canvasRect.right &&
-          moveEv.clientY >= canvasRect.top &&
-          moveEv.clientY <= canvasRect.bottom;
-        canvasEl.classList.toggle('is-drop-from-unfiled', insideCanvas);
-
-        const movingSet = new Set(movingEls.keys());
-        const peers = [...measureItemBoxes(movingSet), ...measureCommentFrameBoxes(ownCommentId)];
-        const snap = computeFreeformSnap(
-          {
-            x: groupOriginBox.x + rawDx,
-            y: groupOriginBox.y + rawDy,
-            width: groupOriginBox.width,
-            height: groupOriginBox.height,
-          },
-          peers,
-          { disableSnap: moveEv.altKey }
-        );
-
-        const effDx = snap.x - groupOriginBox.x;
-        const effDy = snap.y - groupOriginBox.y;
-        lastDelta = { dx: effDx, dy: effDy };
-
-        for (const [id, el] of movingEls) {
-          const o = origins.get(id)!;
-          el.style.left = `${Math.max(16, Math.round(o.x + effDx))}px`;
-          el.style.top = `${Math.max(16, Math.round(o.y + effDy))}px`;
-        }
-
-        syncCommentBoxesDom();
-        renderGuides(insideCanvas ? [] : snap.guides);
-        syncStageSize();
-
-        if (!insideCanvas && !moveEv.altKey) {
-          const primaryEl = movingEls.get(nodeId);
-          const cx = (parseFloat(primaryEl?.style.left || '0') || 0) + (primaryEl?.offsetWidth || 160) / 2;
-          const cy = (parseFloat(primaryEl?.style.top || '0') || 0) + (primaryEl?.offsetHeight || 60) / 2;
-          const hitCm = hitCommentFrameAt(cx, cy, ownCommentId ?? null);
-          hoverCommentId = hitCm;
-          setCommentDropHighlight(hitCm);
-        } else {
-          hoverCommentId = null;
-          setCommentDropHighlight(null);
-        }
-      };
-
-      const onUp = (upEv: PointerEvent): void => {
-        if (upEv.pointerId !== pointerId) return;
-        cleanupListeners();
-        const wasMoved = moved;
-        const dropTargetComment = hoverCommentId;
-        moved = false;
-        hoverCommentId = null;
-        for (const el of movingEls.values()) el.classList.remove('is-dragging-freeform');
-        canvasEl.classList.remove('is-drop-from-unfiled');
-        setCommentDropHighlight(null);
-        renderGuides([]);
-        if (!wasMoved) return;
-
-        armTrailingClickSuppression();
-
-        const isCancel = upEv.type === 'pointercancel';
-        const canvasRect = canvasEl.getBoundingClientRect();
-        const droppedOnCanvas =
-          !isCancel &&
-          upEv.clientX >= canvasRect.left &&
-          upEv.clientX <= canvasRect.right &&
-          upEv.clientY >= canvasRect.top &&
-          upEv.clientY <= canvasRect.bottom;
-
-        // 先结束拖拽锁再提交，确保 store.commit 触发的正常渲染生效且不会丢位置
-        isDraggingFreeform = false;
-        document.body.classList.remove('is-dragging-freeform');
-
-        if (droppedOnCanvas && opts.onCrossDropToCanvas) {
-          const accepted = opts.onCrossDropToCanvas(movingIds, upEv.clientX, upEv.clientY);
-          if (accepted) {
-            deferredRender = false;
-            return;
-          }
-        }
-
-        const nextPositions: Record<string, FreeformPos> = {};
-        let changed = false;
-        for (const [id, o] of origins) {
-          const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
-          const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
-          nextPositions[id] = { x: nx, y: ny };
-          if (nx !== o.x || ny !== o.y) changed = true;
-        }
-
-        if (dropTargetComment) {
-          deferredRender = false;
-          store.batch('移入备注组', () => {
-            if (changed) store.setUnfiledPositions(containerId, nextPositions);
-            store.setUnfiledCommentMembership(containerId, movingIds, dropTargetComment);
-          });
-          toast?.show('已加入备注组');
-        } else if (changed) {
-          deferredRender = false;
-          store.setUnfiledPositions(containerId, nextPositions);
-        } else if (deferredRender) {
-          deferredRender = false;
-          render();
-        }
-      };
-
-      activeDragCleanup = cleanupListeners;
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      startFreeformDrag({
+        ev,
+        containerId,
+        primaryKind: 'node',
+        primaryId: nodeId,
+        primaryEl: itemEl,
+      });
     };
 
     itemEl.addEventListener('pointerdown', onDown);
@@ -1180,16 +1566,25 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   }
 
   function tidySingleCommentGroup(containerId: string, comment: FreeformComment): void {
+    const { comments } = getScopeData();
     const boxMap = new Map<string, RectBox>();
     for (const b of measureItemBoxes()) boxMap.set(b.id, b);
-    const memberBoxes = comment.nodeIds
-      .map((id) => boxMap.get(id))
-      .filter((b): b is RectBox => Boolean(b));
-    if (memberBoxes.length === 0) return;
-    const memberSet = new Set(comment.nodeIds);
-    const obstacles = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(comment.id)];
-    const positions = computeCommentGatherPositions(memberBoxes, obstacles, boardEl?.clientWidth || 860);
-    store.setUnfiledPositions(containerId, positions);
+    const forest = analyzeCommentForest(comments);
+    const parentId = forest.parentOfComment.get(comment.id) ?? null;
+    const positions = computeMacroGatherPositions({
+      nodeBoxes: boxMap,
+      comments,
+      targetNodeIds: comment.nodeIds,
+      targetCommentIds: comment.childCommentIds ?? [],
+      parentCommentId: comment.id,
+      containerWidth: boardEl?.clientWidth || 860,
+      ancestorDepth: (forest.depthOfComment.get(comment.id) ?? 0) + 1,
+      insideExistingFrame: true,
+    });
+    if (Object.keys(positions).length > 0) {
+      store.setUnfiledPositions(containerId, positions);
+    }
+    void parentId;
   }
 
   function openCommentContextMenu(
@@ -1201,21 +1596,84 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     if (!menu) return;
     ev.preventDefault();
     ev.stopPropagation();
-    selectComment(comment.id);
+    if (!selectedCommentIds.includes(comment.id)) {
+      selectComment(comment.id, false);
+    }
+    const selCmIds = getSelectedBoardCommentIds();
+    const selNodeIds = getSelectedBoardNodeIds();
+    const isMultiOrMixed = selCmIds.length > 1 || (selCmIds.length >= 1 && selNodeIds.length >= 1);
+
+    if (isMultiOrMixed) {
+      const mergeLabel =
+        selCmIds.length === 1 && selNodeIds.length > 0
+          ? `将 ${selNodeIds.length} 个节点加入该组`
+          : '重新组合并备注';
+      menu.open(ev.clientX, ev.clientY, [
+        {
+          label: '在外面套上一个组',
+          hint: 'Shift+C',
+          onClick: () => createCommentFromSelection('wrap'),
+        },
+        {
+          label: mergeLabel,
+          hint: 'Alt+C',
+          onClick: () => createCommentFromSelection('mergeOrJoin'),
+        },
+        { separator: true },
+        {
+          label: `解散选中的 ${selCmIds.length} 个备注框（保留节点）`,
+          hint: 'Delete',
+          onClick: () => {
+            if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+              selectedCommentIds = [];
+              toast?.show('已解散备注框（组内节点已保留）');
+              opts.onPanelRefresh?.();
+            }
+          },
+        },
+      ]);
+      return;
+    }
+
+    const { comments } = getScopeData();
+    const forest = analyzeCommentForest(comments);
+    const totalLeafNodes = forest.subtreeNodeIds.get(comment.id) ?? comment.nodeIds;
+    const parentId = forest.parentOfComment.get(comment.id) ?? null;
+
     menu.open(ev.clientX, ev.clientY, [
       {
         label: '重命名备注',
         onClick: () => startCommentInlineRename(frameEl, containerId, comment),
       },
       {
-        label: '整理组内节点',
+        label: '在外层套上一个组',
+        hint: 'Shift+C',
+        onClick: () => createCommentFromSelection('wrap'),
+      },
+      ...(parentId
+        ? [
+            {
+              label: '移出外层备注组',
+              onClick: () => {
+                store.reparentUnfiledItems(containerId, {
+                  commentIds: [comment.id],
+                  targetParentCommentId: forest.parentOfComment.get(parentId) ?? null,
+                  label: '移出外层备注组',
+                });
+                toast?.show('已移出外层备注组');
+              },
+            },
+          ]
+        : []),
+      {
+        label: '整理组内排布',
         onClick: () => tidySingleCommentGroup(containerId, comment),
       },
       {
-        label: `选中组内全部节点 (${comment.nodeIds.length})`,
+        label: `选中组内全部节点 (${totalLeafNodes.length})`,
         onClick: () => {
           clearSelectedComment();
-          applyProjectSelection(comment.nodeIds);
+          applyProjectSelection(totalLeafNodes);
         },
       },
       { separator: true },
@@ -1224,19 +1682,19 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         hint: 'Delete',
         onClick: () => {
           if (store.dissolveUnfiledComment(containerId, comment.id)) {
-            selectedCommentId = null;
+            selectedCommentIds = selectedCommentIds.filter((id) => id !== comment.id);
             toast?.show('已解散备注框（组内节点已保留）');
             opts.onPanelRefresh?.();
           }
         },
       },
       {
-        label: `删除备注组及 ${comment.nodeIds.length} 个节点`,
+        label: `删除备注组及 ${totalLeafNodes.length} 个节点`,
         danger: true,
         onClick: () => {
           const doDelete = (): void => {
             store.deleteUnfiledCommentWithNodes(containerId, comment.id);
-            selectedCommentId = null;
+            selectedCommentIds = selectedCommentIds.filter((id) => id !== comment.id);
             toast?.show('已删除备注组及组内节点');
             opts.onPanelRefresh?.();
           };
@@ -1244,7 +1702,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
             void dialog
               .confirm({
                 title: '删除备注组及组内节点',
-                message: `确定删除备注组「${comment.title || '备注'}」及其包含的 ${comment.nodeIds.length} 个节点吗？按 Ctrl+Z 可撤销。`,
+                message: `确定删除备注组「${comment.title || '备注'}」及其包含的 ${totalLeafNodes.length} 个节点吗？按 Ctrl+Z 可撤销。`,
                 okLabel: '删除',
                 cancelLabel: '取消',
                 danger: true,
@@ -1267,27 +1725,38 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   ): void {
     if (!stageEl || comments.length === 0) return;
 
-    for (const cm of comments) {
-      const memberBoxes = cm.nodeIds
-        .map((id) => placedBoxMap.get(id))
-        .filter((b): b is RectBox => Boolean(b));
-      const bounds = computeCommentBounds(memberBoxes);
-      if (!bounds) continue;
+    const forest = analyzeCommentForest(comments);
+    const boundsMap = computeAllCommentBounds(placedBoxMap, comments, forest);
+    const selSet = new Set(selectedCommentIds);
+
+    // 按前序（外框先于内框）渲染，并赋予逐层递增 z-index，确保内层子框可独立点击拖拽
+    for (const cid of forest.preOrderIds) {
+      const cm = forest.byId.get(cid);
+      const bounds = boundsMap.get(cid);
+      if (!cm || !bounds) continue;
+
+      const depth = forest.depthOfComment.get(cid) ?? 0;
+      const totalLeaves = (forest.subtreeNodeIds.get(cid) ?? cm.nodeIds).length;
+      const subCount = (cm.childCommentIds ?? []).length;
 
       const titleSpan = h('span', { class: 'freeform-comment-title' }, cm.title || '备注');
-      const countSpan = h('span', { class: 'freeform-comment-count' }, String(cm.nodeIds.length));
+      const countSpan = h(
+        'span',
+        { class: 'freeform-comment-count' },
+        subCount > 0 ? `${subCount}组 · ${totalLeaves}` : String(totalLeaves)
+      );
       const dissolveBtn = h(
         'button',
         {
           class: 'freeform-comment-close',
           type: 'button',
-          title: '仅移除备注框（保留组内节点）',
+          title: '仅移除备注框（保留组内节点与子组）',
           'aria-label': '解散备注框',
           onpointerdown: (ev: PointerEvent) => ev.stopPropagation(),
           onclick: (ev: MouseEvent) => {
             ev.stopPropagation();
             if (store.dissolveUnfiledComment(containerId, cm.id)) {
-              if (selectedCommentId === cm.id) selectedCommentId = null;
+              selectedCommentIds = selectedCommentIds.filter((id) => id !== cm.id);
               toast?.show('已解散备注框（组内节点已保留）');
               opts.onPanelRefresh?.();
             }
@@ -1300,7 +1769,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         'div',
         {
           class: 'freeform-comment-head',
-          title: '拖动移动整个备注组；双击重命名；右键更多操作',
+          title: '拖动移动备注组（可拖入/拖出其他组）；Ctrl 点击多选；双击重命名；右键更多操作',
           ondblclick: (ev: MouseEvent) => {
             ev.stopPropagation();
             startCommentInlineRename(frameEl, containerId, cm);
@@ -1312,13 +1781,14 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       const frameEl = h(
         'div',
         {
-          class: `freeform-comment${selectedCommentId === cm.id ? ' is-selected' : ''}`,
-          dataset: { commentId: cm.id, containerId },
+          class: `freeform-comment${selSet.has(cm.id) ? ' is-selected' : ''}`,
+          dataset: { commentId: cm.id, containerId, depth: String(depth) },
           style: {
             left: `${bounds.x}px`,
             top: `${bounds.y}px`,
             width: `${bounds.width}px`,
             height: `${bounds.height}px`,
+            zIndex: String(1 + Math.min(depth, 8)),
             ...(cm.color ? { '--comment-accent': cm.color } : {}),
           },
           onclick: (ev: MouseEvent) => {
@@ -1328,7 +1798,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
             }
             if (ev.target instanceof Element && ev.target.closest('button, input')) return;
             ev.stopPropagation();
-            selectComment(cm.id);
+            selectComment(cm.id, ev.ctrlKey || ev.metaKey || ev.shiftKey);
           },
           oncontextmenu: (ev: MouseEvent) => {
             openCommentContextMenu(ev, containerId, cm, frameEl);
@@ -1337,158 +1807,19 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         [headEl]
       );
 
-      // 整组拖拽（拖动备注标题栏或底板空白处，使用 window 临时监听防打断、防吞点击）
       frameEl.addEventListener('pointerdown', (ev: PointerEvent) => {
         if (ev.button !== 0 || ev.pointerType === 'touch' || spaceDown) return;
         if (ev.shiftKey) return;
         if (ev.target instanceof Element && ev.target.closest('button, input')) return;
         ev.stopPropagation();
 
-        activeDragCleanup?.();
-
-        const pid = ev.pointerId;
-        const sx = ev.clientX;
-        const sy = ev.clientY;
-        const sScrollL = boardEl?.scrollLeft ?? 0;
-        const sScrollT = boardEl?.scrollTop ?? 0;
-        let moved = false;
-        let lastDelta = { dx: 0, dy: 0 };
-        const frameOrigin = {
-          x: parseFloat(frameEl.style.left) || 8,
-          y: parseFloat(frameEl.style.top) || 8,
-          width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
-          height: parseFloat(frameEl.style.height) || frameEl.offsetHeight,
-        };
-        const memberOrigins = new Map<string, FreeformPos>();
-        const memberEls = new Map<string, HTMLElement>();
-        for (const nid of cm.nodeIds) {
-          const el = stageEl?.querySelector<HTMLElement>(
-            `:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`
-          );
-          if (!el) continue;
-          memberEls.set(nid, el);
-          memberOrigins.set(nid, {
-            x: parseFloat(el.style.left) || el.offsetLeft || 20,
-            y: parseFloat(el.style.top) || el.offsetTop || 20,
-          });
-        }
-
-        const cleanupListeners = (): void => {
-          window.removeEventListener('pointermove', onFrameMove);
-          window.removeEventListener('pointerup', finishFrameDrag);
-          window.removeEventListener('pointercancel', finishFrameDrag);
-          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-        };
-
-        const onFrameMove = (moveEv: PointerEvent): void => {
-          if (moveEv.pointerId !== pid) return;
-          const scrollDx = (boardEl?.scrollLeft ?? 0) - sScrollL;
-          const scrollDy = (boardEl?.scrollTop ?? 0) - sScrollT;
-          const rawDx = moveEv.clientX - sx + scrollDx;
-          const rawDy = moveEv.clientY - sy + scrollDy;
-          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-          if (!moved) {
-            moved = true;
-            setFreeformDragging(true);
-            try {
-              window.getSelection()?.removeAllRanges();
-            } catch {
-              /* 忽略 */
-            }
-            frameEl.classList.add('is-dragging-freeform');
-            for (const el of memberEls.values()) el.classList.add('is-dragging-freeform');
-          }
-          moveEv.preventDefault();
-
-          const canvasRect = canvasEl.getBoundingClientRect();
-          const insideCanvas =
-            moveEv.clientX >= canvasRect.left &&
-            moveEv.clientX <= canvasRect.right &&
-            moveEv.clientY >= canvasRect.top &&
-            moveEv.clientY <= canvasRect.bottom;
-          canvasEl.classList.toggle('is-drop-from-unfiled', insideCanvas);
-
-          const memberSet = new Set(cm.nodeIds);
-          const peers = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(cm.id)];
-          const snap = computeFreeformSnap(
-            {
-              x: frameOrigin.x + rawDx,
-              y: frameOrigin.y + rawDy,
-              width: frameOrigin.width,
-              height: frameOrigin.height,
-            },
-            peers,
-            { disableSnap: moveEv.altKey, minPad: 8 }
-          );
-
-          const dx = snap.x - frameOrigin.x;
-          const dy = snap.y - frameOrigin.y;
-          lastDelta = { dx, dy };
-
-          frameEl.style.left = `${snap.x}px`;
-          frameEl.style.top = `${snap.y}px`;
-          for (const [nid, el] of memberEls) {
-            const o = memberOrigins.get(nid)!;
-            el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
-            el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
-          }
-          renderGuides(insideCanvas ? [] : snap.guides);
-          syncStageSize();
-        };
-
-        const finishFrameDrag = (upEv: PointerEvent): void => {
-          if (upEv.pointerId !== pid) return;
-          cleanupListeners();
-          const wasMoved = moved;
-          moved = false;
-          frameEl.classList.remove('is-dragging-freeform');
-          for (const el of memberEls.values()) el.classList.remove('is-dragging-freeform');
-          canvasEl.classList.remove('is-drop-from-unfiled');
-          renderGuides([]);
-          if (!wasMoved) return;
-          armTrailingClickSuppression();
-
-          const isCancel = upEv.type === 'pointercancel';
-          const canvasRect = canvasEl.getBoundingClientRect();
-          const droppedOnCanvas =
-            !isCancel &&
-            upEv.clientX >= canvasRect.left &&
-            upEv.clientX <= canvasRect.right &&
-            upEv.clientY >= canvasRect.top &&
-            upEv.clientY <= canvasRect.bottom;
-
-          isDraggingFreeform = false;
-          document.body.classList.remove('is-dragging-freeform');
-
-          if (droppedOnCanvas && opts.onCrossDropToCanvas) {
-            const accepted = opts.onCrossDropToCanvas(cm.nodeIds, upEv.clientX, upEv.clientY);
-            if (accepted) {
-              deferredRender = false;
-              return;
-            }
-          }
-
-          const nextPos: Record<string, FreeformPos> = {};
-          let changed = false;
-          for (const [nid, o] of memberOrigins) {
-            const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
-            const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
-            nextPos[nid] = { x: nx, y: ny };
-            if (nx !== o.x || ny !== o.y) changed = true;
-          }
-          if (changed) {
-            deferredRender = false;
-            store.setUnfiledPositions(containerId, nextPos);
-          } else if (deferredRender) {
-            deferredRender = false;
-            render();
-          }
-        };
-
-        activeDragCleanup = cleanupListeners;
-        window.addEventListener('pointermove', onFrameMove);
-        window.addEventListener('pointerup', finishFrameDrag);
-        window.addEventListener('pointercancel', finishFrameDrag);
+        startFreeformDrag({
+          ev,
+          containerId,
+          primaryKind: 'comment',
+          primaryId: cm.id,
+          primaryEl: frameEl,
+        });
       });
 
       stageEl.appendChild(frameEl);
@@ -1536,7 +1867,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     renderGuides([]);
 
     if (scope === 'knowledge' && knowledgeAdapter) {
-      selectedCommentId = null;
+      selectedCommentIds = [];
       const extra = knowledgeAdapter.renderToolbarExtra();
       clear(extraBarEl);
       if (extra) {
@@ -1568,9 +1899,8 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     clear(extraBarEl);
 
     const { ids, posMap, comments, containerId } = getScopeData();
-    if (selectedCommentId && !comments.some((c) => c.id === selectedCommentId)) {
-      selectedCommentId = null;
-    }
+    const validCmSet = new Set(comments.map((c) => c.id));
+    selectedCommentIds = selectedCommentIds.filter((id) => validCmSet.has(id));
 
     if (ids.length === 0) {
       stageEl.appendChild(
@@ -1652,8 +1982,14 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
 
   function syncSelectionClasses(): void {
     const sel = store.selection;
-    if (sel.nodeId !== null || sel.axisId !== null) {
+    if (sel.axisId !== null) {
       clearSelectedComment();
+    } else if (sel.nodeId !== null) {
+      const { ids } = getScopeData();
+      const onBoard = scope !== 'knowledge' && ids.includes(sel.nodeId);
+      if (!onBoard || !lastPointerAdditive) {
+        clearSelectedComment();
+      }
     }
     for (const [id, li] of nodeElMap) {
       const card = directCardOf(li);
@@ -1664,6 +2000,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       card.classList.toggle('is-primary', isPrimary);
       card.setAttribute('aria-selected', selected ? 'true' : 'false');
     }
+    syncCommentSelectionClasses();
   }
 
   function setScope(next: UnfiledScope, expand = false): void {
@@ -1676,53 +2013,253 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     opts.onPanelRefresh?.();
   }
 
-  function createCommentFromSelection(): string | null {
-    if (resizer) resizer.setCollapsed(false);
+  function executeProjectCommentAction(
+    action: CommentCreateResolvedAction,
+    selNodes: readonly string[],
+    selComments: readonly string[],
+    parentCommentId: string | null,
+    ancestorDepth: number
+  ): string | null {
     if (!stageEl || !boardEl) return null;
+    const { comments, containerId } = getScopeData();
+    const forest = analyzeCommentForest(comments);
+    const boxMap = new Map<string, RectBox>();
+    for (const b of measureItemBoxes()) boxMap.set(b.id, b);
+    const width = boardEl.clientWidth || 860;
 
-    if (scope === 'knowledge' && knowledgeAdapter) {
-      const selIds = knowledgeAdapter.getSelectedNodeIds();
-      if (selIds.length === 0) {
-        toast?.show('请先在资料库中框选或点击选中要分组的卡片，再添加备注（快捷键 C）', {
-          kind: 'warn',
-        });
-        return null;
-      }
-      const cid = knowledgeAdapter.createCommentFromSelection(stageEl, boardEl.clientWidth || 860);
-      if (cid) {
-        pendingRenameCommentId = cid;
+    if (action === 'join' && selComments.length === 1 && selNodes.length > 0) {
+      const targetCm = forest.byId.get(selComments[0]!);
+      if (!targetCm) return null;
+      const mergedDirectNodes = Array.from(new Set([...targetCm.nodeIds, ...selNodes]));
+      const gathered = computeMacroGatherPositions({
+        nodeBoxes: boxMap,
+        comments,
+        targetNodeIds: mergedDirectNodes,
+        targetCommentIds: targetCm.childCommentIds ?? [],
+        parentCommentId: targetCm.id,
+        containerWidth: width,
+        ancestorDepth: (forest.depthOfComment.get(targetCm.id) ?? 0) + 1,
+        insideExistingFrame: true,
+      });
+      const ok = store.reparentUnfiledItems(containerId, {
+        nodeIds: selNodes,
+        targetParentCommentId: targetCm.id,
+        positions: gathered,
+        label: '将节点加入备注组',
+      });
+      if (ok) {
+        selectedCommentIds = [targetCm.id];
+        store.select(null);
         render();
         opts.onPanelRefresh?.();
-        toast?.show(`已将 ${selIds.length} 张资料卡片聚拢为备注组`);
+        toast?.show(`已将 ${selNodes.length} 个节点加入备注组「${targetCm.title || '备注'}」`);
+        return targetCm.id;
+      }
+      return null;
+    }
+
+    if (action === 'merge') {
+      const allLeafNodes: string[] = [];
+      const seenLeaf = new Set<string>();
+      const dissolveIds: string[] = [];
+      for (const cid of selComments) {
+        for (const subC of forest.subtreeCommentIds.get(cid) ?? [cid]) {
+          dissolveIds.push(subC);
+        }
+        for (const nid of forest.subtreeNodeIds.get(cid) ?? []) {
+          if (!seenLeaf.has(nid)) {
+            seenLeaf.add(nid);
+            allLeafNodes.push(nid);
+          }
+        }
+      }
+      for (const nid of selNodes) {
+        if (!seenLeaf.has(nid)) {
+          seenLeaf.add(nid);
+          allLeafNodes.push(nid);
+        }
+      }
+      if (allLeafNodes.length === 0) return null;
+
+      const selectedBoxes = allLeafNodes
+        .map((id) => boxMap.get(id))
+        .filter((b): b is RectBox => Boolean(b));
+      const dissolveSet = new Set(dissolveIds);
+      const obstacleNodes = measureItemBoxes(seenLeaf);
+      const obstacleFrames = measureCommentFrameBoxes(dissolveSet);
+      const minFramePos: FreeformPos = {
+        x: 16 + ancestorDepth * COMMENT_PAD_X,
+        y: 16 + ancestorDepth * COMMENT_PAD_TOP,
+      };
+      const gathered = computeCommentGatherPositions(
+        selectedBoxes,
+        [...obstacleNodes, ...obstacleFrames],
+        width,
+        minFramePos
+      );
+      const cid = store.createUnfiledComment(containerId, allLeafNodes, gathered, '备注', '', {
+        parentCommentId,
+        dissolveCommentIds: dissolveIds,
+      });
+      if (cid) {
+        pendingRenameCommentId = cid;
+        selectedCommentIds = [cid];
+        store.select(null);
+        render();
+        opts.onPanelRefresh?.();
+        toast?.show(`已将 ${allLeafNodes.length} 个节点重新组合并添加备注组`);
       }
       return cid;
     }
 
-    const selIds = getSelectedBoardNodeIds();
-    if (selIds.length === 0) {
-      toast?.show('请先在自由画板中框选或点击选中要分组的节点，再添加备注（快捷键 C）', {
-        kind: 'warn',
-      });
-      return null;
-    }
-
-    const { containerId } = getScopeData();
-    const selSet = new Set(selIds);
-    const allBoxes = measureItemBoxes();
-    const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
-    const obstacleBoxes = [...allBoxes.filter((b) => !selSet.has(b.id)), ...measureCommentFrameBoxes()];
-    const gathered = computeCommentGatherPositions(selectedBoxes, obstacleBoxes, boardEl.clientWidth || 860);
-
-    const cid = store.createUnfiledComment(containerId, selIds, gathered, '备注', '');
+    // action === 'wrap' 或 'auto'（纯节点建组 / 单组或混合外层套组）
+    const gathered = computeMacroGatherPositions({
+      nodeBoxes: boxMap,
+      comments,
+      targetNodeIds: selNodes,
+      targetCommentIds: selComments,
+      parentCommentId,
+      containerWidth: width,
+      ancestorDepth: ancestorDepth + 1,
+    });
+    const cid = store.createUnfiledComment(containerId, selNodes, gathered, '备注', '', {
+      childCommentIds: selComments,
+      parentCommentId,
+    });
     if (cid) {
       pendingRenameCommentId = cid;
-      selectedCommentId = cid;
+      selectedCommentIds = [cid];
       store.select(null);
       render();
       opts.onPanelRefresh?.();
-      toast?.show(`已将 ${selIds.length} 个画板节点聚拢并添加备注组`);
+      toast?.show(
+        selComments.length > 0
+          ? '已在所选项外层套上新备注组'
+          : `已将 ${selNodes.length} 个画板节点聚拢并添加备注组`
+      );
     }
     return cid;
+  }
+
+  function createCommentFromSelection(mode: CommentCreateTriggerMode = 'ask'): string | null {
+    if (resizer) resizer.setCollapsed(false);
+    if (!stageEl || !boardEl) return null;
+
+    const isKnowledge = scope === 'knowledge' && Boolean(knowledgeAdapter);
+    const comments = isKnowledge
+      ? (knowledgeAdapter!.getActiveCategoryComments())
+      : getScopeData().comments;
+    const selNodes = getSelectedBoardNodeIds();
+    const selComments = getSelectedBoardCommentIds();
+
+    const check = validateSameLevelSelection(comments, selNodes, selComments);
+    if (!check.ok) {
+      if (check.reason === 'cross-boundary') {
+        toast?.show('不能同时为组内的节点/组与组外的节点/组添加备注，这会破坏原有分组结构', {
+          kind: 'warn',
+        });
+      } else {
+        toast?.show('请先在自由画板中选中节点或备注组，再添加备注（C / Shift+C / Alt+C）', {
+          kind: 'warn',
+        });
+      }
+      return null;
+    }
+
+    const gCount = selComments.length;
+    const nCount = selNodes.length;
+    const runAction = (action: CommentCreateResolvedAction): string | null => {
+      if (isKnowledge && knowledgeAdapter && stageEl && boardEl) {
+        const cid = knowledgeAdapter.executeCommentAction(
+          stageEl,
+          boardEl.clientWidth || 860,
+          action,
+          check.parentCommentId,
+          check.ancestorDepth
+        );
+        if (cid) {
+          if (action !== 'join') pendingRenameCommentId = cid;
+          render();
+          opts.onPanelRefresh?.();
+        }
+        return cid;
+      }
+      return executeProjectCommentAction(
+        action,
+        selNodes,
+        selComments,
+        check.parentCommentId,
+        check.ancestorDepth
+      );
+    };
+
+    // 情况 0（仅选中同级节点）或 情况 4（仅选中 1 个备注组）：无需弹窗，直接同步执行
+    if (gCount === 0) {
+      return runAction('auto');
+    }
+    if (gCount === 1 && nCount === 0) {
+      return runAction('wrap');
+    }
+
+    // 快捷键直达（Shift+C 外层套组 / Alt+C 合并或加入）
+    if (mode === 'wrap') {
+      return runAction('wrap');
+    }
+    if (mode === 'mergeOrJoin') {
+      return runAction(gCount === 1 && nCount >= 1 ? 'join' : 'merge');
+    }
+
+    // mode === 'ask' 且处于需求 1 / 2 / 3：弹出询问对话框
+    if (!dialog) {
+      return runAction('wrap');
+    }
+
+    if (gCount === 1 && nCount >= 1) {
+      const targetCm = comments.find((c) => c.id === selComments[0]);
+      const gTitle = targetCm?.title || '备注';
+      void dialog
+        .open<'join' | 'wrap' | null>({
+          title: '为备注组与节点添加备注',
+          content: h(
+            'p',
+            { class: 'dialog-text' },
+            `当前同时选中了备注组「${gTitle}」与 ${nCount} 个节点，请选择操作方式（也可直接用快捷键 Alt+C 加入组，或 Shift+C 外层套组）：`
+          ),
+          actions: [
+            { label: '取消', value: null },
+            { label: '将节点加入该组 (Alt+C)', value: 'join' },
+            { label: '在外面套上一个组 (Shift+C)', value: 'wrap', primary: true },
+          ],
+          dismissValue: null,
+        })
+        .then((choice) => {
+          if (choice) runAction(choice);
+        });
+      return null;
+    }
+
+    const title =
+      nCount > 0 ? '为多个备注组与节点添加备注' : '为多个备注组添加备注';
+    const msg =
+      nCount > 0
+        ? `当前同时选中了 ${gCount} 个备注组与 ${nCount} 个节点，请选择组合方式（也可直接用快捷键 Alt+C 重新组合，或 Shift+C 外层套组）：`
+        : `当前同时选中了 ${gCount} 个备注组，请选择组合方式（也可直接用快捷键 Alt+C 重新组合，或 Shift+C 外层套组）：`;
+
+    void dialog
+      .open<'merge' | 'wrap' | null>({
+        title,
+        content: h('p', { class: 'dialog-text' }, msg),
+        actions: [
+          { label: '取消', value: null },
+          { label: '重新组合并备注 (Alt+C)', value: 'merge' },
+          { label: '在外面套上一个组 (Shift+C)', value: 'wrap', primary: true },
+        ],
+        dismissValue: null,
+      })
+      .then((choice) => {
+        if (choice) runAction(choice);
+      });
+    return null;
   }
 
   function findCommentContainingNode(
@@ -1745,9 +2282,82 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   }
 
   function renderCommentPanel(panelEl: HTMLElement): boolean {
+    if (scope === 'knowledge') return false;
+    const selCmIds = getSelectedBoardCommentIds();
+    if (selCmIds.length === 0) return false;
+    const selNodeIds = getSelectedBoardNodeIds();
+    const { containerId, comments } = getScopeData();
+    const forest = analyzeCommentForest(comments);
+
+    // 多组或组+节点混合多选汇总面板
+    if (selCmIds.length > 1 || selNodeIds.length > 0) {
+      const check = validateSameLevelSelection(comments, selNodeIds, selCmIds, forest);
+      const isJoinCase = selCmIds.length === 1 && selNodeIds.length > 0;
+      const summaryTitle =
+        selNodeIds.length > 0
+          ? `已选中 ${selCmIds.length} 个备注组与 ${selNodeIds.length} 个节点`
+          : `已选中 ${selCmIds.length} 个备注组`;
+      clear(panelEl);
+      panelEl.appendChild(
+        h('div', { class: 'panel-inner comment-panel' }, [
+          h('div', { class: 'knowledge-panel-badge' }, '自由画板 · 混合多选'),
+          h('h2', { class: 'panel-title' }, summaryTitle),
+          h(
+            'p',
+            { class: 'panel-hint' },
+            check.ok
+              ? '可直接按 Shift+C 在外层套组、按 Alt+C 合并/加入组，或按 C 弹出选择对话框。'
+              : '所选项跨越了原有分组边界（同时包含组内与组外项），不能合并为新备注组。'
+          ),
+          h('div', { class: 'panel-actions' }, [
+            h(
+              'button',
+              {
+                class: 'btn btn-primary btn-small',
+                type: 'button',
+                disabled: !check.ok,
+                onclick: () => createCommentFromSelection('wrap'),
+              },
+              '在外层套上一个组 (Shift+C)'
+            ),
+            h(
+              'button',
+              {
+                class: 'btn btn-small',
+                type: 'button',
+                disabled: !check.ok,
+                onclick: () => createCommentFromSelection('mergeOrJoin'),
+              },
+              isJoinCase ? '将节点加入该组 (Alt+C)' : '重新组合并备注 (Alt+C)'
+            ),
+          ]),
+          h('div', { class: 'panel-footer' }, [
+            h(
+              'button',
+              {
+                class: 'btn',
+                type: 'button',
+                onclick: () => {
+                  if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+                    selectedCommentIds = [];
+                    toast?.show('已解散选中的备注框（组内节点已保留）');
+                    opts.onPanelRefresh?.();
+                  }
+                },
+              },
+              `解散选中的 ${selCmIds.length} 个备注框`
+            ),
+          ]),
+        ])
+      );
+      return true;
+    }
+
     const sel = getSelectedComment();
     if (!sel) return false;
-    const { containerId, comment } = sel;
+    const { comment } = sel;
+    const totalLeafNodes = forest.subtreeNodeIds.get(comment.id) ?? comment.nodeIds;
+    const subCount = (comment.childCommentIds ?? []).length;
     const theme = store.viewState.theme;
     const choices = colorChoicesForTheme(theme);
     const labels = colorLabelsForTheme(theme);
@@ -1787,7 +2397,13 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     clear(panelEl);
     panelEl.appendChild(
       h('div', { class: 'panel-inner comment-panel' }, [
-        h('div', { class: 'knowledge-panel-badge' }, `自由画板 · 蓝图备注组（${comment.nodeIds.length} 个节点）`),
+        h(
+          'div',
+          { class: 'knowledge-panel-badge' },
+          subCount > 0
+            ? `自由画板 · 蓝图备注组（${subCount} 个子组 · ${totalLeafNodes.length} 个节点）`
+            : `自由画板 · 蓝图备注组（${totalLeafNodes.length} 个节点）`
+        ),
         h('h2', { class: 'panel-title' }, '编辑备注组'),
         h('label', { class: 'field' }, [h('span', { class: 'field-label' }, '备注标题'), titleInput]),
         h('div', { class: 'field' }, [h('span', { class: 'field-label' }, '备注框配色'), swatches]),
@@ -1808,7 +2424,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
               type: 'button',
               onclick: () => {
                 clearSelectedComment();
-                applyProjectSelection(comment.nodeIds);
+                applyProjectSelection(totalLeafNodes);
               },
             },
             '选中组内全部节点'
@@ -1822,7 +2438,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
               type: 'button',
               onclick: () => {
                 if (store.dissolveUnfiledComment(containerId, comment.id)) {
-                  selectedCommentId = null;
+                  selectedCommentIds = [];
                   toast?.show('已解散备注框（组内节点已保留）');
                   opts.onPanelRefresh?.();
                 }
@@ -1837,7 +2453,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
               type: 'button',
               onclick: () => {
                 store.deleteUnfiledCommentWithNodes(containerId, comment.id);
-                selectedCommentId = null;
+                selectedCommentIds = [];
                 toast?.show('已删除备注组及组内节点');
                 opts.onPanelRefresh?.();
               },
@@ -1933,7 +2549,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
 
   function clearDropHighlight(): void {
     setDropHover(false);
-    setCommentDropHighlight(null);
+    setCommentDragFeedback(null, null);
     renderGuides([]);
   }
 
@@ -1994,6 +2610,8 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     getScope: () => scope,
     getActiveContainerId,
     getSelectedComment,
+    getSelectedCommentIds: getSelectedBoardCommentIds,
+    selectComments,
     clearSelectedComment,
     renderCommentPanel,
     createCommentFromSelection,

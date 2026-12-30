@@ -64,6 +64,7 @@ const MIME_MAP: Readonly<Record<string, string>> = {
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -479,6 +480,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
             nodes: nextContent.nodes,
             globalUnfiled: nextContent.globalUnfiled ?? [],
             globalUnfiledPos: nextContent.globalUnfiledPos ?? {},
+            globalUnfiledComments: nextContent.globalUnfiledComments ?? [],
           }).project;
           store.load(assembled, { unsaved: true });
           serverRev++;
@@ -570,7 +572,10 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       const rawHtml = fs.readFileSync(htmlPath, 'utf8');
       const injected = rawHtml.includes('name="tl-lan-server"')
         ? rawHtml
-        : rawHtml.replace('</head>', '  <meta name="tl-lan-server" content="1">\n</head>');
+        : rawHtml.replace(
+            '</head>',
+            '  <meta name="tl-lan-server" content="1">\n  <link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">\n</head>'
+          );
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(injected);
       return;

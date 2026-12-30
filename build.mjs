@@ -39,5 +39,21 @@ if (fs.existsSync(manifestSrc)) {
   fs.copyFileSync(manifestSrc, path.join(distDir, 'manifest.webmanifest'));
 }
 
+const iconsSrcDir = path.join(__dirname, 'src/icons');
+if (fs.existsSync(iconsSrcDir)) {
+  const iconsDistDir = path.join(distDir, 'icons');
+  fs.mkdirSync(iconsDistDir, { recursive: true });
+  for (const name of fs.readdirSync(iconsSrcDir)) {
+    const srcFile = path.join(iconsSrcDir, name);
+    if (fs.statSync(srcFile).isFile()) {
+      fs.copyFileSync(srcFile, path.join(iconsDistDir, name));
+    }
+  }
+  const favSrc = path.join(iconsSrcDir, 'favicon.ico');
+  if (fs.existsSync(favSrc)) {
+    fs.copyFileSync(favSrc, path.join(distDir, 'favicon.ico'));
+  }
+}
+
 const outBytes = fs.statSync(path.join(distDir, 'app.js')).size;
 console.log(`Built dist/app.js (${(outBytes / 1024).toFixed(1)} KB)`);

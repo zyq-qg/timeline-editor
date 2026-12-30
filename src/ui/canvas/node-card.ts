@@ -304,7 +304,7 @@ export function buildNodeCard(
       },
     },
     [
-      depth === 0 ? h('span', { class: 'node-anchor' }) : null,
+      depth === 0 && !inUnfiled ? h('span', { class: 'node-anchor' }) : null,
       h(
         'button',
         {

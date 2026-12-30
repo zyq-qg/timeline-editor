@@ -97,5 +97,25 @@ describe('unit-knowledge: 跨项目灵感知识库状态机、分类管理与带
     ks.select(k1);
     ks.select(k3, { range: true });
     assert.deepEqual(ks.selectedNodeIds, [k1, k2, k3]);
+
+    // 资料库嵌套备注组、多组选中与拖入/拖出重挂
+    const g1 = ks.createComment(catId, [k1], undefined, '子组一')!;
+    const g2 = ks.createComment(catId, [k2], undefined, '子组二')!;
+    ks.selectComment(g1);
+    ks.selectComment(g2, { additive: true });
+    assert.deepEqual(ks.selectedCommentIds, [g1, g2]);
+
+    const outer = ks.createComment(catId, [k3], undefined, '外层组', '', { childCommentIds: [g1, g2] })!;
+    assert.ok(outer);
+    const rtNested = normalizeKnowledgeData(JSON.parse(ks.serialize()));
+    const rtOuter = rtNested.categories[0]?.comments.find((c) => c.id === outer);
+    assert.deepEqual(rtOuter?.childCommentIds, [g1, g2]);
+    assert.deepEqual(rtOuter?.nodeIds, [k3]);
+
+    assert.equal(ks.reparentItems(catId, { commentIds: [g2], targetParentCommentId: null }), true);
+    assert.equal(
+      ks.activeCategory().comments.find((c) => c.id === outer)?.childCommentIds?.includes(g2) ?? false,
+      false
+    );
   });
 });

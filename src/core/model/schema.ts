@@ -43,6 +43,158 @@ function asString(val: unknown, fallback = ''): string {
 }
 
 /**
+ * 清洗并规范化自由画板 / 资料库备注组森林（显式栈，零递归）：
+ * - 保证每个备注组 ID 唯一且不以保留前缀 `unfiled:` 开头；
+ * - 保证每个节点至多直接属于一个备注组；
+ * - 保证 `childCommentIds` 指向已存在的备注组、无自环/环路且每个子组至多一个父组（严格森林）；
+ * - 按显式栈后序自底向上裁剪空备注组（仅保留含至少 1 个直属节点或存活子组的备注组）。
+ */
+export function sanitizeCommentsForest(
+  rawComments: readonly unknown[] | undefined,
+  validNodeSet: ReadonlySet<string>
+): FreeformComment[] {
+  if (!Array.isArray(rawComments) || rawComments.length === 0) return [];
+
+  interface DraftComment {
+    id: string;
+    title: string;
+    color: string;
+    nodeIds: string[];
+    rawChildren: string[];
+    childCommentIds: string[];
+  }
+
+  const seenIds = new Set<string>();
+  const claimedNodes = new Set<string>();
+  const list: DraftComment[] = [];
+  const byId = new Map<string, DraftComment>();
+
+  for (const rc of rawComments) {
+    if (!isPlainObject(rc)) continue;
+    let cid = asString(rc.id, '').trim();
+    if (!cid || cid.startsWith('unfiled:') || seenIds.has(cid)) {
+      cid = uid('cm');
+      while (seenIds.has(cid)) cid = uid('cm');
+    }
+    seenIds.add(cid);
+
+    const memberIds: string[] = [];
+    if (Array.isArray(rc.nodeIds)) {
+      for (const nid of rc.nodeIds) {
+        if (typeof nid === 'string' && validNodeSet.has(nid) && !claimedNodes.has(nid)) {
+          claimedNodes.add(nid);
+          memberIds.push(nid);
+        }
+      }
+    }
+
+    const rawChildren: string[] = [];
+    if (Array.isArray(rc.childCommentIds)) {
+      const seenChild = new Set<string>();
+      for (const ch of rc.childCommentIds) {
+        if (typeof ch === 'string' && ch.length > 0 && !seenChild.has(ch)) {
+          seenChild.add(ch);
+          rawChildren.push(ch);
+        }
+      }
+    }
+
+    const entry: DraftComment = {
+      id: cid,
+      title: asString(rc.title, '备注'),
+      color: asString(rc.color, ''),
+      nodeIds: memberIds,
+      rawChildren,
+      childCommentIds: [],
+    };
+    list.push(entry);
+    byId.set(cid, entry);
+  }
+
+  const parentOf = new Map<string, string>();
+  const maxSteps = list.length + 1;
+  for (const cm of list) {
+    for (const childId of cm.rawChildren) {
+      if (childId === cm.id || !byId.has(childId) || parentOf.has(childId)) continue;
+      let cur: string | undefined = cm.id;
+      let steps = 0;
+      let createsCycle = false;
+      while (cur && steps < maxSteps) {
+        if (cur === childId) {
+          createsCycle = true;
+          break;
+        }
+        cur = parentOf.get(cur);
+        steps++;
+      }
+      if (createsCycle) continue;
+      parentOf.set(childId, cm.id);
+      cm.childCommentIds.push(childId);
+    }
+  }
+
+  const postOrder: string[] = [];
+  const visited = new Set<string>();
+  const roots = list.filter((cm) => !parentOf.has(cm.id)).map((cm) => cm.id);
+  const stack: Array<{ id: string; expanded: boolean }> = [];
+  for (let i = roots.length - 1; i >= 0; i--) {
+    stack.push({ id: roots[i]!, expanded: false });
+  }
+  while (stack.length > 0) {
+    const top = stack.pop()!;
+    if (top.expanded) {
+      postOrder.push(top.id);
+      continue;
+    }
+    if (visited.has(top.id)) continue;
+    visited.add(top.id);
+    stack.push({ id: top.id, expanded: true });
+    const entry = byId.get(top.id);
+    if (entry) {
+      for (let i = entry.childCommentIds.length - 1; i >= 0; i--) {
+        const cid = entry.childCommentIds[i]!;
+        if (!visited.has(cid)) stack.push({ id: cid, expanded: false });
+      }
+    }
+  }
+  for (const cm of list) {
+    if (!visited.has(cm.id)) postOrder.push(cm.id);
+  }
+
+  const surviving = new Set<string>();
+  for (const id of postOrder) {
+    const cm = byId.get(id);
+    if (!cm) continue;
+    cm.childCommentIds = cm.childCommentIds.filter((cid) => surviving.has(cid));
+    if (cm.nodeIds.length > 0 || cm.childCommentIds.length > 0) {
+      surviving.add(id);
+    }
+  }
+
+  const out: FreeformComment[] = [];
+  for (const cm of list) {
+    if (!surviving.has(cm.id)) continue;
+    if (cm.childCommentIds.length > 0) {
+      out.push({
+        id: cm.id,
+        title: cm.title,
+        color: cm.color,
+        nodeIds: cm.nodeIds,
+        childCommentIds: cm.childCommentIds,
+      });
+    } else {
+      out.push({
+        id: cm.id,
+        title: cm.title,
+        color: cm.color,
+        nodeIds: cm.nodeIds,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * 校验并规范化 v4 项目 JSON。
  * 保证任何非法或畸形输入只抛出带中文说明的 Error，绝不抛出原生 TypeError/RangeError，
  * 且绝不污染 Object.prototype，深层树一律使用显式栈遍历。
@@ -311,37 +463,10 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
         }
       }
 
-      const unfiledComments: FreeformComment[] = [];
-      if (Array.isArray(rp.unfiledComments)) {
-        const unfiledSet = new Set(unfiled);
-        const claimedByComment = new Set<string>();
-        const seenCommentIds = new Set<string>();
-        for (const rc of rp.unfiledComments) {
-          if (!isPlainObject(rc)) continue;
-          let cid = asString(rc.id, '').trim();
-          if (!cid || cid.startsWith('unfiled:') || seenCommentIds.has(cid)) {
-            cid = uid('cm');
-            while (seenCommentIds.has(cid)) cid = uid('cm');
-          }
-          const memberIds: string[] = [];
-          if (Array.isArray(rc.nodeIds)) {
-            for (const nid of rc.nodeIds) {
-              if (typeof nid === 'string' && unfiledSet.has(nid) && !claimedByComment.has(nid)) {
-                claimedByComment.add(nid);
-                memberIds.push(nid);
-              }
-            }
-          }
-          if (memberIds.length === 0) continue;
-          seenCommentIds.add(cid);
-          unfiledComments.push({
-            id: cid,
-            title: asString(rc.title, '备注'),
-            color: asString(rc.color, ''),
-            nodeIds: memberIds,
-          });
-        }
-      }
+      const unfiledComments = sanitizeCommentsForest(
+        Array.isArray(rp.unfiledComments) ? rp.unfiledComments : [],
+        new Set(unfiled)
+      );
 
       pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos, unfiledComments });
     }
@@ -366,37 +491,10 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
     }
   }
 
-  const globalUnfiledComments: FreeformComment[] = [];
-  if (Array.isArray(raw.globalUnfiledComments)) {
-    const globalSet = new Set(globalUnfiled);
-    const claimedByComment = new Set<string>();
-    const seenCommentIds = new Set<string>();
-    for (const rc of raw.globalUnfiledComments) {
-      if (!isPlainObject(rc)) continue;
-      let cid = asString(rc.id, '').trim();
-      if (!cid || cid.startsWith('unfiled:') || seenCommentIds.has(cid)) {
-        cid = uid('cm');
-        while (seenCommentIds.has(cid)) cid = uid('cm');
-      }
-      const memberIds: string[] = [];
-      if (Array.isArray(rc.nodeIds)) {
-        for (const nid of rc.nodeIds) {
-          if (typeof nid === 'string' && globalSet.has(nid) && !claimedByComment.has(nid)) {
-            claimedByComment.add(nid);
-            memberIds.push(nid);
-          }
-        }
-      }
-      if (memberIds.length === 0) continue;
-      seenCommentIds.add(cid);
-      globalUnfiledComments.push({
-        id: cid,
-        title: asString(rc.title, '备注'),
-        color: asString(rc.color, ''),
-        nodeIds: memberIds,
-      });
-    }
-  }
+  const globalUnfiledComments = sanitizeCommentsForest(
+    Array.isArray(raw.globalUnfiledComments) ? raw.globalUnfiledComments : [],
+    new Set(globalUnfiled)
+  );
 
   if (pages.length === 0) {
     const fallback = emptyProject(now);

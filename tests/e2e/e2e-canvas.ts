@@ -2143,6 +2143,228 @@ async function runUnfiledSection(
     assert.ok(kMenuLabels.some((l) => l.includes('全选当前分类卡片')), `资料库空白右键菜单应含全选当前分类卡片：${kMenuLabels.join(', ')}`);
   });
 
+  await suite.check('应用图标离线加载、自由画板移除节点左上角圆环、嵌套备注组6项混合多选/快捷键/询问弹窗与拖入拖出', async () => {
+    const mouseClick = async (x: number, y: number, opts?: { button?: 'left' | 'right'; modifiers?: number }) => {
+      const button = opts?.button ?? 'left';
+      const modifiers = opts?.modifiers ?? 0;
+      const buttons = button === 'right' ? 2 : 1;
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+      await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: 1, modifiers });
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1, modifiers });
+    };
+    const mouseDrag = async (x1: number, y1: number, x2: number, y2: number) => {
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+      await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1 });
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2), buttons: 1 });
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x2, y: y2, buttons: 1 });
+      await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+    };
+
+    // 1) 应用图标 & 自由画板节点左上角圆环移除验证
+    const iconAndAnchor = await page.evaluate<{
+      hasFavicon: boolean;
+      brandLoaded: boolean;
+      canvasHasAnchor: boolean;
+      unfiledAnchorCount: number;
+      n1: string;
+      n2: string;
+      n3: string;
+      n4: string;
+      g1: string;
+      g2: string;
+    }>(`
+      TL.store.reset();
+      const ax = TL.store.activePage().axes[0].id;
+      const cn = TL.store.addNodeToAxis(ax);
+      TL.store.setField(cn, 'title', '主轴节点');
+
+      const pid = TL.store.activePage().id;
+      const cid = TL.store.unfiledId(pid);
+      TL.unfiled.setScope('page', true);
+      document.getElementById('workspace-center')?.style.setProperty('--unfiled-h', '380px');
+      const n1 = TL.store.addUnfiled(pid, { x: 60, y: 110 });
+      TL.store.setField(n1, 'title', '组一卡');
+      const n2 = TL.store.addUnfiled(pid, { x: 320, y: 110 });
+      TL.store.setField(n2, 'title', '组二卡');
+      const n3 = TL.store.addUnfiled(pid, { x: 580, y: 110 });
+      TL.store.setField(n3, 'title', '自由卡A');
+      const n4 = TL.store.addUnfiled(pid, { x: 800, y: 110 });
+      TL.store.setField(n4, 'title', '自由卡B');
+      const g1 = TL.store.createUnfiledComment(cid, [n1], undefined, '备注一');
+      const g2 = TL.store.createUnfiledComment(cid, [n2], undefined, '备注二');
+      TL.store.select(null);
+      TL.unfiled.render();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      const fav = document.querySelector('link[rel="icon"]');
+      const brand = document.getElementById('topbar-brand-icon');
+      return {
+        hasFavicon: Boolean(fav && fav.getAttribute('href')?.startsWith('data:image/png;base64,')),
+        brandLoaded: Boolean(brand && brand.complete && brand.naturalWidth > 0),
+        canvasHasAnchor: Boolean(document.querySelector('#canvas .node-anchor')),
+        unfiledAnchorCount: document.querySelectorAll('#unfiled-workbench .node-anchor').length,
+        n1, n2, n3, n4, g1, g2,
+      };
+    `);
+    assert.strictEqual(iconAndAnchor.hasFavicon, true, '离线页头应内嵌 PNG favicon');
+    assert.strictEqual(iconAndAnchor.brandLoaded, true, '顶栏品牌图标应成功加载');
+    assert.strictEqual(iconAndAnchor.canvasHasAnchor, true, '主画布纵向时间轴顶层节点应保留主轴圆环锚点');
+    assert.strictEqual(iconAndAnchor.unfiledAnchorCount, 0, '自由画板卡片不应再渲染左上角圆环锚点');
+
+    const headCenter = async (cmId: string) =>
+      page.evaluate<{ x: number; y: number }>(`
+        const el = document.querySelector('#unfiled-workbench .freeform-comment[data-comment-id="' + ${JSON.stringify(cmId)} + '"] .freeform-comment-head');
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + 28), y: Math.round(r.top + r.height / 2) };
+      `);
+    const cardCenter = async (nodeId: string) =>
+      page.evaluate<{ x: number; y: number }>(`
+        const el = document.querySelector('#unfiled-workbench .unfiled-item[data-unfiled-node-id="' + ${JSON.stringify(nodeId)} + '"] .node-card');
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      `);
+
+    // 2) 需求 6：Ctrl 选中组内节点 n1 + 组外节点 n3，按 C 必须拦截并弹警告，不破坏原组
+    const pN1 = await cardCenter(iconAndAnchor.n1);
+    const pN3 = await cardCenter(iconAndAnchor.n3);
+    await mouseClick(pN1.x, pN1.y);
+    await nextFrames(page);
+    await mouseClick(pN3.x, pN3.y, { modifiers: 2 });
+    await nextFrames(page);
+    const blockedRes = await page.evaluate<{ cmCount: number; toastText: string }>(`
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true, cancelable: true }));
+      return {
+        cmCount: TL.store.activePage().unfiledComments.length,
+        toastText: document.getElementById('toast')?.textContent?.trim() ?? '',
+      };
+    `);
+    assert.strictEqual(blockedRes.cmCount, 2, '跨组边界选择按 C 不得新建或破坏原备注组');
+    assert.ok(blockedRes.toastText.includes('破坏原有分组结构'), `应给出跨组禁止提示，实际：${blockedRes.toastText}`);
+
+    // 3) 需求 1：Ctrl 同时选中两个组 g1 + g2，按 C 弹出询问对话框，点击「在外面套上一个组」
+    const hG1 = await headCenter(iconAndAnchor.g1);
+    const hG2 = await headCenter(iconAndAnchor.g2);
+    await mouseClick(hG1.x, hG1.y);
+    await nextFrames(page);
+    await mouseClick(hG2.x, hG2.y, { modifiers: 2 });
+    await nextFrames(page);
+
+    const multiGroupSel = await page.evaluate<string[]>('return TL.unfiled.getSelectedCommentIds();');
+    assert.deepStrictEqual(multiGroupSel, [iconAndAnchor.g1, iconAndAnchor.g2], 'Ctrl+Click 应同时选中多个备注组');
+
+    const dialogOpened = await page.evaluate<{ title: string; btnLabels: string[] }>(`
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true, cancelable: true }));
+      const dlg = document.querySelector('.dialog');
+      const title = dlg?.querySelector('.dialog-title')?.textContent?.trim() ?? '';
+      const btnLabels = Array.from(dlg?.querySelectorAll('.dialog-actions button') ?? []).map((b) => b.textContent.trim());
+      const wrapBtn = Array.from(dlg?.querySelectorAll('.dialog-actions button') ?? []).find((b) => b.textContent.includes('在外面套上一个组'));
+      wrapBtn?.click();
+      return { title, btnLabels };
+    `);
+    await nextFrames(page, 2);
+    assert.strictEqual(dialogOpened.title, '为多个备注组添加备注');
+    assert.ok(dialogOpened.btnLabels.some((t) => t.includes('重新组合并备注')));
+    assert.ok(dialogOpened.btnLabels.some((t) => t.includes('在外面套上一个组')));
+
+    const nestedState = await page.evaluate<{
+      outerId: string;
+      childIds: string[];
+      outerHeadBottom: number;
+      innerHeadTop: number;
+    }>(`
+      // 关闭自动激活的外层标题输入框
+      document.querySelector('.freeform-comment-input')?.blur();
+      await new Promise((r) => requestAnimationFrame(r));
+      const cms = TL.store.activePage().unfiledComments;
+      const outer = cms.find((c) => (c.childCommentIds?.length ?? 0) === 2);
+      const oHead = document.querySelector('.freeform-comment[data-comment-id="' + outer.id + '"] .freeform-comment-head').getBoundingClientRect();
+      const iHead = document.querySelector('.freeform-comment[data-comment-id="' + outer.childCommentIds[0] + '"] .freeform-comment-head').getBoundingClientRect();
+      return {
+        outerId: outer.id,
+        childIds: outer.childCommentIds,
+        outerHeadBottom: oHead.bottom,
+        innerHeadTop: iHead.top,
+      };
+    `);
+    assert.deepStrictEqual(nestedState.childIds, [iconAndAnchor.g1, iconAndAnchor.g2]);
+    assert.ok(nestedState.outerHeadBottom < nestedState.innerHeadTop, '外层备注标题栏应严格位于内层子组标题栏上方无重叠');
+
+    // 4) 需求 2：同时选中单个外层组 outer + 自由节点 n3，用快捷键 Alt+C 直接将 n3 加入 outer
+    const hOuter = await headCenter(nestedState.outerId);
+    const pN3Now = await cardCenter(iconAndAnchor.n3);
+    await mouseClick(hOuter.x, hOuter.y);
+    await nextFrames(page);
+    await mouseClick(pN3Now.x, pN3Now.y, { modifiers: 2 });
+    await nextFrames(page);
+
+    const mixedState = await page.evaluate<{ selCm: string[]; selNd: string[]; joined: boolean }>(`
+      const selCm = TL.unfiled.getSelectedCommentIds();
+      const selNd = TL.store.selectedIds();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', altKey: true, bubbles: true, cancelable: true }));
+      const outer = TL.store.activePage().unfiledComments.find((c) => c.id === ${JSON.stringify(nestedState.outerId)});
+      return { selCm, selNd, joined: Boolean(outer && outer.nodeIds.includes(${JSON.stringify(iconAndAnchor.n3)})) };
+    `);
+    await nextFrames(page, 2);
+    assert.deepStrictEqual(mixedState.selCm, [nestedState.outerId], '混合选择应保留选中组');
+    assert.deepStrictEqual(mixedState.selNd, [iconAndAnchor.n3], '混合选择应同时保留选中节点');
+    assert.strictEqual(mixedState.joined, true, '按 Alt+C 应直接将选中节点加入该组');
+
+    // 5) 需求 4 & 5：真实鼠标将组外节点 n4 拖入 g2，再将子组 g2 拖出 outer 到空白区
+    const dragPts = await page.evaluate<{
+      n4x: number; n4y: number;
+      g2cx: number; g2cy: number;
+      blankX: number; blankY: number;
+    }>(`
+      const n4El = document.querySelector('.unfiled-item[data-unfiled-node-id="' + ${JSON.stringify(iconAndAnchor.n4)} + '"] .node-card');
+      const g2El = document.querySelector('.freeform-comment[data-comment-id="' + ${JSON.stringify(iconAndAnchor.g2)} + '"]');
+      n4El.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      g2El.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r4 = n4El.getBoundingClientRect();
+      const rg2 = g2El.getBoundingClientRect();
+      const rb = document.querySelector('#unfiled-workbench .unfiled-board').getBoundingClientRect();
+      return {
+        n4x: Math.round(r4.left + r4.width / 2),
+        n4y: Math.round(r4.top + r4.height / 2),
+        g2cx: Math.round(rg2.left + rg2.width / 2),
+        g2cy: Math.round(rg2.top + rg2.height / 2),
+        blankX: Math.round(rb.right - 90),
+        blankY: Math.round(rb.bottom - 36),
+      };
+    `);
+    await mouseDrag(dragPts.n4x, dragPts.n4y, dragPts.g2cx, dragPts.g2cy);
+    await nextFrames(page, 2);
+    const n4InG2 = await page.evaluate<boolean>(`
+      const g2 = TL.store.activePage().unfiledComments.find((c) => c.id === ${JSON.stringify(iconAndAnchor.g2)});
+      return Boolean(g2 && g2.nodeIds.includes(${JSON.stringify(iconAndAnchor.n4)}));
+    `);
+    assert.strictEqual(n4InG2, true, '真实鼠标将组外节点拖入子组 g2 后应成为 g2 成员');
+
+    const hG2Now = await headCenter(iconAndAnchor.g2);
+    await mouseDrag(hG2Now.x, hG2Now.y, dragPts.blankX, dragPts.blankY);
+    await nextFrames(page, 2);
+    const g2DraggedOut = await page.evaluate<boolean>(`
+      const outer = TL.store.activePage().unfiledComments.find((c) => c.id === ${JSON.stringify(nestedState.outerId)});
+      return Boolean(outer && !(outer.childCommentIds ?? []).includes(${JSON.stringify(iconAndAnchor.g2)}));
+    `);
+    assert.strictEqual(g2DraggedOut, true, '真实鼠标将内层子组 g2 拖出 outer 后应脱离 outer 成为独立顶层组');
+
+    // 6) 需求 3：同时选中多个组 outer + g2 后按 Alt+C 直接重新组合并为一个备注组
+    await page.evaluate(`
+      TL.unfiled.selectComments([${JSON.stringify(nestedState.outerId)}, ${JSON.stringify(iconAndAnchor.g2)}]);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', altKey: true, bubbles: true, cancelable: true }));
+      return true;
+    `);
+    await nextFrames(page, 2);
+    const mergedCount = await page.evaluate<{ cmCount: number; memberCount: number }>(`
+      document.querySelector('.freeform-comment-input')?.blur();
+      const cms = TL.store.activePage().unfiledComments;
+      return { cmCount: cms.length, memberCount: cms[0]?.nodeIds.length ?? 0 };
+    `);
+    assert.strictEqual(mergedCount.cmCount, 1, 'Alt+C 重新组合并后应合并为 1 个备注组');
+    assert.strictEqual(mergedCount.memberCount, 4, '合并后的备注组应包含全部 4 个节点');
+    await page.evaluate(`document.getElementById('workspace-center')?.style.setProperty('--unfiled-h', '240px'); return true;`);
+  });
+
   await suite.check('v2.1.0 三套外观切换、空白轴新手引导、顶栏单击改项目名、拉框多选与移动端（390px）零溢出适配', async () => {
     // 1. 空白轴引导卡点击创建首个节点 & 顶栏单击改项目名
     const uxRes = await page.evaluate<{

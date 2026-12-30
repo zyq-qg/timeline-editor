@@ -1,4 +1,4 @@
-import type { FreeformPos } from '../model/types.ts';
+import type { FreeformComment, FreeformPos } from '../model/types.ts';
 
 export const COMMENT_PAD_X = 16;
 export const COMMENT_PAD_TOP = 40;
@@ -332,6 +332,181 @@ function packGroupCards(
   return { offsets, innerWidth, innerHeight, frameWidth, frameHeight };
 }
 
+export interface CommentForestAnalysis {
+  byId: Map<string, FreeformComment>;
+  /** 节点 -> 直接所属备注组 ID */
+  parentOfNode: Map<string, string>;
+  /** 子备注组 -> 直接父备注组 ID */
+  parentOfComment: Map<string, string>;
+  /** 备注组嵌套深度（顶层组为 0，一层子组为 1，以此类推） */
+  depthOfComment: Map<string, number>;
+  /** 顶层优先前序（外框先于内框，用于 DOM 渲染层叠顺序） */
+  preOrderIds: string[];
+  /** 底层优先后序（内框先于外框，用于自底向上计算包裹矩形与命中检测） */
+  postOrderIds: string[];
+  /** 每个备注组子树下全部叶子节点 ID */
+  subtreeNodeIds: Map<string, string[]>;
+  /** 每个备注组子树下全部备注组 ID（含自身与全部后代子组） */
+  subtreeCommentIds: Map<string, string[]>;
+}
+
+/** 使用显式栈分析嵌套蓝图备注组森林，生成父子索引、深度、前后序及子树映射 */
+export function analyzeCommentForest(
+  comments: readonly FreeformComment[]
+): CommentForestAnalysis {
+  const byId = new Map<string, FreeformComment>();
+  const parentOfNode = new Map<string, string>();
+  const parentOfComment = new Map<string, string>();
+
+  for (const cm of comments) {
+    byId.set(cm.id, cm);
+    for (const nid of cm.nodeIds) {
+      if (!parentOfNode.has(nid)) parentOfNode.set(nid, cm.id);
+    }
+  }
+  for (const cm of comments) {
+    for (const cid of cm.childCommentIds ?? []) {
+      if (cid !== cm.id && byId.has(cid) && !parentOfComment.has(cid)) {
+        parentOfComment.set(cid, cm.id);
+      }
+    }
+  }
+
+  const depthOfComment = new Map<string, number>();
+  const preOrderIds: string[] = [];
+  const postOrderIds: string[] = [];
+  const visited = new Set<string>();
+
+  const roots = comments.filter((cm) => !parentOfComment.has(cm.id)).map((cm) => cm.id);
+  const stack: Array<{ id: string; depth: number; expanded: boolean }> = [];
+  for (let i = roots.length - 1; i >= 0; i--) {
+    stack.push({ id: roots[i]!, depth: 0, expanded: false });
+  }
+  while (stack.length > 0) {
+    const top = stack.pop()!;
+    if (top.expanded) {
+      postOrderIds.push(top.id);
+      continue;
+    }
+    if (visited.has(top.id)) continue;
+    visited.add(top.id);
+    depthOfComment.set(top.id, top.depth);
+    preOrderIds.push(top.id);
+    stack.push({ id: top.id, depth: top.depth, expanded: true });
+    const cm = byId.get(top.id);
+    const children = cm?.childCommentIds ?? [];
+    for (let i = children.length - 1; i >= 0; i--) {
+      const cid = children[i]!;
+      if (byId.has(cid) && !visited.has(cid)) {
+        stack.push({ id: cid, depth: top.depth + 1, expanded: false });
+      }
+    }
+  }
+  // 兜底任何异常未遍历节点
+  for (const cm of comments) {
+    if (!visited.has(cm.id)) {
+      depthOfComment.set(cm.id, 0);
+      preOrderIds.push(cm.id);
+      postOrderIds.push(cm.id);
+    }
+  }
+
+  const subtreeNodeIds = new Map<string, string[]>();
+  const subtreeCommentIds = new Map<string, string[]>();
+  for (const id of postOrderIds) {
+    const cm = byId.get(id);
+    if (!cm) continue;
+    const nodes: string[] = [...cm.nodeIds];
+    const cms: string[] = [id];
+    for (const cid of cm.childCommentIds ?? []) {
+      const subN = subtreeNodeIds.get(cid);
+      if (subN) nodes.push(...subN);
+      const subC = subtreeCommentIds.get(cid);
+      if (subC) cms.push(...subC);
+    }
+    subtreeNodeIds.set(id, nodes);
+    subtreeCommentIds.set(id, cms);
+  }
+
+  return {
+    byId,
+    parentOfNode,
+    parentOfComment,
+    depthOfComment,
+    preOrderIds,
+    postOrderIds,
+    subtreeNodeIds,
+    subtreeCommentIds,
+  };
+}
+
+/** 自底向上计算所有嵌套蓝图备注组的外接几何矩形（保证外框完整包裹内框标题与直属节点） */
+export function computeAllCommentBounds(
+  nodeBoxes: ReadonlyMap<string, RectBox>,
+  comments: readonly FreeformComment[],
+  analysis?: CommentForestAnalysis
+): Map<string, RectBox> {
+  const forest = analysis ?? analyzeCommentForest(comments);
+  const boundsMap = new Map<string, RectBox>();
+  for (const id of forest.postOrderIds) {
+    const cm = forest.byId.get(id);
+    if (!cm) continue;
+    const members: RectBox[] = [];
+    for (const nid of cm.nodeIds) {
+      const nb = nodeBoxes.get(nid);
+      if (nb) members.push(nb);
+    }
+    for (const cid of cm.childCommentIds ?? []) {
+      const cb = boundsMap.get(cid);
+      if (cb) members.push(cb);
+    }
+    const b = computeCommentBounds(members);
+    if (b) {
+      boundsMap.set(id, { id, ...b });
+    }
+  }
+  return boundsMap;
+}
+
+export type SameLevelValidation =
+  | { ok: true; parentCommentId: string | null; ancestorDepth: number }
+  | { ok: false; reason: 'empty' | 'cross-boundary' };
+
+/**
+ * 校验当前选中的节点与备注组是否处于同一父级层级：
+ * - 全部都在画板顶层（parent === null），或全部直接同属于同一个父备注组 P 时合法；
+ * - 一旦出现跨组边界（例如组内节点/子组 + 组外节点/组、不同组内的节点、或某组与其内部成员同时被选），
+ *   则拒绝添加备注，避免破坏原有分组结构。
+ */
+export function validateSameLevelSelection(
+  comments: readonly FreeformComment[],
+  selectedNodeIds: readonly string[],
+  selectedCommentIds: readonly string[],
+  analysis?: CommentForestAnalysis
+): SameLevelValidation {
+  const forest = analysis ?? analyzeCommentForest(comments);
+  const validComments = selectedCommentIds.filter((cid) => forest.byId.has(cid));
+  if (selectedNodeIds.length === 0 && validComments.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+
+  const parents = new Set<string | null>();
+  for (const nid of selectedNodeIds) {
+    parents.add(forest.parentOfNode.get(nid) ?? null);
+  }
+  for (const cid of validComments) {
+    parents.add(forest.parentOfComment.get(cid) ?? null);
+  }
+  if (parents.size > 1) {
+    return { ok: false, reason: 'cross-boundary' };
+  }
+
+  const parentCommentId = parents.values().next().value ?? null;
+  const ancestorDepth =
+    parentCommentId === null ? 0 : (forest.depthOfComment.get(parentCommentId) ?? 0) + 1;
+  return { ok: true, parentCommentId, ancestorDepth };
+}
+
 /**
  * 为多个选中的（可能原本不相邻的）画板节点计算自动聚拢位置：
  * - 按原阅读顺序（先行带后列）紧密排列成整齐区块；
@@ -340,7 +515,8 @@ function packGroupCards(
 export function computeCommentGatherPositions(
   selectedBoxes: readonly RectBox[],
   obstacleBoxes: readonly RectBox[],
-  containerWidth = 860
+  containerWidth = 860,
+  minFramePos?: FreeformPos
 ): Record<string, FreeformPos> {
   if (selectedBoxes.length === 0) return {};
   const sorted = [...selectedBoxes].sort((a, b) => {
@@ -364,8 +540,10 @@ export function computeCommentGatherPositions(
     if (b.y < minY) minY = b.y;
   }
 
-  let frameX = Math.max(16, Math.round(minX - COMMENT_PAD_X));
-  let frameY = Math.max(16, Math.round(minY - COMMENT_PAD_TOP));
+  const minFx = Math.max(16, Math.round(minFramePos?.x ?? 16));
+  const minFy = Math.max(16, Math.round(minFramePos?.y ?? 16));
+  let frameX = Math.max(minFx, Math.round(minX - COMMENT_PAD_X));
+  let frameY = Math.max(minFy, Math.round(minY - COMMENT_PAD_TOP));
 
   const candidate = { x: frameX, y: frameY, width: packed.frameWidth, height: packed.frameHeight };
   const collides = obstacleBoxes.some((obs) => rectsOverlap(candidate, obs, 14));
@@ -376,10 +554,10 @@ export function computeCommentGatherPositions(
       packed.frameHeight,
       Math.max(containerWidth, packed.frameWidth + 40),
       24,
-      16
+      Math.max(minFx, minFy)
     );
-    frameX = free.x;
-    frameY = free.y;
+    frameX = Math.max(minFx, free.x);
+    frameY = Math.max(minFy, free.y);
   }
 
   const out: Record<string, FreeformPos> = {};
@@ -394,13 +572,99 @@ export function computeCommentGatherPositions(
 }
 
 /**
- * 含备注组的自动整理排布：
- * - 先在各备注组内部紧凑排布成员卡片，将每个备注组视为不可拆散的整体宏块；
- * - 再将全部备注组宏块与未分组的独立卡片一起流式排布，输出每张卡片的最终绝对坐标。
+ * 将同层级的多个备注组（作为刚性宏块）与节点聚拢排布，输出每个叶子节点的最终绝对坐标。
+ * 适用于外层套组（Wrap）、同组内部新建子组、以及向单个既有组追加节点（Join）。
+ */
+export function computeMacroGatherPositions(opts: {
+  nodeBoxes: ReadonlyMap<string, RectBox>;
+  comments: readonly FreeformComment[];
+  targetNodeIds: readonly string[];
+  targetCommentIds: readonly string[];
+  parentCommentId: string | null;
+  containerWidth?: number;
+  /** 仅聚拢并保留原锚点时可选传入外层祖先嵌套深度 */
+  ancestorDepth?: number;
+  /** 向已有组内追加节点时，可把已有组当作外框基准（不再额外交替缩进） */
+  insideExistingFrame?: boolean;
+}): Record<string, FreeformPos> {
+  const forest = analyzeCommentForest(opts.comments);
+  const boundsMap = computeAllCommentBounds(opts.nodeBoxes, opts.comments, forest);
+
+  const selectedBlocks: RectBox[] = [];
+  const selectedCommentSet = new Set(opts.targetCommentIds);
+  const selectedNodeSet = new Set(opts.targetNodeIds);
+
+  for (const cid of opts.targetCommentIds) {
+    const b = boundsMap.get(cid);
+    if (b) selectedBlocks.push({ ...b, id: `cm:${cid}` });
+  }
+  for (const nid of opts.targetNodeIds) {
+    const b = opts.nodeBoxes.get(nid);
+    if (b) selectedBlocks.push({ ...b, id: `nd:${nid}` });
+  }
+  if (selectedBlocks.length === 0) return {};
+
+  // 障碍物：同层级中未被选中的其他备注组与直属节点
+  const obstacles: RectBox[] = [];
+  for (const cm of opts.comments) {
+    const p = forest.parentOfComment.get(cm.id) ?? null;
+    if (p !== opts.parentCommentId || selectedCommentSet.has(cm.id)) continue;
+    const b = boundsMap.get(cm.id);
+    if (b) obstacles.push(b);
+  }
+  for (const [nid, nb] of opts.nodeBoxes) {
+    const p = forest.parentOfNode.get(nid) ?? null;
+    if (p !== opts.parentCommentId || selectedNodeSet.has(nid)) continue;
+    obstacles.push(nb);
+  }
+
+  const depth =
+    opts.ancestorDepth ??
+    (opts.parentCommentId === null ? 0 : (forest.depthOfComment.get(opts.parentCommentId) ?? 0) + 1);
+  const frameDepth = opts.insideExistingFrame ? Math.max(0, depth - 1) : depth;
+  const minFramePos: FreeformPos = {
+    x: 16 + frameDepth * COMMENT_PAD_X,
+    y: 16 + frameDepth * COMMENT_PAD_TOP,
+  };
+
+  const gathered = computeCommentGatherPositions(
+    selectedBlocks,
+    obstacles,
+    opts.containerWidth ?? 860,
+    minFramePos
+  );
+
+  const out: Record<string, FreeformPos> = {};
+  for (const nid of opts.targetNodeIds) {
+    const pos = gathered[`nd:${nid}`];
+    if (pos) out[nid] = pos;
+  }
+  for (const cid of opts.targetCommentIds) {
+    const oldBox = boundsMap.get(cid);
+    const newPos = gathered[`cm:${cid}`];
+    if (!oldBox || !newPos) continue;
+    const dx = newPos.x - oldBox.x;
+    const dy = newPos.y - oldBox.y;
+    for (const leafId of forest.subtreeNodeIds.get(cid) ?? []) {
+      const nb = opts.nodeBoxes.get(leafId);
+      if (!nb) continue;
+      out[leafId] = {
+        x: Math.max(16, Math.round(nb.x + dx)),
+        y: Math.max(16, Math.round(nb.y + dy)),
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * 含嵌套备注组的自动整理排布（显式栈后序自底向上）：
+ * - 自内向外先打包子备注组为刚性宏块，再与其父组内直属卡片合并打包；
+ * - 最后将所有顶层备注组宏块与未分组卡片一起流式排布，输出每张卡片的最终绝对坐标。
  */
 export function computeAutoTidyWithComments(
   cards: ReadonlyArray<{ id: string; width: number; height: number }>,
-  comments: ReadonlyArray<{ id: string; nodeIds: readonly string[] }>,
+  comments: ReadonlyArray<{ id: string; nodeIds: readonly string[]; childCommentIds?: readonly string[] }>,
   containerWidth: number,
   gap = 24,
   padding = 20
@@ -411,68 +675,144 @@ export function computeAutoTidyWithComments(
   const cardById = new Map<string, { id: string; width: number; height: number }>();
   for (const c of cards) cardById.set(c.id, c);
 
-  interface MacroBlock {
-    id: string;
+  const forest = analyzeCommentForest(
+    comments.map((c) => ({
+      id: c.id,
+      title: '',
+      color: '',
+      nodeIds: [...c.nodeIds],
+      ...(c.childCommentIds && c.childCommentIds.length > 0
+        ? { childCommentIds: [...c.childCommentIds] }
+        : {}),
+    }))
+  );
+
+  interface PackedCommentBlock {
     width: number;
     height: number;
-    kind: 'card' | 'comment';
-    memberOffsets?: Record<string, FreeformPos>;
+    /** 相对于该备注组外框左上角 (0,0) 的全部叶子节点坐标偏移 */
+    leafOffsets: Record<string, FreeformPos>;
   }
 
-  const groupedIds = new Set<string>();
-  const blocks: MacroBlock[] = [];
   const usableW = Math.max(320, containerWidth - padding * 2);
+  const packedComments = new Map<string, PackedCommentBlock>();
 
-  for (const cm of comments) {
-    const members: Array<{ id: string; width: number; height: number }> = [];
-    for (const nid of cm.nodeIds) {
-      if (groupedIds.has(nid)) continue;
-      const card = cardById.get(nid);
-      if (card) {
-        groupedIds.add(nid);
-        members.push(card);
+  // 自底向上（postOrderIds）依次打包每个备注组
+  for (const cid of forest.postOrderIds) {
+    const cm = forest.byId.get(cid);
+    if (!cm) continue;
+    const childItems: Array<{ id: string; width: number; height: number; kind: 'card' | 'comment'; refId: string }> = [];
+
+    for (const subCid of cm.childCommentIds ?? []) {
+      const subBlock = packedComments.get(subCid);
+      if (subBlock) {
+        childItems.push({
+          id: `cm:${subCid}`,
+          width: subBlock.width,
+          height: subBlock.height,
+          kind: 'comment',
+          refId: subCid,
+        });
       }
     }
-    if (members.length === 0) continue;
-    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
-    const avgW = members.reduce((s, m) => s + Math.max(120, m.width || 180), 0) / members.length;
+    for (const nid of cm.nodeIds) {
+      const card = cardById.get(nid);
+      if (card) {
+        childItems.push({
+          id: `nd:${nid}`,
+          width: Math.max(120, Math.ceil(card.width || 180)),
+          height: Math.max(48, Math.ceil(card.height || 72)),
+          kind: 'card',
+          refId: nid,
+        });
+      }
+    }
+    if (childItems.length === 0) continue;
+
+    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(childItems.length))));
+    const avgW = childItems.reduce((s, m) => s + m.width, 0) / childItems.length;
     const maxInnerW = Math.min(
       Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 320),
       Math.max(240, usableW - COMMENT_PAD_X * 2)
     );
-    const packed = packGroupCards(members, maxInnerW, COMMENT_INNER_GAP);
-    blocks.push({
-      id: cm.id,
+    const packed = packGroupCards(childItems, maxInnerW, COMMENT_INNER_GAP);
+    const leafOffsets: Record<string, FreeformPos> = {};
+
+    for (const item of childItems) {
+      const rel = packed.offsets[item.id]!;
+      const itemX = COMMENT_PAD_X + rel.x;
+      const itemY = COMMENT_PAD_TOP + rel.y;
+      if (item.kind === 'card') {
+        leafOffsets[item.refId] = { x: Math.round(itemX), y: Math.round(itemY) };
+      } else {
+        const sub = packedComments.get(item.refId);
+        if (sub) {
+          for (const leafId of Object.keys(sub.leafOffsets)) {
+            const subOff = sub.leafOffsets[leafId]!;
+            leafOffsets[leafId] = {
+              x: Math.round(itemX + subOff.x),
+              y: Math.round(itemY + subOff.y),
+            };
+          }
+        }
+      }
+    }
+
+    packedComments.set(cid, {
       width: packed.frameWidth,
       height: packed.frameHeight,
-      kind: 'comment',
-      memberOffsets: packed.offsets,
+      leafOffsets,
     });
   }
 
+  interface TopBlock {
+    id: string;
+    width: number;
+    height: number;
+    kind: 'card' | 'comment';
+    refId: string;
+  }
+
+  const topBlocks: TopBlock[] = [];
+  for (const cm of comments) {
+    if (forest.parentOfComment.has(cm.id)) continue;
+    const pb = packedComments.get(cm.id);
+    if (!pb) continue;
+    topBlocks.push({
+      id: `cm:${cm.id}`,
+      width: pb.width,
+      height: pb.height,
+      kind: 'comment',
+      refId: cm.id,
+    });
+  }
   for (const c of cards) {
-    if (groupedIds.has(c.id)) continue;
-    blocks.push({
-      id: c.id,
+    if (forest.parentOfNode.has(c.id)) continue;
+    topBlocks.push({
+      id: `nd:${c.id}`,
       width: Math.max(120, Math.ceil(c.width || 180)),
       height: Math.max(48, Math.ceil(c.height || 72)),
       kind: 'card',
+      refId: c.id,
     });
   }
 
-  const blockPos = computeAutoTidyPositions(blocks, containerWidth, gap, padding);
+  const blockPos = computeAutoTidyPositions(topBlocks, containerWidth, gap, padding);
   const out: Record<string, FreeformPos> = {};
-  for (const b of blocks) {
+  for (const b of topBlocks) {
     const bp = blockPos[b.id]!;
     if (b.kind === 'card') {
-      out[b.id] = bp;
-    } else if (b.memberOffsets) {
-      for (const nid of Object.keys(b.memberOffsets)) {
-        const rel = b.memberOffsets[nid]!;
-        out[nid] = {
-          x: Math.round(bp.x + COMMENT_PAD_X + rel.x),
-          y: Math.round(bp.y + COMMENT_PAD_TOP + rel.y),
-        };
+      out[b.refId] = bp;
+    } else {
+      const pb = packedComments.get(b.refId);
+      if (pb) {
+        for (const leafId of Object.keys(pb.leafOffsets)) {
+          const rel = pb.leafOffsets[leafId]!;
+          out[leafId] = {
+            x: Math.round(bp.x + rel.x),
+            y: Math.round(bp.y + rel.y),
+          };
+        }
       }
     }
   }

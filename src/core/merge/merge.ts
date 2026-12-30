@@ -1,6 +1,6 @@
 import { diffLines } from 'diff';
 import { FORMAT, VERSION, type ViewOrientation } from '../constants.ts';
-import { normalizeProject } from '../model/schema.ts';
+import { normalizeProject, sanitizeCommentsForest } from '../model/schema.ts';
 import { emptyProject } from '../model/tree.ts';
 import type {
   Asset,
@@ -224,6 +224,7 @@ function equalCommentArray(
     const y = lb[i];
     if (!x || !y || x.id !== y.id || x.title !== y.title || x.color !== y.color) return false;
     if (!equalStringArray(x.nodeIds, y.nodeIds)) return false;
+    if (!equalStringArray(x.childCommentIds ?? [], y.childCommentIds ?? [])) return false;
   }
   return true;
 }
@@ -233,27 +234,30 @@ function mergeCommentsList(
   draftComments: readonly FreeformComment[] | undefined,
   validRoots: readonly string[]
 ): FreeformComment[] {
-  const validSet = new Set(validRoots);
   const byId = new Map<string, FreeformComment>();
   for (const cm of localComments ?? []) {
-    byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+    byId.set(cm.id, {
+      id: cm.id,
+      title: cm.title,
+      color: cm.color,
+      nodeIds: [...cm.nodeIds],
+      ...(cm.childCommentIds && cm.childCommentIds.length > 0
+        ? { childCommentIds: [...cm.childCommentIds] }
+        : {}),
+    });
   }
   for (const cm of draftComments ?? []) {
-    byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
-  }
-  const claimed = new Set<string>();
-  const out: FreeformComment[] = [];
-  for (const cm of byId.values()) {
-    const nextIds = cm.nodeIds.filter((nid) => {
-      if (!validSet.has(nid) || claimed.has(nid)) return false;
-      claimed.add(nid);
-      return true;
+    byId.set(cm.id, {
+      id: cm.id,
+      title: cm.title,
+      color: cm.color,
+      nodeIds: [...cm.nodeIds],
+      ...(cm.childCommentIds && cm.childCommentIds.length > 0
+        ? { childCommentIds: [...cm.childCommentIds] }
+        : {}),
     });
-    if (nextIds.length > 0) {
-      out.push({ id: cm.id, title: cm.title, color: cm.color, nodeIds: nextIds });
-    }
   }
-  return out;
+  return sanitizeCommentsForest(Array.from(byId.values()), new Set(validRoots));
 }
 
 /**

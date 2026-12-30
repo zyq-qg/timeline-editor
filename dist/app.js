@@ -1058,6 +1058,7 @@ var TimelineApp = (() => {
     VIEW_ORIENTATIONS: () => VIEW_ORIENTATIONS,
     WRITEBACK_TOAST_MS: () => WRITEBACK_TOAST_MS,
     allowedConnectorsForView: () => allowedConnectorsForView,
+    analyzeCommentForest: () => analyzeCommentForest,
     applyAddAsset: () => applyAddAsset,
     applyDeleteAxisDraft: () => applyDeleteAxisDraft,
     applyDeleteNodesDraft: () => applyDeleteNodesDraft,
@@ -1088,6 +1089,7 @@ var TimelineApp = (() => {
     colorChoicesForTheme: () => colorChoicesForTheme,
     colorLabelsForTheme: () => colorLabelsForTheme,
     comboFromEvent: () => comboFromEvent,
+    computeAllCommentBounds: () => computeAllCommentBounds,
     computeAutoTidyPositions: () => computeAutoTidyPositions,
     computeAutoTidyWithComments: () => computeAutoTidyWithComments,
     computeCommentBounds: () => computeCommentBounds,
@@ -1096,6 +1098,7 @@ var TimelineApp = (() => {
     computeDeletePagePlan: () => computeDeletePagePlan,
     computeDeletePlan: () => computeDeletePlan,
     computeFreeformSnap: () => computeFreeformSnap,
+    computeMacroGatherPositions: () => computeMacroGatherPositions,
     computeMovePlan: () => computeMovePlan,
     computePrintTypographyPt: () => computePrintTypographyPt,
     connectorStyle: () => connectorStyle,
@@ -1207,6 +1210,7 @@ var TimelineApp = (() => {
     resolveRelativePath: () => resolveRelativePath,
     safeFileName: () => safeFileName,
     safeMdName: () => safeMdName,
+    sanitizeCommentsForest: () => sanitizeCommentsForest,
     sanitizeWebTarget: () => sanitizeWebTarget,
     searchNodes: () => searchNodes,
     serializeAppSettings: () => serializeAppSettings,
@@ -1227,6 +1231,7 @@ var TimelineApp = (() => {
     unescapePlainLine: () => unescapePlainLine,
     unfiledContainerId: () => unfiledContainerId,
     uniqueSlug: () => uniqueSlug,
+    validateSameLevelSelection: () => validateSameLevelSelection,
     validateShortcutBinding: () => validateShortcutBinding,
     viewOrientation: () => viewOrientation
   });
@@ -2537,6 +2542,129 @@ var TimelineApp = (() => {
     if (val === null || val === void 0) return fallback;
     return typeof val === "string" ? val : String(val);
   }
+  function sanitizeCommentsForest(rawComments, validNodeSet) {
+    if (!Array.isArray(rawComments) || rawComments.length === 0) return [];
+    const seenIds = /* @__PURE__ */ new Set();
+    const claimedNodes = /* @__PURE__ */ new Set();
+    const list2 = [];
+    const byId = /* @__PURE__ */ new Map();
+    for (const rc of rawComments) {
+      if (!isPlainObject2(rc)) continue;
+      let cid = asString(rc.id, "").trim();
+      if (!cid || cid.startsWith("unfiled:") || seenIds.has(cid)) {
+        cid = uid("cm");
+        while (seenIds.has(cid)) cid = uid("cm");
+      }
+      seenIds.add(cid);
+      const memberIds = [];
+      if (Array.isArray(rc.nodeIds)) {
+        for (const nid of rc.nodeIds) {
+          if (typeof nid === "string" && validNodeSet.has(nid) && !claimedNodes.has(nid)) {
+            claimedNodes.add(nid);
+            memberIds.push(nid);
+          }
+        }
+      }
+      const rawChildren = [];
+      if (Array.isArray(rc.childCommentIds)) {
+        const seenChild = /* @__PURE__ */ new Set();
+        for (const ch of rc.childCommentIds) {
+          if (typeof ch === "string" && ch.length > 0 && !seenChild.has(ch)) {
+            seenChild.add(ch);
+            rawChildren.push(ch);
+          }
+        }
+      }
+      const entry = {
+        id: cid,
+        title: asString(rc.title, "备注"),
+        color: asString(rc.color, ""),
+        nodeIds: memberIds,
+        rawChildren,
+        childCommentIds: []
+      };
+      list2.push(entry);
+      byId.set(cid, entry);
+    }
+    const parentOf = /* @__PURE__ */ new Map();
+    const maxSteps = list2.length + 1;
+    for (const cm of list2) {
+      for (const childId of cm.rawChildren) {
+        if (childId === cm.id || !byId.has(childId) || parentOf.has(childId)) continue;
+        let cur = cm.id;
+        let steps = 0;
+        let createsCycle = false;
+        while (cur && steps < maxSteps) {
+          if (cur === childId) {
+            createsCycle = true;
+            break;
+          }
+          cur = parentOf.get(cur);
+          steps++;
+        }
+        if (createsCycle) continue;
+        parentOf.set(childId, cm.id);
+        cm.childCommentIds.push(childId);
+      }
+    }
+    const postOrder = [];
+    const visited = /* @__PURE__ */ new Set();
+    const roots = list2.filter((cm) => !parentOf.has(cm.id)).map((cm) => cm.id);
+    const stack = [];
+    for (let i = roots.length - 1; i >= 0; i--) {
+      stack.push({ id: roots[i], expanded: false });
+    }
+    while (stack.length > 0) {
+      const top = stack.pop();
+      if (top.expanded) {
+        postOrder.push(top.id);
+        continue;
+      }
+      if (visited.has(top.id)) continue;
+      visited.add(top.id);
+      stack.push({ id: top.id, expanded: true });
+      const entry = byId.get(top.id);
+      if (entry) {
+        for (let i = entry.childCommentIds.length - 1; i >= 0; i--) {
+          const cid = entry.childCommentIds[i];
+          if (!visited.has(cid)) stack.push({ id: cid, expanded: false });
+        }
+      }
+    }
+    for (const cm of list2) {
+      if (!visited.has(cm.id)) postOrder.push(cm.id);
+    }
+    const surviving = /* @__PURE__ */ new Set();
+    for (const id of postOrder) {
+      const cm = byId.get(id);
+      if (!cm) continue;
+      cm.childCommentIds = cm.childCommentIds.filter((cid) => surviving.has(cid));
+      if (cm.nodeIds.length > 0 || cm.childCommentIds.length > 0) {
+        surviving.add(id);
+      }
+    }
+    const out = [];
+    for (const cm of list2) {
+      if (!surviving.has(cm.id)) continue;
+      if (cm.childCommentIds.length > 0) {
+        out.push({
+          id: cm.id,
+          title: cm.title,
+          color: cm.color,
+          nodeIds: cm.nodeIds,
+          childCommentIds: cm.childCommentIds
+        });
+      } else {
+        out.push({
+          id: cm.id,
+          title: cm.title,
+          color: cm.color,
+          nodeIds: cm.nodeIds
+        });
+      }
+    }
+    return out;
+  }
   function normalizeProject(rawInput) {
     const objCheck = safeParse(PlainObjectSchema, rawInput);
     if (!objCheck.success) {
@@ -2768,37 +2896,10 @@ var TimelineApp = (() => {
             }
           }
         }
-        const unfiledComments = [];
-        if (Array.isArray(rp.unfiledComments)) {
-          const unfiledSet = new Set(unfiled);
-          const claimedByComment = /* @__PURE__ */ new Set();
-          const seenCommentIds = /* @__PURE__ */ new Set();
-          for (const rc of rp.unfiledComments) {
-            if (!isPlainObject2(rc)) continue;
-            let cid = asString(rc.id, "").trim();
-            if (!cid || cid.startsWith("unfiled:") || seenCommentIds.has(cid)) {
-              cid = uid("cm");
-              while (seenCommentIds.has(cid)) cid = uid("cm");
-            }
-            const memberIds = [];
-            if (Array.isArray(rc.nodeIds)) {
-              for (const nid of rc.nodeIds) {
-                if (typeof nid === "string" && unfiledSet.has(nid) && !claimedByComment.has(nid)) {
-                  claimedByComment.add(nid);
-                  memberIds.push(nid);
-                }
-              }
-            }
-            if (memberIds.length === 0) continue;
-            seenCommentIds.add(cid);
-            unfiledComments.push({
-              id: cid,
-              title: asString(rc.title, "备注"),
-              color: asString(rc.color, ""),
-              nodeIds: memberIds
-            });
-          }
-        }
+        const unfiledComments = sanitizeCommentsForest(
+          Array.isArray(rp.unfiledComments) ? rp.unfiledComments : [],
+          new Set(unfiled)
+        );
         pages.push({ id: pageId, title: pageTitle, axes, unfiled, unfiledPos, unfiledComments });
       }
     }
@@ -2820,37 +2921,10 @@ var TimelineApp = (() => {
         }
       }
     }
-    const globalUnfiledComments = [];
-    if (Array.isArray(raw.globalUnfiledComments)) {
-      const globalSet = new Set(globalUnfiled);
-      const claimedByComment = /* @__PURE__ */ new Set();
-      const seenCommentIds = /* @__PURE__ */ new Set();
-      for (const rc of raw.globalUnfiledComments) {
-        if (!isPlainObject2(rc)) continue;
-        let cid = asString(rc.id, "").trim();
-        if (!cid || cid.startsWith("unfiled:") || seenCommentIds.has(cid)) {
-          cid = uid("cm");
-          while (seenCommentIds.has(cid)) cid = uid("cm");
-        }
-        const memberIds = [];
-        if (Array.isArray(rc.nodeIds)) {
-          for (const nid of rc.nodeIds) {
-            if (typeof nid === "string" && globalSet.has(nid) && !claimedByComment.has(nid)) {
-              claimedByComment.add(nid);
-              memberIds.push(nid);
-            }
-          }
-        }
-        if (memberIds.length === 0) continue;
-        seenCommentIds.add(cid);
-        globalUnfiledComments.push({
-          id: cid,
-          title: asString(rc.title, "备注"),
-          color: asString(rc.color, ""),
-          nodeIds: memberIds
-        });
-      }
-    }
+    const globalUnfiledComments = sanitizeCommentsForest(
+      Array.isArray(raw.globalUnfiledComments) ? raw.globalUnfiledComments : [],
+      new Set(globalUnfiled)
+    );
     if (pages.length === 0) {
       const fallback = emptyProject(now);
       pages.push(...fallback.pages);
@@ -3521,6 +3595,611 @@ var TimelineApp = (() => {
     return newRoots;
   }
 
+  // src/core/layout/snap-guides.ts
+  var COMMENT_PAD_X = 16;
+  var COMMENT_PAD_TOP = 40;
+  var COMMENT_PAD_BOTTOM = 16;
+  var COMMENT_INNER_GAP = 18;
+  var COMMENT_MIN_WIDTH = 200;
+  function spansOverlap(a1, a2, b1, b2) {
+    return Math.max(a1, b1) < Math.min(a2, b2);
+  }
+  function computeFreeformSnap(moving, peers, opts) {
+    const threshold = opts?.threshold ?? 6;
+    const defaultGap = opts?.defaultGap ?? 20;
+    const minPad = opts?.minPad ?? 16;
+    const baseX = Math.max(minPad, Math.round(moving.x));
+    const baseY = Math.max(minPad, Math.round(moving.y));
+    if (opts?.disableSnap || peers.length === 0) {
+      return { x: baseX, y: baseY, snappedX: false, snappedY: false, guides: [] };
+    }
+    let bestX = null;
+    let bestY = null;
+    const tryX = (targetX, guideCoord, fromY, toY, kind) => {
+      const clampedX = Math.max(minPad, targetX);
+      const dist = Math.abs(baseX - clampedX);
+      if (dist > threshold) return;
+      if (!bestX || dist < bestX.dist || dist === bestX.dist && kind === "align" && bestX.guide.kind === "gap") {
+        bestX = {
+          pos: clampedX,
+          dist,
+          guide: {
+            orientation: "v",
+            coord: Math.round(guideCoord),
+            from: Math.round(Math.min(fromY, toY)),
+            to: Math.round(Math.max(fromY, toY)),
+            kind
+          }
+        };
+      }
+    };
+    const tryY = (targetY, guideCoord, fromX, toX, kind) => {
+      const clampedY = Math.max(minPad, targetY);
+      const dist = Math.abs(baseY - clampedY);
+      if (dist > threshold) return;
+      if (!bestY || dist < bestY.dist || dist === bestY.dist && kind === "align" && bestY.guide.kind === "gap") {
+        bestY = {
+          pos: clampedY,
+          dist,
+          guide: {
+            orientation: "h",
+            coord: Math.round(guideCoord),
+            from: Math.round(Math.min(fromX, toX)),
+            to: Math.round(Math.max(fromX, toX)),
+            kind
+          }
+        };
+      }
+    };
+    const mw = moving.width;
+    const mh = moving.height;
+    const mLeft = baseX;
+    const mRight = baseX + mw;
+    const mTop = baseY;
+    const mBottom = baseY + mh;
+    for (const peer of peers) {
+      const pLeft = peer.x;
+      const pRight = peer.x + peer.width;
+      const pCx = peer.x + peer.width / 2;
+      const pTop = peer.y;
+      const pBottom = peer.y + peer.height;
+      const pCy = peer.y + peer.height / 2;
+      const spanFromY = Math.min(mTop, pTop) - 8;
+      const spanToY = Math.max(mBottom, pBottom) + 8;
+      const spanFromX = Math.min(mLeft, pLeft) - 8;
+      const spanToX = Math.max(mRight, pRight) + 8;
+      tryX(pLeft, pLeft, spanFromY, spanToY, "align");
+      tryX(pRight, pRight, spanFromY, spanToY, "align");
+      tryX(pCx - mw / 2, pCx, spanFromY, spanToY, "align");
+      tryX(pRight - mw, pRight, spanFromY, spanToY, "align");
+      tryX(pLeft - mw, pLeft, spanFromY, spanToY, "align");
+      tryY(pTop, pTop, spanFromX, spanToX, "align");
+      tryY(pBottom, pBottom, spanFromX, spanToX, "align");
+      tryY(pCy - mh / 2, pCy, spanFromX, spanToX, "align");
+      tryY(pBottom - mh, pBottom, spanFromX, spanToX, "align");
+      tryY(pTop - mh, pTop, spanFromX, spanToX, "align");
+      if (spansOverlap(mTop, mBottom, pTop, pBottom)) {
+        const midY = (Math.max(mTop, pTop) + Math.min(mBottom, pBottom)) / 2;
+        tryX(pRight + defaultGap, pRight + defaultGap / 2, midY - 12, midY + 12, "gap");
+        tryX(pLeft - defaultGap - mw, pLeft - defaultGap / 2, midY - 12, midY + 12, "gap");
+      }
+      if (spansOverlap(mLeft, mRight, pLeft, pRight)) {
+        const midX = (Math.max(mLeft, pLeft) + Math.min(mRight, pRight)) / 2;
+        tryY(pBottom + defaultGap, pBottom + defaultGap / 2, midX - 12, midX + 12, "gap");
+        tryY(pTop - defaultGap - mh, pTop - defaultGap / 2, midX - 12, midX + 12, "gap");
+      }
+    }
+    if (peers.length >= 2) {
+      const rowPeers = peers.filter((p) => spansOverlap(mTop, mBottom, p.y, p.y + p.height)).sort((a, b) => a.x - b.x);
+      for (let i = 0; i < rowPeers.length - 1; i++) {
+        const a = rowPeers[i];
+        const b = rowPeers[i + 1];
+        const gapAB = b.x - (a.x + a.width);
+        if (gapAB < 4) continue;
+        const midY = Math.max(mTop, a.y, b.y) + 12;
+        tryX(b.x + b.width + gapAB, b.x + b.width + gapAB / 2, midY - 10, midY + 10, "gap");
+        tryX(a.x - gapAB - mw, a.x - gapAB / 2, midY - 10, midY + 10, "gap");
+        const avail = b.x - (a.x + a.width) - mw;
+        if (avail >= 8) {
+          const centeredX = a.x + a.width + avail / 2;
+          tryX(centeredX, centeredX + mw / 2, midY - 12, midY + 12, "gap");
+        }
+      }
+      const colPeers = peers.filter((p) => spansOverlap(mLeft, mRight, p.x, p.x + p.width)).sort((a, b) => a.y - b.y);
+      for (let i = 0; i < colPeers.length - 1; i++) {
+        const a = colPeers[i];
+        const b = colPeers[i + 1];
+        const gapAB = b.y - (a.y + a.height);
+        if (gapAB < 4) continue;
+        const midX = Math.max(mLeft, a.x, b.x) + 12;
+        tryY(b.y + b.height + gapAB, b.y + b.height + gapAB / 2, midX - 10, midX + 10, "gap");
+        tryY(a.y - gapAB - mh, a.y - gapAB / 2, midX - 10, midX + 10, "gap");
+      }
+    }
+    const guides = [];
+    const finalX = bestX ? bestX.pos : baseX;
+    const finalY = bestY ? bestY.pos : baseY;
+    if (bestX) {
+      const gx = { ...bestX.guide };
+      if (gx.kind === "align") {
+        let minY = Math.min(gx.from, finalY - 8);
+        let maxY = Math.max(gx.to, finalY + mh + 8);
+        for (const peer of peers) {
+          const pL = peer.x;
+          const pR = peer.x + peer.width;
+          const pCx = peer.x + peer.width / 2;
+          if (Math.abs(pL - gx.coord) <= 1 || Math.abs(pR - gx.coord) <= 1 || Math.abs(pCx - gx.coord) <= 1) {
+            minY = Math.min(minY, peer.y - 8);
+            maxY = Math.max(maxY, peer.y + peer.height + 8);
+          }
+        }
+        gx.from = Math.round(minY);
+        gx.to = Math.round(maxY);
+      }
+      guides.push(gx);
+    }
+    if (bestY) {
+      const gy = { ...bestY.guide };
+      if (gy.kind === "align") {
+        let minX = Math.min(gy.from, finalX - 8);
+        let maxX = Math.max(gy.to, finalX + mw + 8);
+        for (const peer of peers) {
+          const pT = peer.y;
+          const pB = peer.y + peer.height;
+          const pCy = peer.y + peer.height / 2;
+          if (Math.abs(pT - gy.coord) <= 1 || Math.abs(pB - gy.coord) <= 1 || Math.abs(pCy - gy.coord) <= 1) {
+            minX = Math.min(minX, peer.x - 8);
+            maxX = Math.max(maxX, peer.x + peer.width + 8);
+          }
+        }
+        gy.from = Math.round(minX);
+        gy.to = Math.round(maxX);
+      }
+      guides.push(gy);
+    }
+    return {
+      x: Math.round(finalX),
+      y: Math.round(finalY),
+      snappedX: bestX !== null,
+      snappedY: bestY !== null,
+      guides
+    };
+  }
+  function computeCommentBounds(memberBoxes) {
+    if (memberBoxes.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxR = -Infinity;
+    let maxB = -Infinity;
+    for (const b of memberBoxes) {
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.width > maxR) maxR = b.x + b.width;
+      if (b.y + b.height > maxB) maxB = b.y + b.height;
+    }
+    const x = Math.max(8, Math.round(minX - COMMENT_PAD_X));
+    const y = Math.max(8, Math.round(minY - COMMENT_PAD_TOP));
+    const contentW = maxR - minX;
+    const width = Math.max(COMMENT_MIN_WIDTH, Math.round(contentW + COMMENT_PAD_X * 2));
+    const height = Math.round(maxB - minY + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM);
+    return { x, y, width, height };
+  }
+  function rectsOverlap(a, b, margin = 12) {
+    return a.x < b.x + b.width + margin && a.x + a.width + margin > b.x && a.y < b.y + b.height + margin && a.y + a.height + margin > b.y;
+  }
+  function packGroupCards(cards, maxRowWidth, gap = COMMENT_INNER_GAP) {
+    const offsets = {};
+    let cx = 0;
+    let cy = 0;
+    let rowH = 0;
+    let maxRight = 0;
+    for (const card of cards) {
+      const w = Math.max(120, Math.ceil(card.width || 180));
+      const h2 = Math.max(48, Math.ceil(card.height || 72));
+      if (cx > 0 && cx + w > maxRowWidth) {
+        cx = 0;
+        cy += rowH + gap;
+        rowH = 0;
+      }
+      offsets[card.id] = { x: cx, y: cy };
+      cx += w + gap;
+      if (cx - gap > maxRight) maxRight = cx - gap;
+      if (h2 > rowH) rowH = h2;
+    }
+    const innerWidth = Math.max(120, maxRight);
+    const innerHeight = Math.max(48, cy + rowH);
+    const frameWidth = Math.max(COMMENT_MIN_WIDTH, innerWidth + COMMENT_PAD_X * 2);
+    const frameHeight = innerHeight + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM;
+    return { offsets, innerWidth, innerHeight, frameWidth, frameHeight };
+  }
+  function analyzeCommentForest(comments) {
+    const byId = /* @__PURE__ */ new Map();
+    const parentOfNode = /* @__PURE__ */ new Map();
+    const parentOfComment = /* @__PURE__ */ new Map();
+    for (const cm of comments) {
+      byId.set(cm.id, cm);
+      for (const nid of cm.nodeIds) {
+        if (!parentOfNode.has(nid)) parentOfNode.set(nid, cm.id);
+      }
+    }
+    for (const cm of comments) {
+      for (const cid of cm.childCommentIds ?? []) {
+        if (cid !== cm.id && byId.has(cid) && !parentOfComment.has(cid)) {
+          parentOfComment.set(cid, cm.id);
+        }
+      }
+    }
+    const depthOfComment = /* @__PURE__ */ new Map();
+    const preOrderIds = [];
+    const postOrderIds = [];
+    const visited = /* @__PURE__ */ new Set();
+    const roots = comments.filter((cm) => !parentOfComment.has(cm.id)).map((cm) => cm.id);
+    const stack = [];
+    for (let i = roots.length - 1; i >= 0; i--) {
+      stack.push({ id: roots[i], depth: 0, expanded: false });
+    }
+    while (stack.length > 0) {
+      const top = stack.pop();
+      if (top.expanded) {
+        postOrderIds.push(top.id);
+        continue;
+      }
+      if (visited.has(top.id)) continue;
+      visited.add(top.id);
+      depthOfComment.set(top.id, top.depth);
+      preOrderIds.push(top.id);
+      stack.push({ id: top.id, depth: top.depth, expanded: true });
+      const cm = byId.get(top.id);
+      const children = cm?.childCommentIds ?? [];
+      for (let i = children.length - 1; i >= 0; i--) {
+        const cid = children[i];
+        if (byId.has(cid) && !visited.has(cid)) {
+          stack.push({ id: cid, depth: top.depth + 1, expanded: false });
+        }
+      }
+    }
+    for (const cm of comments) {
+      if (!visited.has(cm.id)) {
+        depthOfComment.set(cm.id, 0);
+        preOrderIds.push(cm.id);
+        postOrderIds.push(cm.id);
+      }
+    }
+    const subtreeNodeIds = /* @__PURE__ */ new Map();
+    const subtreeCommentIds = /* @__PURE__ */ new Map();
+    for (const id of postOrderIds) {
+      const cm = byId.get(id);
+      if (!cm) continue;
+      const nodes = [...cm.nodeIds];
+      const cms = [id];
+      for (const cid of cm.childCommentIds ?? []) {
+        const subN = subtreeNodeIds.get(cid);
+        if (subN) nodes.push(...subN);
+        const subC = subtreeCommentIds.get(cid);
+        if (subC) cms.push(...subC);
+      }
+      subtreeNodeIds.set(id, nodes);
+      subtreeCommentIds.set(id, cms);
+    }
+    return {
+      byId,
+      parentOfNode,
+      parentOfComment,
+      depthOfComment,
+      preOrderIds,
+      postOrderIds,
+      subtreeNodeIds,
+      subtreeCommentIds
+    };
+  }
+  function computeAllCommentBounds(nodeBoxes, comments, analysis) {
+    const forest = analysis ?? analyzeCommentForest(comments);
+    const boundsMap = /* @__PURE__ */ new Map();
+    for (const id of forest.postOrderIds) {
+      const cm = forest.byId.get(id);
+      if (!cm) continue;
+      const members = [];
+      for (const nid of cm.nodeIds) {
+        const nb = nodeBoxes.get(nid);
+        if (nb) members.push(nb);
+      }
+      for (const cid of cm.childCommentIds ?? []) {
+        const cb = boundsMap.get(cid);
+        if (cb) members.push(cb);
+      }
+      const b = computeCommentBounds(members);
+      if (b) {
+        boundsMap.set(id, { id, ...b });
+      }
+    }
+    return boundsMap;
+  }
+  function validateSameLevelSelection(comments, selectedNodeIds, selectedCommentIds, analysis) {
+    const forest = analysis ?? analyzeCommentForest(comments);
+    const validComments = selectedCommentIds.filter((cid) => forest.byId.has(cid));
+    if (selectedNodeIds.length === 0 && validComments.length === 0) {
+      return { ok: false, reason: "empty" };
+    }
+    const parents = /* @__PURE__ */ new Set();
+    for (const nid of selectedNodeIds) {
+      parents.add(forest.parentOfNode.get(nid) ?? null);
+    }
+    for (const cid of validComments) {
+      parents.add(forest.parentOfComment.get(cid) ?? null);
+    }
+    if (parents.size > 1) {
+      return { ok: false, reason: "cross-boundary" };
+    }
+    const parentCommentId = parents.values().next().value ?? null;
+    const ancestorDepth = parentCommentId === null ? 0 : (forest.depthOfComment.get(parentCommentId) ?? 0) + 1;
+    return { ok: true, parentCommentId, ancestorDepth };
+  }
+  function computeCommentGatherPositions(selectedBoxes, obstacleBoxes, containerWidth = 860, minFramePos) {
+    if (selectedBoxes.length === 0) return {};
+    const sorted = [...selectedBoxes].sort((a, b) => {
+      if (Math.abs(a.y - b.y) <= 36) return a.x - b.x;
+      return a.y - b.y;
+    });
+    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(sorted.length))));
+    const avgW = sorted.reduce((sum, b) => sum + Math.max(120, b.width || 180), 0) / sorted.length;
+    const idealRowW = Math.min(
+      Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 360),
+      Math.max(360, containerWidth - COMMENT_PAD_X * 2 - 48)
+    );
+    const packed = packGroupCards(sorted, idealRowW, COMMENT_INNER_GAP);
+    let minX = Infinity;
+    let minY = Infinity;
+    for (const b of sorted) {
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+    }
+    const minFx = Math.max(16, Math.round(minFramePos?.x ?? 16));
+    const minFy = Math.max(16, Math.round(minFramePos?.y ?? 16));
+    let frameX = Math.max(minFx, Math.round(minX - COMMENT_PAD_X));
+    let frameY = Math.max(minFy, Math.round(minY - COMMENT_PAD_TOP));
+    const candidate = { x: frameX, y: frameY, width: packed.frameWidth, height: packed.frameHeight };
+    const collides = obstacleBoxes.some((obs) => rectsOverlap(candidate, obs, 14));
+    if (collides) {
+      const free = findNextFreeSlot(
+        obstacleBoxes,
+        packed.frameWidth,
+        packed.frameHeight,
+        Math.max(containerWidth, packed.frameWidth + 40),
+        24,
+        Math.max(minFx, minFy)
+      );
+      frameX = Math.max(minFx, free.x);
+      frameY = Math.max(minFy, free.y);
+    }
+    const out = {};
+    for (const b of sorted) {
+      const rel = packed.offsets[b.id];
+      out[b.id] = {
+        x: Math.round(frameX + COMMENT_PAD_X + rel.x),
+        y: Math.round(frameY + COMMENT_PAD_TOP + rel.y)
+      };
+    }
+    return out;
+  }
+  function computeMacroGatherPositions(opts) {
+    const forest = analyzeCommentForest(opts.comments);
+    const boundsMap = computeAllCommentBounds(opts.nodeBoxes, opts.comments, forest);
+    const selectedBlocks = [];
+    const selectedCommentSet = new Set(opts.targetCommentIds);
+    const selectedNodeSet = new Set(opts.targetNodeIds);
+    for (const cid of opts.targetCommentIds) {
+      const b = boundsMap.get(cid);
+      if (b) selectedBlocks.push({ ...b, id: `cm:${cid}` });
+    }
+    for (const nid of opts.targetNodeIds) {
+      const b = opts.nodeBoxes.get(nid);
+      if (b) selectedBlocks.push({ ...b, id: `nd:${nid}` });
+    }
+    if (selectedBlocks.length === 0) return {};
+    const obstacles = [];
+    for (const cm of opts.comments) {
+      const p = forest.parentOfComment.get(cm.id) ?? null;
+      if (p !== opts.parentCommentId || selectedCommentSet.has(cm.id)) continue;
+      const b = boundsMap.get(cm.id);
+      if (b) obstacles.push(b);
+    }
+    for (const [nid, nb] of opts.nodeBoxes) {
+      const p = forest.parentOfNode.get(nid) ?? null;
+      if (p !== opts.parentCommentId || selectedNodeSet.has(nid)) continue;
+      obstacles.push(nb);
+    }
+    const depth = opts.ancestorDepth ?? (opts.parentCommentId === null ? 0 : (forest.depthOfComment.get(opts.parentCommentId) ?? 0) + 1);
+    const frameDepth = opts.insideExistingFrame ? Math.max(0, depth - 1) : depth;
+    const minFramePos = {
+      x: 16 + frameDepth * COMMENT_PAD_X,
+      y: 16 + frameDepth * COMMENT_PAD_TOP
+    };
+    const gathered = computeCommentGatherPositions(
+      selectedBlocks,
+      obstacles,
+      opts.containerWidth ?? 860,
+      minFramePos
+    );
+    const out = {};
+    for (const nid of opts.targetNodeIds) {
+      const pos = gathered[`nd:${nid}`];
+      if (pos) out[nid] = pos;
+    }
+    for (const cid of opts.targetCommentIds) {
+      const oldBox = boundsMap.get(cid);
+      const newPos = gathered[`cm:${cid}`];
+      if (!oldBox || !newPos) continue;
+      const dx = newPos.x - oldBox.x;
+      const dy = newPos.y - oldBox.y;
+      for (const leafId of forest.subtreeNodeIds.get(cid) ?? []) {
+        const nb = opts.nodeBoxes.get(leafId);
+        if (!nb) continue;
+        out[leafId] = {
+          x: Math.max(16, Math.round(nb.x + dx)),
+          y: Math.max(16, Math.round(nb.y + dy))
+        };
+      }
+    }
+    return out;
+  }
+  function computeAutoTidyWithComments(cards, comments, containerWidth, gap = 24, padding = 20) {
+    if (comments.length === 0) {
+      return computeAutoTidyPositions(cards, containerWidth, 20, padding);
+    }
+    const cardById = /* @__PURE__ */ new Map();
+    for (const c of cards) cardById.set(c.id, c);
+    const forest = analyzeCommentForest(
+      comments.map((c) => ({
+        id: c.id,
+        title: "",
+        color: "",
+        nodeIds: [...c.nodeIds],
+        ...c.childCommentIds && c.childCommentIds.length > 0 ? { childCommentIds: [...c.childCommentIds] } : {}
+      }))
+    );
+    const usableW = Math.max(320, containerWidth - padding * 2);
+    const packedComments = /* @__PURE__ */ new Map();
+    for (const cid of forest.postOrderIds) {
+      const cm = forest.byId.get(cid);
+      if (!cm) continue;
+      const childItems = [];
+      for (const subCid of cm.childCommentIds ?? []) {
+        const subBlock = packedComments.get(subCid);
+        if (subBlock) {
+          childItems.push({
+            id: `cm:${subCid}`,
+            width: subBlock.width,
+            height: subBlock.height,
+            kind: "comment",
+            refId: subCid
+          });
+        }
+      }
+      for (const nid of cm.nodeIds) {
+        const card = cardById.get(nid);
+        if (card) {
+          childItems.push({
+            id: `nd:${nid}`,
+            width: Math.max(120, Math.ceil(card.width || 180)),
+            height: Math.max(48, Math.ceil(card.height || 72)),
+            kind: "card",
+            refId: nid
+          });
+        }
+      }
+      if (childItems.length === 0) continue;
+      const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(childItems.length))));
+      const avgW = childItems.reduce((s, m) => s + m.width, 0) / childItems.length;
+      const maxInnerW = Math.min(
+        Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 320),
+        Math.max(240, usableW - COMMENT_PAD_X * 2)
+      );
+      const packed = packGroupCards(childItems, maxInnerW, COMMENT_INNER_GAP);
+      const leafOffsets = {};
+      for (const item of childItems) {
+        const rel = packed.offsets[item.id];
+        const itemX = COMMENT_PAD_X + rel.x;
+        const itemY = COMMENT_PAD_TOP + rel.y;
+        if (item.kind === "card") {
+          leafOffsets[item.refId] = { x: Math.round(itemX), y: Math.round(itemY) };
+        } else {
+          const sub = packedComments.get(item.refId);
+          if (sub) {
+            for (const leafId of Object.keys(sub.leafOffsets)) {
+              const subOff = sub.leafOffsets[leafId];
+              leafOffsets[leafId] = {
+                x: Math.round(itemX + subOff.x),
+                y: Math.round(itemY + subOff.y)
+              };
+            }
+          }
+        }
+      }
+      packedComments.set(cid, {
+        width: packed.frameWidth,
+        height: packed.frameHeight,
+        leafOffsets
+      });
+    }
+    const topBlocks = [];
+    for (const cm of comments) {
+      if (forest.parentOfComment.has(cm.id)) continue;
+      const pb = packedComments.get(cm.id);
+      if (!pb) continue;
+      topBlocks.push({
+        id: `cm:${cm.id}`,
+        width: pb.width,
+        height: pb.height,
+        kind: "comment",
+        refId: cm.id
+      });
+    }
+    for (const c of cards) {
+      if (forest.parentOfNode.has(c.id)) continue;
+      topBlocks.push({
+        id: `nd:${c.id}`,
+        width: Math.max(120, Math.ceil(c.width || 180)),
+        height: Math.max(48, Math.ceil(c.height || 72)),
+        kind: "card",
+        refId: c.id
+      });
+    }
+    const blockPos = computeAutoTidyPositions(topBlocks, containerWidth, gap, padding);
+    const out = {};
+    for (const b of topBlocks) {
+      const bp = blockPos[b.id];
+      if (b.kind === "card") {
+        out[b.refId] = bp;
+      } else {
+        const pb = packedComments.get(b.refId);
+        if (pb) {
+          for (const leafId of Object.keys(pb.leafOffsets)) {
+            const rel = pb.leafOffsets[leafId];
+            out[leafId] = {
+              x: Math.round(bp.x + rel.x),
+              y: Math.round(bp.y + rel.y)
+            };
+          }
+        }
+      }
+    }
+    return out;
+  }
+  function computeAutoTidyPositions(cards, containerWidth, gap = 20, padding = 20) {
+    const result = {};
+    const usableWidth = Math.max(260, containerWidth - padding * 2);
+    let cursorX = padding;
+    let cursorY = padding;
+    let rowHeight = 0;
+    for (const card of cards) {
+      const w = Math.max(120, Math.ceil(card.width || 180));
+      const h2 = Math.max(48, Math.ceil(card.height || 72));
+      if (cursorX > padding && cursorX + w - padding > usableWidth) {
+        cursorX = padding;
+        cursorY += rowHeight + gap;
+        rowHeight = 0;
+      }
+      result[card.id] = { x: cursorX, y: cursorY };
+      cursorX += w + gap;
+      if (h2 > rowHeight) rowHeight = h2;
+    }
+    return result;
+  }
+  function findNextFreeSlot(existing, cardWidth = 180, cardHeight = 76, containerWidth = 860, gap = 20, padding = 20) {
+    if (existing.length === 0) return { x: padding, y: padding };
+    const maxX = Math.max(padding + cardWidth, containerWidth - padding - cardWidth);
+    for (let y = padding; y < padding + 2400; y += Math.max(44, Math.round(cardHeight * 0.6))) {
+      for (let x = padding; x <= maxX; x += cardWidth + gap) {
+        const collides = existing.some(
+          (box) => x < box.x + box.width + gap / 2 && x + cardWidth + gap / 2 > box.x && y < box.y + box.height + gap / 2 && y + cardHeight + gap / 2 > box.y
+        );
+        if (!collides) return { x, y };
+      }
+    }
+    const lowest = existing.reduce((m, b) => Math.max(m, b.y + b.height), padding);
+    return { x: padding, y: lowest + gap };
+  }
+
   // src/core/store/store.ts
   enablePatches();
   function cloneSelection(sel) {
@@ -3821,20 +4500,11 @@ var TimelineApp = (() => {
     }
     function cleanupCommentsList(comments, validRoots, dead) {
       if (!Array.isArray(comments) || comments.length === 0) return [];
-      const claimed = /* @__PURE__ */ new Set();
-      const out = [];
-      for (const cm of comments) {
-        const nextIds = cm.nodeIds.filter((nid) => {
-          if (dead.has(nid) || !validRoots.has(nid) || claimed.has(nid)) return false;
-          claimed.add(nid);
-          return true;
-        });
-        if (nextIds.length > 0) {
-          cm.nodeIds = nextIds;
-          out.push(cm);
-        }
+      const survivingNodes = /* @__PURE__ */ new Set();
+      for (const id of validRoots) {
+        if (!dead.has(id)) survivingNodes.add(id);
       }
-      return out;
+      return sanitizeCommentsForest(comments, survivingNodes);
     }
     function cleanupPosMaps(draft, removedIds) {
       const dead = new Set(removedIds);
@@ -3945,22 +4615,47 @@ var TimelineApp = (() => {
       }
       return null;
     }
-    function createUnfiledComment(targetContainerId, nodeIds, positions, title = "备注", color = "") {
-      const uniqueInput = Array.from(new Set(nodeIds));
-      if (uniqueInput.length === 0) return null;
+    function replaceScopeComments(draft, targetContainerId, nextComments) {
+      if (targetContainerId === GLOBAL_UNFILED_ID) {
+        draft.globalUnfiledComments = nextComments;
+      } else if (targetContainerId.startsWith("unfiled:")) {
+        const page = findPage(draft, targetContainerId.slice("unfiled:".length));
+        if (page) page.unfiledComments = nextComments;
+      }
+    }
+    function createUnfiledComment(targetContainerId, nodeIds, positions, title = "备注", color = "", opts) {
+      const uniqueNodes = Array.from(new Set(nodeIds));
+      const uniqueChildComments = Array.from(new Set(opts?.childCommentIds ?? []));
+      if (uniqueNodes.length === 0 && uniqueChildComments.length === 0) return null;
       const commentId = uid("cm");
       let created = false;
-      commit("添加备注组", (draft) => {
+      const label = opts?.dissolveCommentIds?.length ? "重新组合并备注" : uniqueChildComments.length > 0 ? "添加外层备注组" : "添加备注组";
+      commit(label, (draft) => {
         const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
         if (!scopeObj) return;
         const allowed = new Set(scopeObj.roots);
-        const validIds = uniqueInput.filter((id) => allowed.has(id));
-        if (validIds.length === 0) return;
-        const movingSet = new Set(validIds);
+        const validIds = uniqueNodes.filter((id) => allowed.has(id));
+        const dissolveSet = new Set(opts?.dissolveCommentIds ?? []);
+        const existingIds = new Set(scopeObj.comments.map((c) => c.id));
+        const validChildren = uniqueChildComments.filter(
+          (cid) => existingIds.has(cid) && !dissolveSet.has(cid) && cid !== commentId
+        );
+        if (validIds.length === 0 && validChildren.length === 0) return;
+        const movingNodes = new Set(validIds);
+        const movingChildren = new Set(validChildren);
         for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
           const cm = scopeObj.comments[i];
-          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-          if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
+          if (dissolveSet.has(cm.id)) {
+            scopeObj.comments.splice(i, 1);
+            continue;
+          }
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+          if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+            cm.childCommentIds = cm.childCommentIds.filter(
+              (cid) => !movingChildren.has(cid) && !dissolveSet.has(cid)
+            );
+            if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+          }
         }
         if (positions) {
           for (const id of Object.keys(positions)) {
@@ -3972,13 +4667,26 @@ var TimelineApp = (() => {
             });
           }
         }
-        scopeObj.comments.push({
+        const newComment = {
           id: commentId,
           title: title.trim() || "备注",
           color,
-          nodeIds: validIds
-        });
-        created = true;
+          nodeIds: validIds,
+          ...validChildren.length > 0 ? { childCommentIds: validChildren } : {}
+        };
+        scopeObj.comments.push(newComment);
+        if (opts?.parentCommentId) {
+          const parentCm = scopeObj.comments.find((c) => c.id === opts.parentCommentId);
+          if (parentCm && parentCm.id !== commentId) {
+            if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+            if (!parentCm.childCommentIds.includes(commentId)) {
+              parentCm.childCommentIds.push(commentId);
+            }
+          }
+        }
+        const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+        replaceScopeComments(draft, targetContainerId, sanitized);
+        created = sanitized.some((c) => c.id === commentId);
       });
       return created ? commentId : null;
     }
@@ -3999,51 +4707,128 @@ var TimelineApp = (() => {
         }
       );
     }
-    function dissolveUnfiledComment(targetContainerId, commentId) {
+    function dissolveUnfiledComments(targetContainerId, commentIds) {
+      const uniqueTargets = Array.from(new Set(commentIds));
+      if (uniqueTargets.length === 0) return false;
       return commit("解散备注框", (draft) => {
         const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
         if (!scopeObj) return;
-        const idx = scopeObj.comments.findIndex((c) => c.id === commentId);
-        if (idx >= 0) scopeObj.comments.splice(idx, 1);
+        const targetSet = new Set(uniqueTargets);
+        const allowed = new Set(scopeObj.roots);
+        const forest = analyzeCommentForest(scopeObj.comments);
+        for (const cid of forest.postOrderIds) {
+          if (!targetSet.has(cid)) continue;
+          const idx = scopeObj.comments.findIndex((c) => c.id === cid);
+          if (idx < 0) continue;
+          const cm = scopeObj.comments[idx];
+          const parentId = forest.parentOfComment.get(cid);
+          if (parentId) {
+            const parentCm = scopeObj.comments.find((c) => c.id === parentId);
+            if (parentCm) {
+              if (parentCm.childCommentIds) {
+                parentCm.childCommentIds = parentCm.childCommentIds.filter((x) => x !== cid);
+              }
+              for (const nid of cm.nodeIds) {
+                if (!parentCm.nodeIds.includes(nid)) parentCm.nodeIds.push(nid);
+              }
+              if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+                if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+                for (const subId of cm.childCommentIds) {
+                  if (!parentCm.childCommentIds.includes(subId)) parentCm.childCommentIds.push(subId);
+                }
+              }
+              if (parentCm.childCommentIds && parentCm.childCommentIds.length === 0) {
+                delete parentCm.childCommentIds;
+              }
+            }
+          }
+          scopeObj.comments.splice(idx, 1);
+        }
+        const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+        replaceScopeComments(draft, targetContainerId, sanitized);
       });
+    }
+    function dissolveUnfiledComment(targetContainerId, commentId) {
+      return dissolveUnfiledComments(targetContainerId, [commentId]);
     }
     function deleteUnfiledCommentWithNodes(targetContainerId, commentId) {
       const comments = targetContainerId === GLOBAL_UNFILED_ID ? content.globalUnfiledComments ?? [] : targetContainerId.startsWith("unfiled:") ? findPage(content, targetContainerId.slice("unfiled:".length))?.unfiledComments ?? [] : [];
-      const target = comments.find((c) => c.id === commentId);
-      if (!target) return 0;
-      const memberIds = [...target.nodeIds];
+      const forest = analyzeCommentForest(comments);
+      if (!forest.byId.has(commentId)) return 0;
+      const allNodes = forest.subtreeNodeIds.get(commentId) ?? [];
+      const allSubComments = forest.subtreeCommentIds.get(commentId) ?? [commentId];
       let removedCount = 0;
       batch("删除备注组及节点", () => {
-        if (memberIds.length > 0) {
-          removedCount = deleteNodes(memberIds);
+        if (allNodes.length > 0) {
+          removedCount = deleteNodes(allNodes);
         }
-        dissolveUnfiledComment(targetContainerId, commentId);
+        dissolveUnfiledComments(targetContainerId, allSubComments);
       });
       return removedCount;
     }
-    function setUnfiledCommentMembership(targetContainerId, nodeIds, targetCommentId) {
-      const uniqueInput = Array.from(new Set(nodeIds));
-      if (uniqueInput.length === 0) return false;
-      return commit(targetCommentId ? "加入备注组" : "移出备注组", (draft) => {
+    function reparentUnfiledItems(targetContainerId, opts) {
+      const uniqueNodes = Array.from(new Set(opts.nodeIds ?? []));
+      const uniqueComments = Array.from(new Set(opts.commentIds ?? []));
+      if (uniqueNodes.length === 0 && uniqueComments.length === 0) return false;
+      const targetParentId = opts.targetParentCommentId ?? null;
+      const commitLabel = opts.label || (targetParentId ? "移入备注组" : "移出备注组");
+      return commit(commitLabel, (draft) => {
         const scopeObj = resolveScopeCommentsMut(draft, targetContainerId);
         if (!scopeObj) return;
         const allowed = new Set(scopeObj.roots);
-        const validIds = uniqueInput.filter((id) => allowed.has(id));
-        if (validIds.length === 0) return;
-        const movingSet = new Set(validIds);
-        const targetCm = targetCommentId ? scopeObj.comments.find((c) => c.id === targetCommentId) : null;
-        if (targetCommentId && !targetCm) return;
-        for (let i = scopeObj.comments.length - 1; i >= 0; i--) {
-          const cm = scopeObj.comments[i];
+        const validNodes = uniqueNodes.filter((id) => allowed.has(id));
+        const forest = analyzeCommentForest(scopeObj.comments);
+        const targetCm = targetParentId ? scopeObj.comments.find((c) => c.id === targetParentId) ?? null : null;
+        if (targetParentId && !targetCm) return;
+        const validComments = uniqueComments.filter((cid) => {
+          if (!forest.byId.has(cid)) return false;
+          if (!targetParentId) return true;
+          const sub = forest.subtreeCommentIds.get(cid) ?? [cid];
+          return !sub.includes(targetParentId);
+        });
+        if (validNodes.length === 0 && validComments.length === 0) return;
+        const movingNodes = new Set(validNodes);
+        const movingComments = new Set(validComments);
+        for (const cm of scopeObj.comments) {
           if (targetCm && cm.id === targetCm.id) continue;
-          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-          if (cm.nodeIds.length === 0) scopeObj.comments.splice(i, 1);
-        }
-        if (targetCm) {
-          for (const id of validIds) {
-            if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
+          if (movingNodes.size > 0) {
+            cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+          }
+          if (movingComments.size > 0 && cm.childCommentIds && cm.childCommentIds.length > 0) {
+            cm.childCommentIds = cm.childCommentIds.filter((cid) => !movingComments.has(cid));
+            if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
           }
         }
+        if (targetCm) {
+          for (const nid of validNodes) {
+            if (!targetCm.nodeIds.includes(nid)) targetCm.nodeIds.push(nid);
+          }
+          if (validComments.length > 0) {
+            if (!targetCm.childCommentIds) targetCm.childCommentIds = [];
+            for (const cid of validComments) {
+              if (!targetCm.childCommentIds.includes(cid)) targetCm.childCommentIds.push(cid);
+            }
+          }
+        }
+        if (opts.positions) {
+          for (const id of Object.keys(opts.positions)) {
+            if (!hasOwn(opts.positions, id) || !allowed.has(id)) continue;
+            const p = opts.positions[id];
+            setOwn(scopeObj.posMap, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+        }
+        const sanitized = sanitizeCommentsForest(scopeObj.comments, allowed);
+        replaceScopeComments(draft, targetContainerId, sanitized);
+      });
+    }
+    function setUnfiledCommentMembership(targetContainerId, nodeIds, targetCommentId) {
+      return reparentUnfiledItems(targetContainerId, {
+        nodeIds,
+        targetParentCommentId: targetCommentId,
+        label: targetCommentId ? "加入备注组" : "移出备注组"
       });
     }
     function setUnfiledPositions(targetContainerId, positions) {
@@ -4749,7 +5534,9 @@ var TimelineApp = (() => {
       createUnfiledComment,
       updateUnfiledComment,
       dissolveUnfiledComment,
+      dissolveUnfiledComments,
       deleteUnfiledCommentWithNodes,
+      reparentUnfiledItems,
       setUnfiledCommentMembership,
       deleteNodes,
       deleteNode,
@@ -4806,365 +5593,6 @@ var TimelineApp = (() => {
       markUnsaved,
       subscribe
     };
-  }
-
-  // src/core/layout/snap-guides.ts
-  var COMMENT_PAD_X = 16;
-  var COMMENT_PAD_TOP = 40;
-  var COMMENT_PAD_BOTTOM = 16;
-  var COMMENT_INNER_GAP = 18;
-  var COMMENT_MIN_WIDTH = 200;
-  function spansOverlap(a1, a2, b1, b2) {
-    return Math.max(a1, b1) < Math.min(a2, b2);
-  }
-  function computeFreeformSnap(moving, peers, opts) {
-    const threshold = opts?.threshold ?? 6;
-    const defaultGap = opts?.defaultGap ?? 20;
-    const minPad = opts?.minPad ?? 16;
-    const baseX = Math.max(minPad, Math.round(moving.x));
-    const baseY = Math.max(minPad, Math.round(moving.y));
-    if (opts?.disableSnap || peers.length === 0) {
-      return { x: baseX, y: baseY, snappedX: false, snappedY: false, guides: [] };
-    }
-    let bestX = null;
-    let bestY = null;
-    const tryX = (targetX, guideCoord, fromY, toY, kind) => {
-      const clampedX = Math.max(minPad, targetX);
-      const dist = Math.abs(baseX - clampedX);
-      if (dist > threshold) return;
-      if (!bestX || dist < bestX.dist || dist === bestX.dist && kind === "align" && bestX.guide.kind === "gap") {
-        bestX = {
-          pos: clampedX,
-          dist,
-          guide: {
-            orientation: "v",
-            coord: Math.round(guideCoord),
-            from: Math.round(Math.min(fromY, toY)),
-            to: Math.round(Math.max(fromY, toY)),
-            kind
-          }
-        };
-      }
-    };
-    const tryY = (targetY, guideCoord, fromX, toX, kind) => {
-      const clampedY = Math.max(minPad, targetY);
-      const dist = Math.abs(baseY - clampedY);
-      if (dist > threshold) return;
-      if (!bestY || dist < bestY.dist || dist === bestY.dist && kind === "align" && bestY.guide.kind === "gap") {
-        bestY = {
-          pos: clampedY,
-          dist,
-          guide: {
-            orientation: "h",
-            coord: Math.round(guideCoord),
-            from: Math.round(Math.min(fromX, toX)),
-            to: Math.round(Math.max(fromX, toX)),
-            kind
-          }
-        };
-      }
-    };
-    const mw = moving.width;
-    const mh = moving.height;
-    const mLeft = baseX;
-    const mRight = baseX + mw;
-    const mTop = baseY;
-    const mBottom = baseY + mh;
-    for (const peer of peers) {
-      const pLeft = peer.x;
-      const pRight = peer.x + peer.width;
-      const pCx = peer.x + peer.width / 2;
-      const pTop = peer.y;
-      const pBottom = peer.y + peer.height;
-      const pCy = peer.y + peer.height / 2;
-      const spanFromY = Math.min(mTop, pTop) - 8;
-      const spanToY = Math.max(mBottom, pBottom) + 8;
-      const spanFromX = Math.min(mLeft, pLeft) - 8;
-      const spanToX = Math.max(mRight, pRight) + 8;
-      tryX(pLeft, pLeft, spanFromY, spanToY, "align");
-      tryX(pRight, pRight, spanFromY, spanToY, "align");
-      tryX(pCx - mw / 2, pCx, spanFromY, spanToY, "align");
-      tryX(pRight - mw, pRight, spanFromY, spanToY, "align");
-      tryX(pLeft - mw, pLeft, spanFromY, spanToY, "align");
-      tryY(pTop, pTop, spanFromX, spanToX, "align");
-      tryY(pBottom, pBottom, spanFromX, spanToX, "align");
-      tryY(pCy - mh / 2, pCy, spanFromX, spanToX, "align");
-      tryY(pBottom - mh, pBottom, spanFromX, spanToX, "align");
-      tryY(pTop - mh, pTop, spanFromX, spanToX, "align");
-      if (spansOverlap(mTop, mBottom, pTop, pBottom)) {
-        const midY = (Math.max(mTop, pTop) + Math.min(mBottom, pBottom)) / 2;
-        tryX(pRight + defaultGap, pRight + defaultGap / 2, midY - 12, midY + 12, "gap");
-        tryX(pLeft - defaultGap - mw, pLeft - defaultGap / 2, midY - 12, midY + 12, "gap");
-      }
-      if (spansOverlap(mLeft, mRight, pLeft, pRight)) {
-        const midX = (Math.max(mLeft, pLeft) + Math.min(mRight, pRight)) / 2;
-        tryY(pBottom + defaultGap, pBottom + defaultGap / 2, midX - 12, midX + 12, "gap");
-        tryY(pTop - defaultGap - mh, pTop - defaultGap / 2, midX - 12, midX + 12, "gap");
-      }
-    }
-    if (peers.length >= 2) {
-      const rowPeers = peers.filter((p) => spansOverlap(mTop, mBottom, p.y, p.y + p.height)).sort((a, b) => a.x - b.x);
-      for (let i = 0; i < rowPeers.length - 1; i++) {
-        const a = rowPeers[i];
-        const b = rowPeers[i + 1];
-        const gapAB = b.x - (a.x + a.width);
-        if (gapAB < 4) continue;
-        const midY = Math.max(mTop, a.y, b.y) + 12;
-        tryX(b.x + b.width + gapAB, b.x + b.width + gapAB / 2, midY - 10, midY + 10, "gap");
-        tryX(a.x - gapAB - mw, a.x - gapAB / 2, midY - 10, midY + 10, "gap");
-        const avail = b.x - (a.x + a.width) - mw;
-        if (avail >= 8) {
-          const centeredX = a.x + a.width + avail / 2;
-          tryX(centeredX, centeredX + mw / 2, midY - 12, midY + 12, "gap");
-        }
-      }
-      const colPeers = peers.filter((p) => spansOverlap(mLeft, mRight, p.x, p.x + p.width)).sort((a, b) => a.y - b.y);
-      for (let i = 0; i < colPeers.length - 1; i++) {
-        const a = colPeers[i];
-        const b = colPeers[i + 1];
-        const gapAB = b.y - (a.y + a.height);
-        if (gapAB < 4) continue;
-        const midX = Math.max(mLeft, a.x, b.x) + 12;
-        tryY(b.y + b.height + gapAB, b.y + b.height + gapAB / 2, midX - 10, midX + 10, "gap");
-        tryY(a.y - gapAB - mh, a.y - gapAB / 2, midX - 10, midX + 10, "gap");
-      }
-    }
-    const guides = [];
-    const finalX = bestX ? bestX.pos : baseX;
-    const finalY = bestY ? bestY.pos : baseY;
-    if (bestX) {
-      const gx = { ...bestX.guide };
-      if (gx.kind === "align") {
-        let minY = Math.min(gx.from, finalY - 8);
-        let maxY = Math.max(gx.to, finalY + mh + 8);
-        for (const peer of peers) {
-          const pL = peer.x;
-          const pR = peer.x + peer.width;
-          const pCx = peer.x + peer.width / 2;
-          if (Math.abs(pL - gx.coord) <= 1 || Math.abs(pR - gx.coord) <= 1 || Math.abs(pCx - gx.coord) <= 1) {
-            minY = Math.min(minY, peer.y - 8);
-            maxY = Math.max(maxY, peer.y + peer.height + 8);
-          }
-        }
-        gx.from = Math.round(minY);
-        gx.to = Math.round(maxY);
-      }
-      guides.push(gx);
-    }
-    if (bestY) {
-      const gy = { ...bestY.guide };
-      if (gy.kind === "align") {
-        let minX = Math.min(gy.from, finalX - 8);
-        let maxX = Math.max(gy.to, finalX + mw + 8);
-        for (const peer of peers) {
-          const pT = peer.y;
-          const pB = peer.y + peer.height;
-          const pCy = peer.y + peer.height / 2;
-          if (Math.abs(pT - gy.coord) <= 1 || Math.abs(pB - gy.coord) <= 1 || Math.abs(pCy - gy.coord) <= 1) {
-            minX = Math.min(minX, peer.x - 8);
-            maxX = Math.max(maxX, peer.x + peer.width + 8);
-          }
-        }
-        gy.from = Math.round(minX);
-        gy.to = Math.round(maxX);
-      }
-      guides.push(gy);
-    }
-    return {
-      x: Math.round(finalX),
-      y: Math.round(finalY),
-      snappedX: bestX !== null,
-      snappedY: bestY !== null,
-      guides
-    };
-  }
-  function computeCommentBounds(memberBoxes) {
-    if (memberBoxes.length === 0) return null;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxR = -Infinity;
-    let maxB = -Infinity;
-    for (const b of memberBoxes) {
-      if (b.x < minX) minX = b.x;
-      if (b.y < minY) minY = b.y;
-      if (b.x + b.width > maxR) maxR = b.x + b.width;
-      if (b.y + b.height > maxB) maxB = b.y + b.height;
-    }
-    const x = Math.max(8, Math.round(minX - COMMENT_PAD_X));
-    const y = Math.max(8, Math.round(minY - COMMENT_PAD_TOP));
-    const contentW = maxR - minX;
-    const width = Math.max(COMMENT_MIN_WIDTH, Math.round(contentW + COMMENT_PAD_X * 2));
-    const height = Math.round(maxB - minY + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM);
-    return { x, y, width, height };
-  }
-  function rectsOverlap(a, b, margin = 12) {
-    return a.x < b.x + b.width + margin && a.x + a.width + margin > b.x && a.y < b.y + b.height + margin && a.y + a.height + margin > b.y;
-  }
-  function packGroupCards(cards, maxRowWidth, gap = COMMENT_INNER_GAP) {
-    const offsets = {};
-    let cx = 0;
-    let cy = 0;
-    let rowH = 0;
-    let maxRight = 0;
-    for (const card of cards) {
-      const w = Math.max(120, Math.ceil(card.width || 180));
-      const h2 = Math.max(48, Math.ceil(card.height || 72));
-      if (cx > 0 && cx + w > maxRowWidth) {
-        cx = 0;
-        cy += rowH + gap;
-        rowH = 0;
-      }
-      offsets[card.id] = { x: cx, y: cy };
-      cx += w + gap;
-      if (cx - gap > maxRight) maxRight = cx - gap;
-      if (h2 > rowH) rowH = h2;
-    }
-    const innerWidth = Math.max(120, maxRight);
-    const innerHeight = Math.max(48, cy + rowH);
-    const frameWidth = Math.max(COMMENT_MIN_WIDTH, innerWidth + COMMENT_PAD_X * 2);
-    const frameHeight = innerHeight + COMMENT_PAD_TOP + COMMENT_PAD_BOTTOM;
-    return { offsets, innerWidth, innerHeight, frameWidth, frameHeight };
-  }
-  function computeCommentGatherPositions(selectedBoxes, obstacleBoxes, containerWidth = 860) {
-    if (selectedBoxes.length === 0) return {};
-    const sorted = [...selectedBoxes].sort((a, b) => {
-      if (Math.abs(a.y - b.y) <= 36) return a.x - b.x;
-      return a.y - b.y;
-    });
-    const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(sorted.length))));
-    const avgW = sorted.reduce((sum, b) => sum + Math.max(120, b.width || 180), 0) / sorted.length;
-    const idealRowW = Math.min(
-      Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 360),
-      Math.max(360, containerWidth - COMMENT_PAD_X * 2 - 48)
-    );
-    const packed = packGroupCards(sorted, idealRowW, COMMENT_INNER_GAP);
-    let minX = Infinity;
-    let minY = Infinity;
-    for (const b of sorted) {
-      if (b.x < minX) minX = b.x;
-      if (b.y < minY) minY = b.y;
-    }
-    let frameX = Math.max(16, Math.round(minX - COMMENT_PAD_X));
-    let frameY = Math.max(16, Math.round(minY - COMMENT_PAD_TOP));
-    const candidate = { x: frameX, y: frameY, width: packed.frameWidth, height: packed.frameHeight };
-    const collides = obstacleBoxes.some((obs) => rectsOverlap(candidate, obs, 14));
-    if (collides) {
-      const free = findNextFreeSlot(
-        obstacleBoxes,
-        packed.frameWidth,
-        packed.frameHeight,
-        Math.max(containerWidth, packed.frameWidth + 40),
-        24,
-        16
-      );
-      frameX = free.x;
-      frameY = free.y;
-    }
-    const out = {};
-    for (const b of sorted) {
-      const rel = packed.offsets[b.id];
-      out[b.id] = {
-        x: Math.round(frameX + COMMENT_PAD_X + rel.x),
-        y: Math.round(frameY + COMMENT_PAD_TOP + rel.y)
-      };
-    }
-    return out;
-  }
-  function computeAutoTidyWithComments(cards, comments, containerWidth, gap = 24, padding = 20) {
-    if (comments.length === 0) {
-      return computeAutoTidyPositions(cards, containerWidth, 20, padding);
-    }
-    const cardById = /* @__PURE__ */ new Map();
-    for (const c of cards) cardById.set(c.id, c);
-    const groupedIds = /* @__PURE__ */ new Set();
-    const blocks = [];
-    const usableW = Math.max(320, containerWidth - padding * 2);
-    for (const cm of comments) {
-      const members = [];
-      for (const nid of cm.nodeIds) {
-        if (groupedIds.has(nid)) continue;
-        const card = cardById.get(nid);
-        if (card) {
-          groupedIds.add(nid);
-          members.push(card);
-        }
-      }
-      if (members.length === 0) continue;
-      const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
-      const avgW = members.reduce((s, m) => s + Math.max(120, m.width || 180), 0) / members.length;
-      const maxInnerW = Math.min(
-        Math.max(avgW * cols + COMMENT_INNER_GAP * (cols - 1), 320),
-        Math.max(240, usableW - COMMENT_PAD_X * 2)
-      );
-      const packed = packGroupCards(members, maxInnerW, COMMENT_INNER_GAP);
-      blocks.push({
-        id: cm.id,
-        width: packed.frameWidth,
-        height: packed.frameHeight,
-        kind: "comment",
-        memberOffsets: packed.offsets
-      });
-    }
-    for (const c of cards) {
-      if (groupedIds.has(c.id)) continue;
-      blocks.push({
-        id: c.id,
-        width: Math.max(120, Math.ceil(c.width || 180)),
-        height: Math.max(48, Math.ceil(c.height || 72)),
-        kind: "card"
-      });
-    }
-    const blockPos = computeAutoTidyPositions(blocks, containerWidth, gap, padding);
-    const out = {};
-    for (const b of blocks) {
-      const bp = blockPos[b.id];
-      if (b.kind === "card") {
-        out[b.id] = bp;
-      } else if (b.memberOffsets) {
-        for (const nid of Object.keys(b.memberOffsets)) {
-          const rel = b.memberOffsets[nid];
-          out[nid] = {
-            x: Math.round(bp.x + COMMENT_PAD_X + rel.x),
-            y: Math.round(bp.y + COMMENT_PAD_TOP + rel.y)
-          };
-        }
-      }
-    }
-    return out;
-  }
-  function computeAutoTidyPositions(cards, containerWidth, gap = 20, padding = 20) {
-    const result = {};
-    const usableWidth = Math.max(260, containerWidth - padding * 2);
-    let cursorX = padding;
-    let cursorY = padding;
-    let rowHeight = 0;
-    for (const card of cards) {
-      const w = Math.max(120, Math.ceil(card.width || 180));
-      const h2 = Math.max(48, Math.ceil(card.height || 72));
-      if (cursorX > padding && cursorX + w - padding > usableWidth) {
-        cursorX = padding;
-        cursorY += rowHeight + gap;
-        rowHeight = 0;
-      }
-      result[card.id] = { x: cursorX, y: cursorY };
-      cursorX += w + gap;
-      if (h2 > rowHeight) rowHeight = h2;
-    }
-    return result;
-  }
-  function findNextFreeSlot(existing, cardWidth = 180, cardHeight = 76, containerWidth = 860, gap = 20, padding = 20) {
-    if (existing.length === 0) return { x: padding, y: padding };
-    const maxX = Math.max(padding + cardWidth, containerWidth - padding - cardWidth);
-    for (let y = padding; y < padding + 2400; y += Math.max(44, Math.round(cardHeight * 0.6))) {
-      for (let x = padding; x <= maxX; x += cardWidth + gap) {
-        const collides = existing.some(
-          (box) => x < box.x + box.width + gap / 2 && x + cardWidth + gap / 2 > box.x && y < box.y + box.height + gap / 2 && y + cardHeight + gap / 2 > box.y
-        );
-        if (!collides) return { x, y };
-      }
-    }
-    const lowest = existing.reduce((m, b) => Math.max(m, b.y + b.height), padding);
-    return { x: padding, y: lowest + gap };
   }
 
   // src/core/knowledge/knowledge-store.ts
@@ -5269,31 +5697,10 @@ var TimelineApp = (() => {
             }
           }
         }
-        const comments = [];
-        if (Array.isArray(c.comments)) {
-          const rootSet = new Set(rootIds);
-          const claimed = /* @__PURE__ */ new Set();
-          const seenCm = /* @__PURE__ */ new Set();
-          for (const rcm of c.comments) {
-            if (!rcm || typeof rcm !== "object" || Array.isArray(rcm)) continue;
-            const rec = rcm;
-            let cmId = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : uid("cm");
-            if (seenCm.has(cmId)) cmId = uid("cm");
-            const memberIds = Array.isArray(rec.nodeIds) ? rec.nodeIds.filter((nid) => {
-              if (typeof nid !== "string" || !rootSet.has(nid) || claimed.has(nid)) return false;
-              claimed.add(nid);
-              return true;
-            }) : [];
-            if (memberIds.length === 0) continue;
-            seenCm.add(cmId);
-            comments.push({
-              id: cmId,
-              title: typeof rec.title === "string" ? rec.title : "备注",
-              color: typeof rec.color === "string" ? rec.color : "",
-              nodeIds: memberIds
-            });
-          }
-        }
+        const comments = sanitizeCommentsForest(
+          Array.isArray(c.comments) ? c.comments : [],
+          new Set(rootIds)
+        );
         categories.push({
           id: cid,
           title: typeof c.title === "string" && c.title.trim() ? c.title.trim() : "未命名分类",
@@ -5380,6 +5787,7 @@ var TimelineApp = (() => {
     let selectedNodeId = null;
     let selectedNodeIds = [];
     let selectedCommentId = null;
+    let selectedCommentIds = [];
     const listeners = /* @__PURE__ */ new Set();
     function emit() {
       for (const fn of Array.from(listeners)) {
@@ -5394,10 +5802,12 @@ var TimelineApp = (() => {
       if (selectedNodeId && !selectedNodeIds.includes(selectedNodeId)) {
         selectedNodeIds = [selectedNodeId];
       }
-      if (selectedCommentId) {
-        const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === selectedCommentId));
-        if (!exists) selectedCommentId = null;
+      const existingCm = /* @__PURE__ */ new Set();
+      for (const c of data.categories) {
+        for (const cm of c.comments) existingCm.add(cm.id);
       }
+      selectedCommentIds = selectedCommentIds.filter((cid) => existingCm.has(cid));
+      selectedCommentId = selectedCommentIds[0] ?? null;
     }
     function mutate(recipe) {
       data = produce(data, (draft) => {
@@ -5423,6 +5833,7 @@ var TimelineApp = (() => {
       selectedNodeId = null;
       selectedNodeIds = [];
       selectedCommentId = null;
+      selectedCommentIds = [];
       mutate((draft) => {
         draft.activeCategoryId = categoryId;
       });
@@ -5434,6 +5845,7 @@ var TimelineApp = (() => {
       selectedNodeId = null;
       selectedNodeIds = [];
       selectedCommentId = null;
+      selectedCommentIds = [];
       mutate((draft) => {
         draft.categories.push({ id, title: cleanTitle, rootIds: [], positions: {}, comments: [] });
         draft.activeCategoryId = id;
@@ -5503,6 +5915,7 @@ var TimelineApp = (() => {
       selectedNodeId = id;
       selectedNodeIds = [id];
       selectedCommentId = null;
+      selectedCommentIds = [];
       return id;
     }
     function setField(nodeId, field2, value) {
@@ -5528,11 +5941,7 @@ var TimelineApp = (() => {
         for (const cat of draft.categories) {
           cat.rootIds = cat.rootIds.filter((rid) => !dead.has(rid));
           for (const rid of dead) delete cat.positions[rid];
-          for (let i = cat.comments.length - 1; i >= 0; i--) {
-            const cm = cat.comments[i];
-            cm.nodeIds = cm.nodeIds.filter((rid) => !dead.has(rid));
-            if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
-          }
+          cat.comments = sanitizeCommentsForest(cat.comments, new Set(cat.rootIds));
         }
         for (const id of Object.keys(draft.nodes)) {
           const n = draft.nodes[id];
@@ -5545,22 +5954,38 @@ var TimelineApp = (() => {
     function deleteNode(nodeId) {
       return deleteNodes([nodeId]) > 0;
     }
-    function createComment(categoryId, nodeIds, positions, title = "备注", color = "") {
+    function createComment(categoryId, nodeIds, positions, title = "备注", color = "", opts) {
       const targetCatId = categoryId || activeCategory().id;
       const catSnap = data.categories.find((c) => c.id === targetCatId);
       if (!catSnap) return null;
       const allowed = new Set(catSnap.rootIds);
       const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
-      if (validIds.length === 0) return null;
+      const dissolveSet = new Set(opts?.dissolveCommentIds ?? []);
+      const existingCm = new Set(catSnap.comments.map((c) => c.id));
+      const validChildren = Array.from(new Set(opts?.childCommentIds ?? [])).filter(
+        (cid) => existingCm.has(cid) && !dissolveSet.has(cid)
+      );
+      if (validIds.length === 0 && validChildren.length === 0) return null;
       const commentId = uid("cm");
-      const movingSet = new Set(validIds);
+      const movingNodes = new Set(validIds);
+      const movingChildren = new Set(validChildren);
+      let created = false;
       mutate((draft) => {
         const cat = draft.categories.find((c) => c.id === targetCatId);
         if (!cat) return;
         for (let i = cat.comments.length - 1; i >= 0; i--) {
           const cm = cat.comments[i];
-          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-          if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
+          if (dissolveSet.has(cm.id)) {
+            cat.comments.splice(i, 1);
+            continue;
+          }
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+          if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+            cm.childCommentIds = cm.childCommentIds.filter(
+              (cid) => !movingChildren.has(cid) && !dissolveSet.has(cid)
+            );
+            if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+          }
         }
         if (positions) {
           for (const id of Object.keys(positions)) {
@@ -5576,14 +6001,29 @@ var TimelineApp = (() => {
           id: commentId,
           title: title.trim() || "备注",
           color,
-          nodeIds: validIds
+          nodeIds: validIds,
+          ...validChildren.length > 0 ? { childCommentIds: validChildren } : {}
         });
+        if (opts?.parentCommentId) {
+          const parentCm = cat.comments.find((c) => c.id === opts.parentCommentId);
+          if (parentCm && parentCm.id !== commentId) {
+            if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+            if (!parentCm.childCommentIds.includes(commentId)) {
+              parentCm.childCommentIds.push(commentId);
+            }
+          }
+        }
+        cat.comments = sanitizeCommentsForest(cat.comments, allowed);
+        created = cat.comments.some((c) => c.id === commentId);
       });
-      selectedCommentId = commentId;
-      selectedNodeId = null;
-      selectedNodeIds = [];
-      emit();
-      return commentId;
+      if (created) {
+        selectedCommentIds = [commentId];
+        selectedCommentId = commentId;
+        selectedNodeId = null;
+        selectedNodeIds = [];
+        emit();
+      }
+      return created ? commentId : null;
     }
     function updateComment(categoryId, commentId, patch) {
       const cat = data.categories.find((c) => c.id === categoryId);
@@ -5597,50 +6037,123 @@ var TimelineApp = (() => {
       });
       return true;
     }
-    function dissolveComment(categoryId, commentId) {
+    function dissolveComments(categoryId, commentIds) {
       const cat = data.categories.find((c) => c.id === categoryId);
-      if (!cat || !cat.comments.some((cm) => cm.id === commentId)) return false;
+      const uniqueTargets = Array.from(new Set(commentIds));
+      if (!cat || uniqueTargets.length === 0) return false;
+      if (!uniqueTargets.some((cid) => cat.comments.some((cm) => cm.id === cid))) return false;
       mutate((draft) => {
         const c = draft.categories.find((x) => x.id === categoryId);
         if (!c) return;
-        c.comments = c.comments.filter((cm) => cm.id !== commentId);
+        const targetSet = new Set(uniqueTargets);
+        const forest = analyzeCommentForest(c.comments);
+        for (const cid of forest.postOrderIds) {
+          if (!targetSet.has(cid)) continue;
+          const idx = c.comments.findIndex((x) => x.id === cid);
+          if (idx < 0) continue;
+          const cm = c.comments[idx];
+          const parentId = forest.parentOfComment.get(cid);
+          if (parentId) {
+            const parentCm = c.comments.find((x) => x.id === parentId);
+            if (parentCm) {
+              if (parentCm.childCommentIds) {
+                parentCm.childCommentIds = parentCm.childCommentIds.filter((x) => x !== cid);
+              }
+              for (const nid of cm.nodeIds) {
+                if (!parentCm.nodeIds.includes(nid)) parentCm.nodeIds.push(nid);
+              }
+              if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+                if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+                for (const subId of cm.childCommentIds) {
+                  if (!parentCm.childCommentIds.includes(subId)) parentCm.childCommentIds.push(subId);
+                }
+              }
+              if (parentCm.childCommentIds && parentCm.childCommentIds.length === 0) {
+                delete parentCm.childCommentIds;
+              }
+            }
+          }
+          c.comments.splice(idx, 1);
+        }
+        c.comments = sanitizeCommentsForest(c.comments, new Set(c.rootIds));
       });
       return true;
+    }
+    function dissolveComment(categoryId, commentId) {
+      return dissolveComments(categoryId, [commentId]);
     }
     function deleteCommentWithNodes(categoryId, commentId) {
       const cat = data.categories.find((c) => c.id === categoryId);
-      const cm = cat?.comments.find((x) => x.id === commentId);
-      if (!cm) return 0;
-      const memberIds = [...cm.nodeIds];
+      if (!cat) return 0;
+      const forest = analyzeCommentForest(cat.comments);
+      if (!forest.byId.has(commentId)) return 0;
+      const memberIds = forest.subtreeNodeIds.get(commentId) ?? [];
+      const subComments = forest.subtreeCommentIds.get(commentId) ?? [commentId];
       const removed = deleteNodes(memberIds);
-      dissolveComment(categoryId, commentId);
+      dissolveComments(categoryId, subComments);
       return removed;
     }
-    function setCommentMembership(categoryId, nodeIds, targetCommentId) {
+    function reparentItems(categoryId, opts) {
       const catSnap = data.categories.find((c) => c.id === categoryId);
       if (!catSnap) return false;
       const allowed = new Set(catSnap.rootIds);
-      const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
-      if (validIds.length === 0) return false;
-      if (targetCommentId && !catSnap.comments.some((c) => c.id === targetCommentId)) return false;
-      const movingSet = new Set(validIds);
+      const validNodes = Array.from(new Set(opts.nodeIds ?? [])).filter((id) => allowed.has(id));
+      const forest = analyzeCommentForest(catSnap.comments);
+      const targetParentId = opts.targetParentCommentId ?? null;
+      if (targetParentId && !forest.byId.has(targetParentId)) return false;
+      const validComments = Array.from(new Set(opts.commentIds ?? [])).filter((cid) => {
+        if (!forest.byId.has(cid)) return false;
+        if (!targetParentId) return true;
+        const sub = forest.subtreeCommentIds.get(cid) ?? [cid];
+        return !sub.includes(targetParentId);
+      });
+      if (validNodes.length === 0 && validComments.length === 0) return false;
+      const movingNodes = new Set(validNodes);
+      const movingComments = new Set(validComments);
       mutate((draft) => {
         const c = draft.categories.find((x) => x.id === categoryId);
         if (!c) return;
-        const targetCm = targetCommentId ? c.comments.find((x) => x.id === targetCommentId) : null;
-        for (let i = c.comments.length - 1; i >= 0; i--) {
-          const cm = c.comments[i];
+        const targetCm = targetParentId ? c.comments.find((x) => x.id === targetParentId) ?? null : null;
+        for (const cm of c.comments) {
           if (targetCm && cm.id === targetCm.id) continue;
-          cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-          if (cm.nodeIds.length === 0) c.comments.splice(i, 1);
-        }
-        if (targetCm) {
-          for (const id of validIds) {
-            if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
+          if (movingNodes.size > 0) {
+            cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+          }
+          if (movingComments.size > 0 && cm.childCommentIds && cm.childCommentIds.length > 0) {
+            cm.childCommentIds = cm.childCommentIds.filter((cid) => !movingComments.has(cid));
+            if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
           }
         }
+        if (targetCm) {
+          for (const nid of validNodes) {
+            if (!targetCm.nodeIds.includes(nid)) targetCm.nodeIds.push(nid);
+          }
+          if (validComments.length > 0) {
+            if (!targetCm.childCommentIds) targetCm.childCommentIds = [];
+            for (const cid of validComments) {
+              if (!targetCm.childCommentIds.includes(cid)) targetCm.childCommentIds.push(cid);
+            }
+          }
+        }
+        if (opts.positions) {
+          for (const id of Object.keys(opts.positions)) {
+            if (!hasOwn(opts.positions, id) || !allowed.has(id)) continue;
+            const p = opts.positions[id];
+            setOwn(c.positions, id, {
+              x: Math.max(0, Math.round(p.x)),
+              y: Math.max(0, Math.round(p.y))
+            });
+          }
+        }
+        c.comments = sanitizeCommentsForest(c.comments, allowed);
       });
       return true;
+    }
+    function setCommentMembership(categoryId, nodeIds, targetCommentId) {
+      return reparentItems(categoryId, {
+        nodeIds,
+        targetParentCommentId: targetCommentId
+      });
     }
     function setPositions(categoryId, positions) {
       if (!data.categories.some((c) => c.id === categoryId)) return false;
@@ -5734,6 +6247,7 @@ var TimelineApp = (() => {
       selectedNodeId = newRootId;
       selectedNodeIds = [newRootId];
       selectedCommentId = null;
+      selectedCommentIds = [];
       return { rootId: newRootId, assetIdMap };
     }
     return {
@@ -5749,11 +6263,22 @@ var TimelineApp = (() => {
       get selectedCommentId() {
         return selectedCommentId;
       },
+      get selectedCommentIds() {
+        return [...selectedCommentIds];
+      },
       select(nodeId, opts) {
-        selectedCommentId = null;
+        const keepComments = Boolean(opts?.keepComments || opts?.additive || opts?.range);
+        if (!keepComments) {
+          selectedCommentId = null;
+          selectedCommentIds = [];
+        }
         if (!nodeId || !hasOwn(data.nodes, nodeId)) {
           selectedNodeId = null;
           selectedNodeIds = [];
+          if (!opts?.keepComments) {
+            selectedCommentId = null;
+            selectedCommentIds = [];
+          }
           emit();
           return;
         }
@@ -5784,22 +6309,48 @@ var TimelineApp = (() => {
         }
         emit();
       },
-      selectNodes(ids, primaryId) {
-        selectedCommentId = null;
+      selectNodes(ids, primaryId, opts) {
+        if (!opts?.keepComments) {
+          selectedCommentId = null;
+          selectedCommentIds = [];
+        }
         const valid = Array.from(new Set(ids)).filter((id) => hasOwn(data.nodes, id));
         selectedNodeIds = valid;
         selectedNodeId = primaryId && valid.includes(primaryId) ? primaryId : valid[0] ?? null;
         emit();
       },
-      selectComment(commentId) {
+      selectComment(commentId, opts) {
         if (!commentId) {
           selectedCommentId = null;
+          selectedCommentIds = [];
           emit();
           return;
         }
         const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === commentId));
-        selectedCommentId = exists ? commentId : null;
-        if (selectedCommentId) {
+        if (!exists) return;
+        if (opts?.additive) {
+          if (selectedCommentIds.includes(commentId)) {
+            selectedCommentIds = selectedCommentIds.filter((id) => id !== commentId);
+          } else {
+            selectedCommentIds = [...selectedCommentIds, commentId];
+          }
+          selectedCommentId = selectedCommentIds[selectedCommentIds.length - 1] ?? null;
+        } else {
+          selectedCommentIds = [commentId];
+          selectedCommentId = commentId;
+          selectedNodeId = null;
+          selectedNodeIds = [];
+        }
+        emit();
+      },
+      selectComments(ids, opts) {
+        const existing = /* @__PURE__ */ new Set();
+        for (const c of data.categories) {
+          for (const cm of c.comments) existing.add(cm.id);
+        }
+        selectedCommentIds = Array.from(new Set(ids)).filter((id) => existing.has(id));
+        selectedCommentId = selectedCommentIds[0] ?? null;
+        if (!opts?.keepNodes && selectedCommentIds.length > 0) {
           selectedNodeId = null;
           selectedNodeIds = [];
         }
@@ -5821,7 +6372,9 @@ var TimelineApp = (() => {
       createComment,
       updateComment,
       dissolveComment,
+      dissolveComments,
       deleteCommentWithNodes,
+      reparentItems,
       setCommentMembership,
       addAsset,
       importSubtree,
@@ -6835,31 +7388,31 @@ var TimelineApp = (() => {
       const y = lb[i];
       if (!x || !y || x.id !== y.id || x.title !== y.title || x.color !== y.color) return false;
       if (!equalStringArray(x.nodeIds, y.nodeIds)) return false;
+      if (!equalStringArray(x.childCommentIds ?? [], y.childCommentIds ?? [])) return false;
     }
     return true;
   }
   function mergeCommentsList(localComments, draftComments, validRoots) {
-    const validSet = new Set(validRoots);
     const byId = /* @__PURE__ */ new Map();
     for (const cm of localComments ?? []) {
-      byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
+      byId.set(cm.id, {
+        id: cm.id,
+        title: cm.title,
+        color: cm.color,
+        nodeIds: [...cm.nodeIds],
+        ...cm.childCommentIds && cm.childCommentIds.length > 0 ? { childCommentIds: [...cm.childCommentIds] } : {}
+      });
     }
     for (const cm of draftComments ?? []) {
-      byId.set(cm.id, { id: cm.id, title: cm.title, color: cm.color, nodeIds: [...cm.nodeIds] });
-    }
-    const claimed = /* @__PURE__ */ new Set();
-    const out = [];
-    for (const cm of byId.values()) {
-      const nextIds = cm.nodeIds.filter((nid) => {
-        if (!validSet.has(nid) || claimed.has(nid)) return false;
-        claimed.add(nid);
-        return true;
+      byId.set(cm.id, {
+        id: cm.id,
+        title: cm.title,
+        color: cm.color,
+        nodeIds: [...cm.nodeIds],
+        ...cm.childCommentIds && cm.childCommentIds.length > 0 ? { childCommentIds: [...cm.childCommentIds] } : {}
       });
-      if (nextIds.length > 0) {
-        out.push({ id: cm.id, title: cm.title, color: cm.color, nodeIds: nextIds });
-      }
     }
-    return out;
+    return sanitizeCommentsForest(Array.from(byId.values()), new Set(validRoots));
   }
   function eqProject(a, b) {
     if (a === b) return true;
@@ -14325,7 +14878,7 @@ ${annotation}` : annotation;
         }
       },
       [
-        depth === 0 ? h("span", { class: "node-anchor" }) : null,
+        depth === 0 && !inUnfiled ? h("span", { class: "node-anchor" }) : null,
         h(
           "button",
           {
@@ -19023,9 +19576,10 @@ ${annotation}` : annotation;
     let scope = "page";
     let knowledgeAdapter = null;
     let hoverExpandTimer = null;
-    let selectedCommentId = null;
+    let selectedCommentIds = [];
     let pendingRenameCommentId = null;
     let suppressTrailingClick = false;
+    let lastPointerAdditive = false;
     let isDraggingFreeform = false;
     let deferredRender = false;
     let activeDragCleanup = null;
@@ -19035,8 +19589,9 @@ ${annotation}` : annotation;
         suppressTrailingClick = false;
       }, 0);
     }
-    const onCapturePointerDown = () => {
+    const onCapturePointerDown = (ev) => {
       suppressTrailingClick = false;
+      lastPointerAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
     };
     workbenchEl.addEventListener("pointerdown", onCapturePointerDown, true);
     function setFreeformDragging(active) {
@@ -19076,6 +19631,8 @@ ${annotation}` : annotation;
     let marqueeActive = false;
     let marqueeAdditive = false;
     let marqueeBaseIds = [];
+    let marqueeBaseCommentIds = [];
+    let marqueeStartCommentId = null;
     let marqueeBox = null;
     function removeMarqueeBox() {
       if (marqueeBox && marqueeBox.parentNode) {
@@ -19115,24 +19672,47 @@ ${annotation}` : annotation;
       };
     }
     function getSelectedComment() {
-      if (!selectedCommentId || scope === "knowledge") return null;
+      if (scope === "knowledge" || selectedCommentIds.length !== 1) return null;
+      if (getSelectedBoardNodeIds().length > 0) return null;
+      const cid = selectedCommentIds[0];
       const { comments, containerId } = getScopeData();
-      const found = comments.find((c) => c.id === selectedCommentId);
+      const found = comments.find((c) => c.id === cid);
       if (!found) {
-        selectedCommentId = null;
+        selectedCommentIds = [];
         return null;
       }
       return { containerId, comment: found };
     }
+    function getSelectedBoardCommentIds() {
+      if (scope === "knowledge") {
+        return knowledgeAdapter?.getSelectedCommentIds() ?? [];
+      }
+      const { comments } = getScopeData();
+      const valid = new Set(comments.map((c) => c.id));
+      selectedCommentIds = selectedCommentIds.filter((id) => valid.has(id));
+      return [...selectedCommentIds];
+    }
     function clearSelectedComment() {
-      if (selectedCommentId !== null) {
-        selectedCommentId = null;
+      if (selectedCommentIds.length > 0) {
+        selectedCommentIds = [];
         syncCommentSelectionClasses();
       }
     }
-    function selectComment(commentId) {
-      selectedCommentId = commentId;
-      if (commentId) {
+    function selectComment(commentId, additive = false) {
+      if (!commentId) {
+        clearSelectedComment();
+        opts.onPanelRefresh?.();
+        return;
+      }
+      if (additive) {
+        if (selectedCommentIds.includes(commentId)) {
+          selectedCommentIds = selectedCommentIds.filter((id) => id !== commentId);
+        } else {
+          selectedCommentIds = [...selectedCommentIds, commentId];
+        }
+        knowledgeAdapter?.selectComment(null);
+      } else {
+        selectedCommentIds = [commentId];
         if (store.selection.nodeId !== null || store.selection.axisId !== null) {
           store.select(null);
         }
@@ -19141,13 +19721,32 @@ ${annotation}` : annotation;
       syncCommentSelectionClasses();
       opts.onPanelRefresh?.();
     }
+    function selectComments(ids, keepNodes = false) {
+      if (scope === "knowledge" && knowledgeAdapter) {
+        knowledgeAdapter.selectComments(ids, keepNodes);
+        render();
+        opts.onPanelRefresh?.();
+        return;
+      }
+      const { comments } = getScopeData();
+      const valid = new Set(comments.map((c) => c.id));
+      selectedCommentIds = Array.from(new Set(ids)).filter((id) => valid.has(id));
+      if (!keepNodes && selectedCommentIds.length > 0) {
+        if (store.selection.nodeId !== null || store.selection.axisId !== null) {
+          store.select(null);
+        }
+      }
+      syncCommentSelectionClasses();
+      opts.onPanelRefresh?.();
+    }
     function syncCommentSelectionClasses() {
       if (!stageEl) return;
+      const selSet = new Set(selectedCommentIds);
       const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
       for (let i = 0; i < frames.length; i++) {
         const el = frames[i];
         const cid = el.dataset.commentId || "";
-        el.classList.toggle("is-selected", Boolean(cid && cid === selectedCommentId));
+        el.classList.toggle("is-selected", Boolean(cid && selSet.has(cid)));
       }
     }
     function ensureScaffold() {
@@ -19189,9 +19788,9 @@ ${annotation}` : annotation;
           class: "btn btn-small",
           type: "button",
           "data-action": "comment-unfiled",
-          title: "将选中的画板节点聚拢并添加蓝图备注框（快捷键 C）",
+          title: "为选中的画板节点或备注组添加备注（C 询问 / Shift+C 外层套组 / Alt+C 合并或加入）",
           onclick: () => {
-            createCommentFromSelection();
+            createCommentFromSelection("ask");
           }
         },
         "＋ 添加备注"
@@ -19298,7 +19897,7 @@ ${annotation}` : annotation;
             };
             if (scope === "knowledge" && knowledgeAdapter) {
               const catRoots = knowledgeAdapter.getActiveCategoryRootIds();
-              const selCount = knowledgeAdapter.getSelectedNodeIds().length;
+              const selCount = knowledgeAdapter.getSelectedNodeIds().length + knowledgeAdapter.getSelectedCommentIds().length;
               menu.open(ev.clientX, ev.clientY, [
                 {
                   label: "在此处新建资料卡片",
@@ -19325,11 +19924,27 @@ ${annotation}` : annotation;
                   }
                 },
                 {
-                  label: "为选中卡片添加备注组",
+                  label: "为选中项添加备注组",
                   hint: "C",
                   disabled: selCount === 0,
                   onClick: () => {
-                    createCommentFromSelection();
+                    createCommentFromSelection("ask");
+                  }
+                },
+                {
+                  label: "在外层套上一个组",
+                  hint: "Shift+C",
+                  disabled: selCount === 0,
+                  onClick: () => {
+                    createCommentFromSelection("wrap");
+                  }
+                },
+                {
+                  label: "合并重组 / 加入组",
+                  hint: "Alt+C",
+                  disabled: selCount === 0,
+                  onClick: () => {
+                    createCommentFromSelection("mergeOrJoin");
                   }
                 },
                 {
@@ -19352,6 +19967,8 @@ ${annotation}` : annotation;
             }
             const { ids, containerId } = getScopeData();
             const selBoardIds = getSelectedBoardNodeIds();
+            const selBoardCommentIds = getSelectedBoardCommentIds();
+            const hasAnySel = selBoardIds.length + selBoardCommentIds.length > 0;
             menu.open(ev.clientX, ev.clientY, [
               {
                 label: scope === "global" ? "在此处新建全局节点" : "在此处新建节点",
@@ -19382,11 +19999,27 @@ ${annotation}` : annotation;
                 }
               },
               {
-                label: "为选中节点添加备注组",
+                label: "为选中项添加备注组",
                 hint: "C",
-                disabled: selBoardIds.length === 0,
+                disabled: !hasAnySel,
                 onClick: () => {
-                  createCommentFromSelection();
+                  createCommentFromSelection("ask");
+                }
+              },
+              {
+                label: "在外层套上一个组",
+                hint: "Shift+C",
+                disabled: !hasAnySel,
+                onClick: () => {
+                  createCommentFromSelection("wrap");
+                }
+              },
+              {
+                label: "合并重组 / 加入组",
+                hint: "Alt+C",
+                disabled: !hasAnySel,
+                onClick: () => {
+                  createCommentFromSelection("mergeOrJoin");
                 }
               },
               {
@@ -19427,14 +20060,53 @@ ${annotation}` : annotation;
       marqueeBox.style.top = `${Math.round(top)}px`;
       marqueeBox.style.width = `${Math.max(1, Math.round(right - left))}px`;
       marqueeBox.style.height = `${Math.max(1, Math.round(bottom - top))}px`;
-      const hit = marqueeAdditive ? [...marqueeBaseIds] : [];
+      const activeComments = scope === "knowledge" ? knowledgeAdapter?.getActiveCategoryComments() ?? [] : getScopeData().comments;
+      const forest = analyzeCommentForest(activeComments);
+      const excludedStartAncestors = /* @__PURE__ */ new Set();
+      let curStart = marqueeStartCommentId ?? void 0;
+      while (curStart) {
+        excludedStartAncestors.add(curStart);
+        curStart = forest.parentOfComment.get(curStart);
+      }
+      const hitComments = marqueeAdditive ? [...marqueeBaseCommentIds] : [];
+      const seenComments = new Set(hitComments);
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        const cid = frame.dataset.commentId || "";
+        if (!cid || seenComments.has(cid) || excludedStartAncestors.has(cid)) continue;
+        const r = frame.getBoundingClientRect();
+        if (r.left >= left && r.right <= right && r.top >= top && r.bottom <= bottom) {
+          seenComments.add(cid);
+          hitComments.push(cid);
+        }
+      }
+      const coveredByComments = /* @__PURE__ */ new Set();
+      const coveredNodesByComments = /* @__PURE__ */ new Set();
+      const topHitComments = [];
+      for (const cid of hitComments) {
+        let hasSelectedAncestor = false;
+        let p = forest.parentOfComment.get(cid);
+        while (p) {
+          if (seenComments.has(p)) {
+            hasSelectedAncestor = true;
+            break;
+          }
+          p = forest.parentOfComment.get(p);
+        }
+        if (hasSelectedAncestor) continue;
+        topHitComments.push(cid);
+        for (const sc of forest.subtreeCommentIds.get(cid) ?? []) coveredByComments.add(sc);
+        for (const sn of forest.subtreeNodeIds.get(cid) ?? []) coveredNodesByComments.add(sn);
+      }
+      const hit = marqueeAdditive ? marqueeBaseIds.filter((id) => !coveredNodesByComments.has(id)) : [];
       const seen = new Set(hit);
       if (scope === "knowledge") {
         const items2 = stageEl.querySelectorAll(":scope > .knowledge-item");
         for (let i = 0; i < items2.length; i++) {
           const item = items2[i];
           const nid = item.dataset.knowledgeNodeId;
-          if (!nid || seen.has(nid)) continue;
+          if (!nid || seen.has(nid) || coveredNodesByComments.has(nid)) continue;
           const r = item.getBoundingClientRect();
           if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
             seen.add(nid);
@@ -19442,7 +20114,8 @@ ${annotation}` : annotation;
           }
         }
         store.select(null);
-        knowledgeAdapter?.selectNodes(hit);
+        knowledgeAdapter?.selectNodes(hit, hit[0] ?? null, true);
+        knowledgeAdapter?.selectComments(topHitComments, true);
         for (let i = 0; i < items2.length; i++) {
           const item = items2[i];
           const nid = item.dataset.knowledgeNodeId || "";
@@ -19452,21 +20125,28 @@ ${annotation}` : annotation;
             card.classList.toggle("is-primary", hit[0] === nid);
           }
         }
+        const cmSelSet = new Set(topHitComments);
+        for (let i = 0; i < frames.length; i++) {
+          const f = frames[i];
+          f.classList.toggle("is-selected", cmSelSet.has(f.dataset.commentId || ""));
+        }
         return;
       }
       const items = stageEl.querySelectorAll(":scope > .unfiled-item[data-unfiled-node-id]");
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         const nid = item.dataset.unfiledNodeId;
-        if (!nid || seen.has(nid)) continue;
+        if (!nid || seen.has(nid) || coveredNodesByComments.has(nid)) continue;
         const r = item.getBoundingClientRect();
         if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
           seen.add(nid);
           hit.push(nid);
         }
       }
-      clearSelectedComment();
+      selectedCommentIds = topHitComments;
+      lastPointerAdditive = true;
       applyProjectSelection(hit);
+      syncCommentSelectionClasses();
     }
     function attachBoardMarqueeAndPan(board) {
       const onDown = (ev) => {
@@ -19492,7 +20172,8 @@ ${annotation}` : annotation;
         if (target && target.closest(".unfiled-item, .node-card, .freeform-comment-head, .freeform-comment-input, button, a, input, textarea, select")) {
           return;
         }
-        if (target && target.closest(".freeform-comment") && !ev.shiftKey) {
+        const startCommentEl = target ? target.closest(".freeform-comment") : null;
+        if (startCommentEl && !ev.shiftKey) {
           return;
         }
         boardMode = "marquee";
@@ -19500,8 +20181,10 @@ ${annotation}` : annotation;
         boardStartX = ev.clientX;
         boardStartY = ev.clientY;
         marqueeActive = false;
+        marqueeStartCommentId = startCommentEl?.dataset.commentId || null;
         marqueeAdditive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
         marqueeBaseIds = marqueeAdditive ? scope === "knowledge" ? knowledgeAdapter?.getSelectedNodeIds() ?? [] : store.selectedIds().filter((id) => getScopeData().ids.includes(id)) : [];
+        marqueeBaseCommentIds = marqueeAdditive ? getSelectedBoardCommentIds() : [];
       };
       board.addEventListener("pointerdown", onDown);
     }
@@ -19557,30 +20240,43 @@ ${annotation}` : annotation;
       if (isEditableTarget(ev.target)) return;
       if (dialog && dialog.openCount > 0) return;
       if (menu && menu.isOpen) return;
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "c" || ev.key === "C")) {
-        const hasBoardSel = scope === "knowledge" ? (knowledgeAdapter?.getSelectedNodeIds().length ?? 0) > 0 : getSelectedBoardNodeIds().length > 0;
+      const isCKey = ev.key === "c" || ev.key === "C" || ev.code === "KeyC";
+      if (!ev.ctrlKey && !ev.metaKey && isCKey) {
+        const hasBoardSel = getSelectedBoardNodeIds().length > 0 || getSelectedBoardCommentIds().length > 0;
         if (hasBoardSel && resizer && !resizer.getState().collapsed) {
-          ev.preventDefault();
-          createCommentFromSelection();
-          return;
+          if (!ev.altKey && !ev.shiftKey) {
+            ev.preventDefault();
+            createCommentFromSelection("ask");
+            return;
+          }
+          if (ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            createCommentFromSelection("wrap");
+            return;
+          }
+          if (ev.altKey && !ev.shiftKey) {
+            ev.preventDefault();
+            createCommentFromSelection("mergeOrJoin");
+            return;
+          }
         }
       }
       if (ev.key === "Delete" || ev.key === "Backspace") {
-        if (scope === "knowledge" && knowledgeAdapter?.getSelectedCommentId()) {
+        if (scope === "knowledge" && (knowledgeAdapter?.getSelectedCommentIds().length ?? 0) > 0 && (knowledgeAdapter?.getSelectedNodeIds().length ?? 0) === 0) {
           ev.preventDefault();
-          if (knowledgeAdapter.dissolveSelectedComment()) {
+          if (knowledgeAdapter.dissolveSelectedComments()) {
             toast?.show("已解散备注框（组内资料卡片已保留）");
             render();
             opts.onPanelRefresh?.();
           }
           return;
         }
-        const selCm = getSelectedComment();
-        if (selCm) {
+        const selCmIds = getSelectedBoardCommentIds();
+        if (selCmIds.length > 0 && getSelectedBoardNodeIds().length === 0) {
           ev.preventDefault();
-          const ok = store.dissolveUnfiledComment(selCm.containerId, selCm.comment.id);
-          if (ok) {
-            selectedCommentId = null;
+          const { containerId } = getScopeData();
+          if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+            selectedCommentIds = [];
             toast?.show("已解散备注框（组内节点已保留）");
             opts.onPanelRefresh?.();
           }
@@ -19653,14 +20349,14 @@ ${annotation}` : annotation;
       }
       return boxes;
     }
-    function measureCommentFrameBoxes(excludeCommentId) {
+    function measureCommentFrameBoxes(excludeCommentIds) {
       if (!stageEl) return [];
       const boxes = [];
       const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
       for (let i = 0; i < frames.length; i++) {
         const el = frames[i];
         const id = el.dataset.commentId || "";
-        if (!id || id === excludeCommentId) continue;
+        if (!id || excludeCommentIds?.has(id)) continue;
         boxes.push({
           id: `cm:${id}`,
           x: parseFloat(el.style.left) || 0,
@@ -19671,18 +20367,50 @@ ${annotation}` : annotation;
       }
       return boxes;
     }
-    function syncCommentBoxesDom() {
+    function snapshotCommentFrames(comments) {
+      if (!stageEl) return [];
+      const forest = analyzeCommentForest(comments);
+      const out = [];
+      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
+      for (let i = 0; i < frames.length; i++) {
+        const el = frames[i];
+        const id = el.dataset.commentId || "";
+        if (!id) continue;
+        out.push({
+          id,
+          x: parseFloat(el.style.left) || 0,
+          y: parseFloat(el.style.top) || 0,
+          width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+          height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80),
+          depth: forest.depthOfComment.get(id) ?? 0
+        });
+      }
+      out.sort((a, b) => b.depth - a.depth);
+      return out;
+    }
+    function hitSnapshotCommentAt(snapshots, cx, cy, excludedCommentIds) {
+      for (const s of snapshots) {
+        if (excludedCommentIds.has(s.id)) continue;
+        if (cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height) {
+          return s.id;
+        }
+      }
+      return null;
+    }
+    function syncCommentBoxesDom(optsSync) {
       if (!stageEl || scope === "knowledge") return;
       const { comments } = getScopeData();
       const boxById = /* @__PURE__ */ new Map();
-      for (const b of measureItemBoxes()) boxById.set(b.id, b);
+      for (const b of measureItemBoxes(optsSync?.excludeNodeIds)) boxById.set(b.id, b);
+      const forest = analyzeCommentForest(comments);
+      const boundsMap = computeAllCommentBounds(boxById, comments, forest);
       for (const cm of comments) {
+        if (optsSync?.excludeCommentIds?.has(cm.id)) continue;
         const frame = stageEl.querySelector(
           `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
         );
         if (!frame) continue;
-        const memberBoxes = cm.nodeIds.map((id) => boxById.get(id)).filter((b) => Boolean(b));
-        const bounds = computeCommentBounds(memberBoxes);
+        const bounds = boundsMap.get(cm.id);
         if (!bounds) continue;
         frame.style.left = `${bounds.x}px`;
         frame.style.top = `${bounds.y}px`;
@@ -19718,30 +20446,287 @@ ${annotation}` : annotation;
       const set2 = new Set(ids);
       return store.selectedIds().filter((id) => set2.has(id));
     }
-    function hitCommentFrameAt(centerX, centerY, excludeCommentId) {
-      if (!stageEl) return null;
-      const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
-      for (let i = frames.length - 1; i >= 0; i--) {
-        const el = frames[i];
-        const cid = el.dataset.commentId || "";
-        if (!cid || cid === excludeCommentId) continue;
-        const x = parseFloat(el.style.left) || 0;
-        const y = parseFloat(el.style.top) || 0;
-        const w = parseFloat(el.style.width) || el.offsetWidth;
-        const hPx = parseFloat(el.style.height) || el.offsetHeight;
-        if (centerX >= x && centerX <= x + w && centerY >= y && centerY <= y + hPx) {
-          return cid;
-        }
-      }
-      return null;
-    }
-    function setCommentDropHighlight(targetCommentId) {
+    function setCommentDragFeedback(dropIntoId, dragOutFromId) {
       if (!stageEl) return;
       const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
       for (let i = 0; i < frames.length; i++) {
         const el = frames[i];
-        el.classList.toggle("is-drop-into", Boolean(targetCommentId && el.dataset.commentId === targetCommentId));
+        const cid = el.dataset.commentId || "";
+        el.classList.toggle("is-drop-into", Boolean(dropIntoId && cid === dropIntoId));
+        el.classList.toggle("is-drag-out", Boolean(dragOutFromId && cid === dragOutFromId));
       }
+    }
+    function startFreeformDrag(params) {
+      if (!stageEl) return;
+      activeDragCleanup?.();
+      const { ev, containerId, primaryKind, primaryId, primaryEl } = params;
+      const { comments } = getScopeData();
+      const forest = analyzeCommentForest(comments);
+      const snapshots = snapshotCommentFrames(comments);
+      const selNodes = getSelectedBoardNodeIds();
+      const selComments = getSelectedBoardCommentIds();
+      const isPrimarySelected = primaryKind === "node" ? selNodes.includes(primaryId) : selComments.includes(primaryId);
+      const totalSel = selNodes.length + selComments.length;
+      let movingCommentIds;
+      let movingNodeIds;
+      if (isPrimarySelected && totalSel > 1) {
+        const selCmSet = new Set(selComments);
+        movingCommentIds = selComments.filter((cid) => {
+          let p = forest.parentOfComment.get(cid);
+          while (p) {
+            if (selCmSet.has(p)) return false;
+            p = forest.parentOfComment.get(p);
+          }
+          return true;
+        });
+        const coveredNodes = /* @__PURE__ */ new Set();
+        for (const cid of movingCommentIds) {
+          for (const nid of forest.subtreeNodeIds.get(cid) ?? []) coveredNodes.add(nid);
+        }
+        movingNodeIds = selNodes.filter((nid) => !coveredNodes.has(nid));
+      } else if (primaryKind === "comment") {
+        movingCommentIds = [primaryId];
+        movingNodeIds = [];
+      } else {
+        movingCommentIds = [];
+        movingNodeIds = [primaryId];
+      }
+      const movingSubtreeCommentIds = /* @__PURE__ */ new Set();
+      const movingLeafNodeIds = [];
+      const movingLeafSet = /* @__PURE__ */ new Set();
+      for (const cid of movingCommentIds) {
+        for (const sc of forest.subtreeCommentIds.get(cid) ?? [cid]) {
+          movingSubtreeCommentIds.add(sc);
+        }
+        for (const nid of forest.subtreeNodeIds.get(cid) ?? []) {
+          if (!movingLeafSet.has(nid)) {
+            movingLeafSet.add(nid);
+            movingLeafNodeIds.push(nid);
+          }
+        }
+      }
+      for (const nid of movingNodeIds) {
+        if (!movingLeafSet.has(nid)) {
+          movingLeafSet.add(nid);
+          movingLeafNodeIds.push(nid);
+        }
+      }
+      const primaryInitialParentId = primaryKind === "node" ? forest.parentOfNode.get(primaryId) ?? null : forest.parentOfComment.get(primaryId) ?? null;
+      const unitParents = /* @__PURE__ */ new Set();
+      for (const nid of movingNodeIds) unitParents.add(forest.parentOfNode.get(nid) ?? null);
+      for (const cid of movingCommentIds) unitParents.add(forest.parentOfComment.get(cid) ?? null);
+      const canReparent = unitParents.size <= 1;
+      const movingNodeEls = /* @__PURE__ */ new Map();
+      const nodeOrigins = /* @__PURE__ */ new Map();
+      const movingFrameEls = /* @__PURE__ */ new Map();
+      const frameOrigins = /* @__PURE__ */ new Map();
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxR = -Infinity;
+      let maxB = -Infinity;
+      for (const nid of movingLeafNodeIds) {
+        const el = primaryKind === "node" && nid === primaryId ? primaryEl : stageEl.querySelector(`:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`);
+        if (!el) continue;
+        const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
+        const oy = parseFloat(el.style.top) || el.offsetTop || 20;
+        const ow = Math.max(el.offsetWidth, 120);
+        const oh = Math.max(el.offsetHeight, 44);
+        movingNodeEls.set(nid, el);
+        nodeOrigins.set(nid, { x: ox, y: oy });
+        if (ox < minX) minX = ox;
+        if (oy < minY) minY = oy;
+        if (ox + ow > maxR) maxR = ox + ow;
+        if (oy + oh > maxB) maxB = oy + oh;
+      }
+      for (const cid of movingSubtreeCommentIds) {
+        const el = primaryKind === "comment" && cid === primaryId ? primaryEl : stageEl.querySelector(`:scope > .freeform-comment[data-comment-id="${cid}"]`);
+        if (!el) continue;
+        const fx = parseFloat(el.style.left) || 8;
+        const fy = parseFloat(el.style.top) || 8;
+        const fw = Math.max(parseFloat(el.style.width) || el.offsetWidth, 180);
+        const fh = Math.max(parseFloat(el.style.height) || el.offsetHeight, 80);
+        movingFrameEls.set(cid, el);
+        frameOrigins.set(cid, { x: fx, y: fy, width: fw, height: fh });
+        if (fx < minX) minX = fx;
+        if (fy < minY) minY = fy;
+        if (fx + fw > maxR) maxR = fx + fw;
+        if (fy + fh > maxB) maxB = fy + fh;
+      }
+      const groupOriginBox = {
+        x: Number.isFinite(minX) ? minX : 16,
+        y: Number.isFinite(minY) ? minY : 16,
+        width: Math.max(120, maxR - minX),
+        height: Math.max(44, maxB - minY)
+      };
+      const primaryOriginBox = primaryKind === "comment" ? frameOrigins.get(primaryId) ?? groupOriginBox : (() => {
+        const o = nodeOrigins.get(primaryId) ?? { x: 20, y: 20 };
+        return {
+          x: o.x,
+          y: o.y,
+          width: Math.max(primaryEl.offsetWidth, 120),
+          height: Math.max(primaryEl.offsetHeight, 44)
+        };
+      })();
+      const snapExcludedComments = new Set(movingSubtreeCommentIds);
+      let anc = primaryInitialParentId ?? void 0;
+      while (anc) {
+        snapExcludedComments.add(anc);
+        anc = forest.parentOfComment.get(anc);
+      }
+      const pointerId = ev.pointerId;
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const startScrollLeft = boardEl?.scrollLeft ?? 0;
+      const startScrollTop = boardEl?.scrollTop ?? 0;
+      let moved = false;
+      let lastDelta = { dx: 0, dy: 0 };
+      let hoverTargetParentId = primaryInitialParentId;
+      const cleanupListeners = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+      };
+      const onMove = (moveEv) => {
+        if (moveEv.pointerId !== pointerId) return;
+        const scrollDx = (boardEl?.scrollLeft ?? 0) - startScrollLeft;
+        const scrollDy = (boardEl?.scrollTop ?? 0) - startScrollTop;
+        const rawDx = moveEv.clientX - startX + scrollDx;
+        const rawDy = moveEv.clientY - startY + scrollDy;
+        if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+        if (!moved) {
+          moved = true;
+          setFreeformDragging(true);
+          try {
+            window.getSelection()?.removeAllRanges();
+          } catch {
+          }
+          for (const el of movingNodeEls.values()) el.classList.add("is-dragging-freeform");
+          for (const el of movingFrameEls.values()) el.classList.add("is-dragging-freeform");
+        }
+        moveEv.preventDefault();
+        const canvasRect = canvasEl.getBoundingClientRect();
+        const insideCanvas = moveEv.clientX >= canvasRect.left && moveEv.clientX <= canvasRect.right && moveEv.clientY >= canvasRect.top && moveEv.clientY <= canvasRect.bottom;
+        canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
+        const peers = [
+          ...measureItemBoxes(movingLeafSet),
+          ...measureCommentFrameBoxes(snapExcludedComments)
+        ];
+        const minPad = primaryKind === "comment" ? 8 : 16;
+        const snap = computeFreeformSnap(
+          {
+            x: groupOriginBox.x + rawDx,
+            y: groupOriginBox.y + rawDy,
+            width: groupOriginBox.width,
+            height: groupOriginBox.height
+          },
+          peers,
+          { disableSnap: moveEv.altKey, minPad }
+        );
+        const minEffDx = minPad - groupOriginBox.x;
+        const minEffDy = minPad - groupOriginBox.y;
+        const effDx = Math.max(minEffDx, snap.x - groupOriginBox.x);
+        const effDy = Math.max(minEffDy, snap.y - groupOriginBox.y);
+        lastDelta = { dx: effDx, dy: effDy };
+        for (const [id, el] of movingNodeEls) {
+          const o = nodeOrigins.get(id);
+          el.style.left = `${Math.max(16, Math.round(o.x + effDx))}px`;
+          el.style.top = `${Math.max(16, Math.round(o.y + effDy))}px`;
+        }
+        for (const [cid, el] of movingFrameEls) {
+          const o = frameOrigins.get(cid);
+          el.style.left = `${Math.max(8, Math.round(o.x + effDx))}px`;
+          el.style.top = `${Math.max(8, Math.round(o.y + effDy))}px`;
+        }
+        if (!insideCanvas && canReparent && !moveEv.altKey) {
+          const cx = primaryOriginBox.x + effDx + primaryOriginBox.width / 2;
+          const cy = primaryOriginBox.y + effDy + primaryOriginBox.height / 2;
+          hoverTargetParentId = hitSnapshotCommentAt(snapshots, cx, cy, movingSubtreeCommentIds);
+        } else {
+          hoverTargetParentId = primaryInitialParentId;
+        }
+        const isChangingParent = canReparent && hoverTargetParentId !== primaryInitialParentId;
+        setCommentDragFeedback(
+          isChangingParent ? hoverTargetParentId : null,
+          isChangingParent ? primaryInitialParentId : null
+        );
+        syncCommentBoxesDom({
+          excludeNodeIds: isChangingParent ? movingLeafSet : void 0,
+          excludeCommentIds: movingSubtreeCommentIds
+        });
+        renderGuides(insideCanvas ? [] : snap.guides);
+        syncStageSize();
+      };
+      const onUp = (upEv) => {
+        if (upEv.pointerId !== pointerId) return;
+        cleanupListeners();
+        const wasMoved = moved;
+        const finalTargetParentId = hoverTargetParentId;
+        moved = false;
+        for (const el of movingNodeEls.values()) el.classList.remove("is-dragging-freeform");
+        for (const el of movingFrameEls.values()) el.classList.remove("is-dragging-freeform");
+        canvasEl.classList.remove("is-drop-from-unfiled");
+        setCommentDragFeedback(null, null);
+        renderGuides([]);
+        if (!wasMoved) return;
+        armTrailingClickSuppression();
+        const isCancel = upEv.type === "pointercancel";
+        const canvasRect = canvasEl.getBoundingClientRect();
+        const droppedOnCanvas = !isCancel && upEv.clientX >= canvasRect.left && upEv.clientX <= canvasRect.right && upEv.clientY >= canvasRect.top && upEv.clientY <= canvasRect.bottom;
+        isDraggingFreeform = false;
+        document.body.classList.remove("is-dragging-freeform");
+        if (droppedOnCanvas && opts.onCrossDropToCanvas && movingLeafNodeIds.length > 0) {
+          const accepted = opts.onCrossDropToCanvas(movingLeafNodeIds, upEv.clientX, upEv.clientY);
+          if (accepted) {
+            deferredRender = false;
+            return;
+          }
+        }
+        const targetParentDepth = finalTargetParentId === null ? 0 : (forest.depthOfComment.get(finalTargetParentId) ?? 0) + 1;
+        const selfSubtreeExtraDepth = movingCommentIds.length > 0 ? 1 : 0;
+        const minLeafX = 16 + (targetParentDepth + selfSubtreeExtraDepth) * COMMENT_PAD_X;
+        const minLeafY = 16 + (targetParentDepth + selfSubtreeExtraDepth) * COMMENT_PAD_TOP;
+        let rawMinLeafX = Infinity;
+        let rawMinLeafY = Infinity;
+        for (const o of nodeOrigins.values()) {
+          const nx = Math.round(o.x + lastDelta.dx);
+          const ny = Math.round(o.y + lastDelta.dy);
+          if (nx < rawMinLeafX) rawMinLeafX = nx;
+          if (ny < rawMinLeafY) rawMinLeafY = ny;
+        }
+        const padShiftX = Number.isFinite(rawMinLeafX) && rawMinLeafX < minLeafX ? minLeafX - rawMinLeafX : 0;
+        const padShiftY = Number.isFinite(rawMinLeafY) && rawMinLeafY < minLeafY ? minLeafY - rawMinLeafY : 0;
+        const nextPositions = {};
+        let changed = false;
+        for (const [id, o] of nodeOrigins) {
+          const nx = Math.max(16, Math.round(o.x + lastDelta.dx + padShiftX));
+          const ny = Math.max(16, Math.round(o.y + lastDelta.dy + padShiftY));
+          nextPositions[id] = { x: nx, y: ny };
+          if (nx !== o.x || ny !== o.y) changed = true;
+        }
+        const reparentChanged = !isCancel && canReparent && finalTargetParentId !== primaryInitialParentId;
+        if (reparentChanged) {
+          deferredRender = false;
+          store.reparentUnfiledItems(containerId, {
+            nodeIds: movingNodeIds,
+            commentIds: movingCommentIds,
+            targetParentCommentId: finalTargetParentId,
+            positions: changed ? nextPositions : void 0,
+            label: finalTargetParentId ? "移入备注组" : "移出备注组"
+          });
+          toast?.show(finalTargetParentId ? "已移入备注组" : "已移出备注组");
+        } else if (changed) {
+          deferredRender = false;
+          store.setUnfiledPositions(containerId, nextPositions);
+        } else if (deferredRender) {
+          deferredRender = false;
+          render();
+        }
+      };
+      activeDragCleanup = cleanupListeners;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     }
     function attachItemDrag(itemEl, nodeId, containerId) {
       const onDown = (ev) => {
@@ -19752,157 +20737,13 @@ ${annotation}` : annotation;
         }
         const rootCard = directCardOf2(itemEl.querySelector("li.node"));
         if (rootCard && !rootCard.contains(ev.target)) return;
-        activeDragCleanup?.();
-        const pointerId = ev.pointerId;
-        const startX = ev.clientX;
-        const startY = ev.clientY;
-        const startScrollLeft = boardEl?.scrollLeft ?? 0;
-        const startScrollTop = boardEl?.scrollTop ?? 0;
-        let moved = false;
-        let lastDelta = { dx: 0, dy: 0 };
-        let hoverCommentId = null;
-        const ownCommentId = findCommentContainingNode(nodeId)?.comment.id ?? void 0;
-        const selectedBoard = getSelectedBoardNodeIds();
-        const movingIds = selectedBoard.length > 1 && selectedBoard.includes(nodeId) ? selectedBoard : [nodeId];
-        const movingEls = /* @__PURE__ */ new Map();
-        const origins = /* @__PURE__ */ new Map();
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxR = -Infinity;
-        let maxB = -Infinity;
-        for (const id of movingIds) {
-          const el = id === nodeId ? itemEl : stageEl?.querySelector(`:scope > .unfiled-item[data-unfiled-node-id="${id}"]`) ?? null;
-          if (!el) continue;
-          const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
-          const oy = parseFloat(el.style.top) || el.offsetTop || 20;
-          const ow = Math.max(el.offsetWidth, 120);
-          const oh = Math.max(el.offsetHeight, 44);
-          movingEls.set(id, el);
-          origins.set(id, { x: ox, y: oy });
-          if (ox < minX) minX = ox;
-          if (oy < minY) minY = oy;
-          if (ox + ow > maxR) maxR = ox + ow;
-          if (oy + oh > maxB) maxB = oy + oh;
-        }
-        const groupOriginBox = {
-          x: Number.isFinite(minX) ? minX : 20,
-          y: Number.isFinite(minY) ? minY : 20,
-          width: Math.max(120, maxR - minX),
-          height: Math.max(44, maxB - minY)
-        };
-        const cleanupListeners = () => {
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-          window.removeEventListener("pointercancel", onUp);
-          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-        };
-        const onMove = (moveEv) => {
-          if (moveEv.pointerId !== pointerId) return;
-          const scrollDx = (boardEl?.scrollLeft ?? 0) - startScrollLeft;
-          const scrollDy = (boardEl?.scrollTop ?? 0) - startScrollTop;
-          const rawDx = moveEv.clientX - startX + scrollDx;
-          const rawDy = moveEv.clientY - startY + scrollDy;
-          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-          if (!moved) {
-            moved = true;
-            setFreeformDragging(true);
-            try {
-              window.getSelection()?.removeAllRanges();
-            } catch {
-            }
-            for (const el of movingEls.values()) el.classList.add("is-dragging-freeform");
-          }
-          moveEv.preventDefault();
-          const canvasRect = canvasEl.getBoundingClientRect();
-          const insideCanvas = moveEv.clientX >= canvasRect.left && moveEv.clientX <= canvasRect.right && moveEv.clientY >= canvasRect.top && moveEv.clientY <= canvasRect.bottom;
-          canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
-          const movingSet = new Set(movingEls.keys());
-          const peers = [...measureItemBoxes(movingSet), ...measureCommentFrameBoxes(ownCommentId)];
-          const snap = computeFreeformSnap(
-            {
-              x: groupOriginBox.x + rawDx,
-              y: groupOriginBox.y + rawDy,
-              width: groupOriginBox.width,
-              height: groupOriginBox.height
-            },
-            peers,
-            { disableSnap: moveEv.altKey }
-          );
-          const effDx = snap.x - groupOriginBox.x;
-          const effDy = snap.y - groupOriginBox.y;
-          lastDelta = { dx: effDx, dy: effDy };
-          for (const [id, el] of movingEls) {
-            const o = origins.get(id);
-            el.style.left = `${Math.max(16, Math.round(o.x + effDx))}px`;
-            el.style.top = `${Math.max(16, Math.round(o.y + effDy))}px`;
-          }
-          syncCommentBoxesDom();
-          renderGuides(insideCanvas ? [] : snap.guides);
-          syncStageSize();
-          if (!insideCanvas && !moveEv.altKey) {
-            const primaryEl = movingEls.get(nodeId);
-            const cx = (parseFloat(primaryEl?.style.left || "0") || 0) + (primaryEl?.offsetWidth || 160) / 2;
-            const cy = (parseFloat(primaryEl?.style.top || "0") || 0) + (primaryEl?.offsetHeight || 60) / 2;
-            const hitCm = hitCommentFrameAt(cx, cy, ownCommentId ?? null);
-            hoverCommentId = hitCm;
-            setCommentDropHighlight(hitCm);
-          } else {
-            hoverCommentId = null;
-            setCommentDropHighlight(null);
-          }
-        };
-        const onUp = (upEv) => {
-          if (upEv.pointerId !== pointerId) return;
-          cleanupListeners();
-          const wasMoved = moved;
-          const dropTargetComment = hoverCommentId;
-          moved = false;
-          hoverCommentId = null;
-          for (const el of movingEls.values()) el.classList.remove("is-dragging-freeform");
-          canvasEl.classList.remove("is-drop-from-unfiled");
-          setCommentDropHighlight(null);
-          renderGuides([]);
-          if (!wasMoved) return;
-          armTrailingClickSuppression();
-          const isCancel = upEv.type === "pointercancel";
-          const canvasRect = canvasEl.getBoundingClientRect();
-          const droppedOnCanvas = !isCancel && upEv.clientX >= canvasRect.left && upEv.clientX <= canvasRect.right && upEv.clientY >= canvasRect.top && upEv.clientY <= canvasRect.bottom;
-          isDraggingFreeform = false;
-          document.body.classList.remove("is-dragging-freeform");
-          if (droppedOnCanvas && opts.onCrossDropToCanvas) {
-            const accepted = opts.onCrossDropToCanvas(movingIds, upEv.clientX, upEv.clientY);
-            if (accepted) {
-              deferredRender = false;
-              return;
-            }
-          }
-          const nextPositions = {};
-          let changed = false;
-          for (const [id, o] of origins) {
-            const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
-            const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
-            nextPositions[id] = { x: nx, y: ny };
-            if (nx !== o.x || ny !== o.y) changed = true;
-          }
-          if (dropTargetComment) {
-            deferredRender = false;
-            store.batch("移入备注组", () => {
-              if (changed) store.setUnfiledPositions(containerId, nextPositions);
-              store.setUnfiledCommentMembership(containerId, movingIds, dropTargetComment);
-            });
-            toast?.show("已加入备注组");
-          } else if (changed) {
-            deferredRender = false;
-            store.setUnfiledPositions(containerId, nextPositions);
-          } else if (deferredRender) {
-            deferredRender = false;
-            render();
-          }
-        };
-        activeDragCleanup = cleanupListeners;
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        startFreeformDrag({
+          ev,
+          containerId,
+          primaryKind: "node",
+          primaryId: nodeId,
+          primaryEl: itemEl
+        });
       };
       itemEl.addEventListener("pointerdown", onDown);
     }
@@ -19945,34 +20786,100 @@ ${annotation}` : annotation;
       input.select();
     }
     function tidySingleCommentGroup(containerId, comment) {
+      const { comments } = getScopeData();
       const boxMap = /* @__PURE__ */ new Map();
       for (const b of measureItemBoxes()) boxMap.set(b.id, b);
-      const memberBoxes = comment.nodeIds.map((id) => boxMap.get(id)).filter((b) => Boolean(b));
-      if (memberBoxes.length === 0) return;
-      const memberSet = new Set(comment.nodeIds);
-      const obstacles = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(comment.id)];
-      const positions = computeCommentGatherPositions(memberBoxes, obstacles, boardEl?.clientWidth || 860);
-      store.setUnfiledPositions(containerId, positions);
+      const forest = analyzeCommentForest(comments);
+      const parentId = forest.parentOfComment.get(comment.id) ?? null;
+      const positions = computeMacroGatherPositions({
+        nodeBoxes: boxMap,
+        comments,
+        targetNodeIds: comment.nodeIds,
+        targetCommentIds: comment.childCommentIds ?? [],
+        parentCommentId: comment.id,
+        containerWidth: boardEl?.clientWidth || 860,
+        ancestorDepth: (forest.depthOfComment.get(comment.id) ?? 0) + 1,
+        insideExistingFrame: true
+      });
+      if (Object.keys(positions).length > 0) {
+        store.setUnfiledPositions(containerId, positions);
+      }
+      void parentId;
     }
     function openCommentContextMenu(ev, containerId, comment, frameEl) {
       if (!menu) return;
       ev.preventDefault();
       ev.stopPropagation();
-      selectComment(comment.id);
+      if (!selectedCommentIds.includes(comment.id)) {
+        selectComment(comment.id, false);
+      }
+      const selCmIds = getSelectedBoardCommentIds();
+      const selNodeIds = getSelectedBoardNodeIds();
+      const isMultiOrMixed = selCmIds.length > 1 || selCmIds.length >= 1 && selNodeIds.length >= 1;
+      if (isMultiOrMixed) {
+        const mergeLabel = selCmIds.length === 1 && selNodeIds.length > 0 ? `将 ${selNodeIds.length} 个节点加入该组` : "重新组合并备注";
+        menu.open(ev.clientX, ev.clientY, [
+          {
+            label: "在外面套上一个组",
+            hint: "Shift+C",
+            onClick: () => createCommentFromSelection("wrap")
+          },
+          {
+            label: mergeLabel,
+            hint: "Alt+C",
+            onClick: () => createCommentFromSelection("mergeOrJoin")
+          },
+          { separator: true },
+          {
+            label: `解散选中的 ${selCmIds.length} 个备注框（保留节点）`,
+            hint: "Delete",
+            onClick: () => {
+              if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+                selectedCommentIds = [];
+                toast?.show("已解散备注框（组内节点已保留）");
+                opts.onPanelRefresh?.();
+              }
+            }
+          }
+        ]);
+        return;
+      }
+      const { comments } = getScopeData();
+      const forest = analyzeCommentForest(comments);
+      const totalLeafNodes = forest.subtreeNodeIds.get(comment.id) ?? comment.nodeIds;
+      const parentId = forest.parentOfComment.get(comment.id) ?? null;
       menu.open(ev.clientX, ev.clientY, [
         {
           label: "重命名备注",
           onClick: () => startCommentInlineRename(frameEl, containerId, comment)
         },
         {
-          label: "整理组内节点",
+          label: "在外层套上一个组",
+          hint: "Shift+C",
+          onClick: () => createCommentFromSelection("wrap")
+        },
+        ...parentId ? [
+          {
+            label: "移出外层备注组",
+            onClick: () => {
+              store.reparentUnfiledItems(containerId, {
+                commentIds: [comment.id],
+                targetParentCommentId: forest.parentOfComment.get(parentId) ?? null,
+                label: "移出外层备注组"
+              });
+              toast?.show("已移出外层备注组");
+            }
+          }
+        ] : [],
+        {
+          label: "整理组内排布",
           onClick: () => tidySingleCommentGroup(containerId, comment)
         },
         {
-          label: `选中组内全部节点 (${comment.nodeIds.length})`,
+          label: `选中组内全部节点 (${totalLeafNodes.length})`,
           onClick: () => {
             clearSelectedComment();
-            applyProjectSelection(comment.nodeIds);
+            applyProjectSelection(totalLeafNodes);
           }
         },
         { separator: true },
@@ -19981,26 +20888,26 @@ ${annotation}` : annotation;
           hint: "Delete",
           onClick: () => {
             if (store.dissolveUnfiledComment(containerId, comment.id)) {
-              selectedCommentId = null;
+              selectedCommentIds = selectedCommentIds.filter((id) => id !== comment.id);
               toast?.show("已解散备注框（组内节点已保留）");
               opts.onPanelRefresh?.();
             }
           }
         },
         {
-          label: `删除备注组及 ${comment.nodeIds.length} 个节点`,
+          label: `删除备注组及 ${totalLeafNodes.length} 个节点`,
           danger: true,
           onClick: () => {
             const doDelete = () => {
               store.deleteUnfiledCommentWithNodes(containerId, comment.id);
-              selectedCommentId = null;
+              selectedCommentIds = selectedCommentIds.filter((id) => id !== comment.id);
               toast?.show("已删除备注组及组内节点");
               opts.onPanelRefresh?.();
             };
             if (dialog) {
               void dialog.confirm({
                 title: "删除备注组及组内节点",
-                message: `确定删除备注组「${comment.title || "备注"}」及其包含的 ${comment.nodeIds.length} 个节点吗？按 Ctrl+Z 可撤销。`,
+                message: `确定删除备注组「${comment.title || "备注"}」及其包含的 ${totalLeafNodes.length} 个节点吗？按 Ctrl+Z 可撤销。`,
                 okLabel: "删除",
                 cancelLabel: "取消",
                 danger: true
@@ -20016,24 +20923,34 @@ ${annotation}` : annotation;
     }
     function renderCommentFrames(containerId, comments, placedBoxMap) {
       if (!stageEl || comments.length === 0) return;
-      for (const cm of comments) {
-        const memberBoxes = cm.nodeIds.map((id) => placedBoxMap.get(id)).filter((b) => Boolean(b));
-        const bounds = computeCommentBounds(memberBoxes);
-        if (!bounds) continue;
+      const forest = analyzeCommentForest(comments);
+      const boundsMap = computeAllCommentBounds(placedBoxMap, comments, forest);
+      const selSet = new Set(selectedCommentIds);
+      for (const cid of forest.preOrderIds) {
+        const cm = forest.byId.get(cid);
+        const bounds = boundsMap.get(cid);
+        if (!cm || !bounds) continue;
+        const depth = forest.depthOfComment.get(cid) ?? 0;
+        const totalLeaves = (forest.subtreeNodeIds.get(cid) ?? cm.nodeIds).length;
+        const subCount = (cm.childCommentIds ?? []).length;
         const titleSpan = h("span", { class: "freeform-comment-title" }, cm.title || "备注");
-        const countSpan = h("span", { class: "freeform-comment-count" }, String(cm.nodeIds.length));
+        const countSpan = h(
+          "span",
+          { class: "freeform-comment-count" },
+          subCount > 0 ? `${subCount}组 · ${totalLeaves}` : String(totalLeaves)
+        );
         const dissolveBtn = h(
           "button",
           {
             class: "freeform-comment-close",
             type: "button",
-            title: "仅移除备注框（保留组内节点）",
+            title: "仅移除备注框（保留组内节点与子组）",
             "aria-label": "解散备注框",
             onpointerdown: (ev) => ev.stopPropagation(),
             onclick: (ev) => {
               ev.stopPropagation();
               if (store.dissolveUnfiledComment(containerId, cm.id)) {
-                if (selectedCommentId === cm.id) selectedCommentId = null;
+                selectedCommentIds = selectedCommentIds.filter((id) => id !== cm.id);
                 toast?.show("已解散备注框（组内节点已保留）");
                 opts.onPanelRefresh?.();
               }
@@ -20045,7 +20962,7 @@ ${annotation}` : annotation;
           "div",
           {
             class: "freeform-comment-head",
-            title: "拖动移动整个备注组；双击重命名；右键更多操作",
+            title: "拖动移动备注组（可拖入/拖出其他组）；Ctrl 点击多选；双击重命名；右键更多操作",
             ondblclick: (ev) => {
               ev.stopPropagation();
               startCommentInlineRename(frameEl, containerId, cm);
@@ -20056,13 +20973,14 @@ ${annotation}` : annotation;
         const frameEl = h(
           "div",
           {
-            class: `freeform-comment${selectedCommentId === cm.id ? " is-selected" : ""}`,
-            dataset: { commentId: cm.id, containerId },
+            class: `freeform-comment${selSet.has(cm.id) ? " is-selected" : ""}`,
+            dataset: { commentId: cm.id, containerId, depth: String(depth) },
             style: {
               left: `${bounds.x}px`,
               top: `${bounds.y}px`,
               width: `${bounds.width}px`,
               height: `${bounds.height}px`,
+              zIndex: String(1 + Math.min(depth, 8)),
               ...cm.color ? { "--comment-accent": cm.color } : {}
             },
             onclick: (ev) => {
@@ -20072,7 +20990,7 @@ ${annotation}` : annotation;
               }
               if (ev.target instanceof Element && ev.target.closest("button, input")) return;
               ev.stopPropagation();
-              selectComment(cm.id);
+              selectComment(cm.id, ev.ctrlKey || ev.metaKey || ev.shiftKey);
             },
             oncontextmenu: (ev) => {
               openCommentContextMenu(ev, containerId, cm, frameEl);
@@ -20085,128 +21003,13 @@ ${annotation}` : annotation;
           if (ev.shiftKey) return;
           if (ev.target instanceof Element && ev.target.closest("button, input")) return;
           ev.stopPropagation();
-          activeDragCleanup?.();
-          const pid = ev.pointerId;
-          const sx = ev.clientX;
-          const sy = ev.clientY;
-          const sScrollL = boardEl?.scrollLeft ?? 0;
-          const sScrollT = boardEl?.scrollTop ?? 0;
-          let moved = false;
-          let lastDelta = { dx: 0, dy: 0 };
-          const frameOrigin = {
-            x: parseFloat(frameEl.style.left) || 8,
-            y: parseFloat(frameEl.style.top) || 8,
-            width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
-            height: parseFloat(frameEl.style.height) || frameEl.offsetHeight
-          };
-          const memberOrigins = /* @__PURE__ */ new Map();
-          const memberEls = /* @__PURE__ */ new Map();
-          for (const nid of cm.nodeIds) {
-            const el = stageEl?.querySelector(
-              `:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`
-            );
-            if (!el) continue;
-            memberEls.set(nid, el);
-            memberOrigins.set(nid, {
-              x: parseFloat(el.style.left) || el.offsetLeft || 20,
-              y: parseFloat(el.style.top) || el.offsetTop || 20
-            });
-          }
-          const cleanupListeners = () => {
-            window.removeEventListener("pointermove", onFrameMove);
-            window.removeEventListener("pointerup", finishFrameDrag);
-            window.removeEventListener("pointercancel", finishFrameDrag);
-            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-          };
-          const onFrameMove = (moveEv) => {
-            if (moveEv.pointerId !== pid) return;
-            const scrollDx = (boardEl?.scrollLeft ?? 0) - sScrollL;
-            const scrollDy = (boardEl?.scrollTop ?? 0) - sScrollT;
-            const rawDx = moveEv.clientX - sx + scrollDx;
-            const rawDy = moveEv.clientY - sy + scrollDy;
-            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-            if (!moved) {
-              moved = true;
-              setFreeformDragging(true);
-              try {
-                window.getSelection()?.removeAllRanges();
-              } catch {
-              }
-              frameEl.classList.add("is-dragging-freeform");
-              for (const el of memberEls.values()) el.classList.add("is-dragging-freeform");
-            }
-            moveEv.preventDefault();
-            const canvasRect = canvasEl.getBoundingClientRect();
-            const insideCanvas = moveEv.clientX >= canvasRect.left && moveEv.clientX <= canvasRect.right && moveEv.clientY >= canvasRect.top && moveEv.clientY <= canvasRect.bottom;
-            canvasEl.classList.toggle("is-drop-from-unfiled", insideCanvas);
-            const memberSet = new Set(cm.nodeIds);
-            const peers = [...measureItemBoxes(memberSet), ...measureCommentFrameBoxes(cm.id)];
-            const snap = computeFreeformSnap(
-              {
-                x: frameOrigin.x + rawDx,
-                y: frameOrigin.y + rawDy,
-                width: frameOrigin.width,
-                height: frameOrigin.height
-              },
-              peers,
-              { disableSnap: moveEv.altKey, minPad: 8 }
-            );
-            const dx = snap.x - frameOrigin.x;
-            const dy = snap.y - frameOrigin.y;
-            lastDelta = { dx, dy };
-            frameEl.style.left = `${snap.x}px`;
-            frameEl.style.top = `${snap.y}px`;
-            for (const [nid, el] of memberEls) {
-              const o = memberOrigins.get(nid);
-              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
-              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
-            }
-            renderGuides(insideCanvas ? [] : snap.guides);
-            syncStageSize();
-          };
-          const finishFrameDrag = (upEv) => {
-            if (upEv.pointerId !== pid) return;
-            cleanupListeners();
-            const wasMoved = moved;
-            moved = false;
-            frameEl.classList.remove("is-dragging-freeform");
-            for (const el of memberEls.values()) el.classList.remove("is-dragging-freeform");
-            canvasEl.classList.remove("is-drop-from-unfiled");
-            renderGuides([]);
-            if (!wasMoved) return;
-            armTrailingClickSuppression();
-            const isCancel = upEv.type === "pointercancel";
-            const canvasRect = canvasEl.getBoundingClientRect();
-            const droppedOnCanvas = !isCancel && upEv.clientX >= canvasRect.left && upEv.clientX <= canvasRect.right && upEv.clientY >= canvasRect.top && upEv.clientY <= canvasRect.bottom;
-            isDraggingFreeform = false;
-            document.body.classList.remove("is-dragging-freeform");
-            if (droppedOnCanvas && opts.onCrossDropToCanvas) {
-              const accepted = opts.onCrossDropToCanvas(cm.nodeIds, upEv.clientX, upEv.clientY);
-              if (accepted) {
-                deferredRender = false;
-                return;
-              }
-            }
-            const nextPos = {};
-            let changed = false;
-            for (const [nid, o] of memberOrigins) {
-              const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
-              const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
-              nextPos[nid] = { x: nx, y: ny };
-              if (nx !== o.x || ny !== o.y) changed = true;
-            }
-            if (changed) {
-              deferredRender = false;
-              store.setUnfiledPositions(containerId, nextPos);
-            } else if (deferredRender) {
-              deferredRender = false;
-              render();
-            }
-          };
-          activeDragCleanup = cleanupListeners;
-          window.addEventListener("pointermove", onFrameMove);
-          window.addEventListener("pointerup", finishFrameDrag);
-          window.addEventListener("pointercancel", finishFrameDrag);
+          startFreeformDrag({
+            ev,
+            containerId,
+            primaryKind: "comment",
+            primaryId: cm.id,
+            primaryEl: frameEl
+          });
         });
         stageEl.appendChild(frameEl);
         if (pendingRenameCommentId && pendingRenameCommentId === cm.id) {
@@ -20247,7 +21050,7 @@ ${annotation}` : annotation;
       stageEl.appendChild(guidesEl);
       renderGuides([]);
       if (scope === "knowledge" && knowledgeAdapter) {
-        selectedCommentId = null;
+        selectedCommentIds = [];
         const extra = knowledgeAdapter.renderToolbarExtra();
         clear(extraBarEl);
         if (extra) {
@@ -20277,9 +21080,8 @@ ${annotation}` : annotation;
       extraBarEl.hidden = true;
       clear(extraBarEl);
       const { ids, posMap, comments, containerId } = getScopeData();
-      if (selectedCommentId && !comments.some((c) => c.id === selectedCommentId)) {
-        selectedCommentId = null;
-      }
+      const validCmSet = new Set(comments.map((c) => c.id));
+      selectedCommentIds = selectedCommentIds.filter((id) => validCmSet.has(id));
       if (ids.length === 0) {
         stageEl.appendChild(
           h(
@@ -20350,8 +21152,14 @@ ${annotation}` : annotation;
     }
     function syncSelectionClasses() {
       const sel = store.selection;
-      if (sel.nodeId !== null || sel.axisId !== null) {
+      if (sel.axisId !== null) {
         clearSelectedComment();
+      } else if (sel.nodeId !== null) {
+        const { ids } = getScopeData();
+        const onBoard = scope !== "knowledge" && ids.includes(sel.nodeId);
+        if (!onBoard || !lastPointerAdditive) {
+          clearSelectedComment();
+        }
       }
       for (const [id, li] of nodeElMap) {
         const card = directCardOf2(li);
@@ -20362,6 +21170,7 @@ ${annotation}` : annotation;
         card.classList.toggle("is-primary", isPrimary);
         card.setAttribute("aria-selected", selected ? "true" : "false");
       }
+      syncCommentSelectionClasses();
     }
     function setScope(next, expand = false) {
       if (next === "knowledge" && !knowledgeAdapter) return;
@@ -20372,49 +21181,215 @@ ${annotation}` : annotation;
       render();
       opts.onPanelRefresh?.();
     }
-    function createCommentFromSelection() {
-      if (resizer) resizer.setCollapsed(false);
+    function executeProjectCommentAction(action, selNodes, selComments, parentCommentId, ancestorDepth) {
       if (!stageEl || !boardEl) return null;
-      if (scope === "knowledge" && knowledgeAdapter) {
-        const selIds2 = knowledgeAdapter.getSelectedNodeIds();
-        if (selIds2.length === 0) {
-          toast?.show("请先在资料库中框选或点击选中要分组的卡片，再添加备注（快捷键 C）", {
-            kind: "warn"
-          });
-          return null;
-        }
-        const cid2 = knowledgeAdapter.createCommentFromSelection(stageEl, boardEl.clientWidth || 860);
-        if (cid2) {
-          pendingRenameCommentId = cid2;
+      const { comments, containerId } = getScopeData();
+      const forest = analyzeCommentForest(comments);
+      const boxMap = /* @__PURE__ */ new Map();
+      for (const b of measureItemBoxes()) boxMap.set(b.id, b);
+      const width = boardEl.clientWidth || 860;
+      if (action === "join" && selComments.length === 1 && selNodes.length > 0) {
+        const targetCm = forest.byId.get(selComments[0]);
+        if (!targetCm) return null;
+        const mergedDirectNodes = Array.from(/* @__PURE__ */ new Set([...targetCm.nodeIds, ...selNodes]));
+        const gathered2 = computeMacroGatherPositions({
+          nodeBoxes: boxMap,
+          comments,
+          targetNodeIds: mergedDirectNodes,
+          targetCommentIds: targetCm.childCommentIds ?? [],
+          parentCommentId: targetCm.id,
+          containerWidth: width,
+          ancestorDepth: (forest.depthOfComment.get(targetCm.id) ?? 0) + 1,
+          insideExistingFrame: true
+        });
+        const ok = store.reparentUnfiledItems(containerId, {
+          nodeIds: selNodes,
+          targetParentCommentId: targetCm.id,
+          positions: gathered2,
+          label: "将节点加入备注组"
+        });
+        if (ok) {
+          selectedCommentIds = [targetCm.id];
+          store.select(null);
           render();
           opts.onPanelRefresh?.();
-          toast?.show(`已将 ${selIds2.length} 张资料卡片聚拢为备注组`);
+          toast?.show(`已将 ${selNodes.length} 个节点加入备注组「${targetCm.title || "备注"}」`);
+          return targetCm.id;
+        }
+        return null;
+      }
+      if (action === "merge") {
+        const allLeafNodes = [];
+        const seenLeaf = /* @__PURE__ */ new Set();
+        const dissolveIds = [];
+        for (const cid3 of selComments) {
+          for (const subC of forest.subtreeCommentIds.get(cid3) ?? [cid3]) {
+            dissolveIds.push(subC);
+          }
+          for (const nid of forest.subtreeNodeIds.get(cid3) ?? []) {
+            if (!seenLeaf.has(nid)) {
+              seenLeaf.add(nid);
+              allLeafNodes.push(nid);
+            }
+          }
+        }
+        for (const nid of selNodes) {
+          if (!seenLeaf.has(nid)) {
+            seenLeaf.add(nid);
+            allLeafNodes.push(nid);
+          }
+        }
+        if (allLeafNodes.length === 0) return null;
+        const selectedBoxes = allLeafNodes.map((id) => boxMap.get(id)).filter((b) => Boolean(b));
+        const dissolveSet = new Set(dissolveIds);
+        const obstacleNodes = measureItemBoxes(seenLeaf);
+        const obstacleFrames = measureCommentFrameBoxes(dissolveSet);
+        const minFramePos = {
+          x: 16 + ancestorDepth * COMMENT_PAD_X,
+          y: 16 + ancestorDepth * COMMENT_PAD_TOP
+        };
+        const gathered2 = computeCommentGatherPositions(
+          selectedBoxes,
+          [...obstacleNodes, ...obstacleFrames],
+          width,
+          minFramePos
+        );
+        const cid2 = store.createUnfiledComment(containerId, allLeafNodes, gathered2, "备注", "", {
+          parentCommentId,
+          dissolveCommentIds: dissolveIds
+        });
+        if (cid2) {
+          pendingRenameCommentId = cid2;
+          selectedCommentIds = [cid2];
+          store.select(null);
+          render();
+          opts.onPanelRefresh?.();
+          toast?.show(`已将 ${allLeafNodes.length} 个节点重新组合并添加备注组`);
         }
         return cid2;
       }
-      const selIds = getSelectedBoardNodeIds();
-      if (selIds.length === 0) {
-        toast?.show("请先在自由画板中框选或点击选中要分组的节点，再添加备注（快捷键 C）", {
-          kind: "warn"
-        });
-        return null;
-      }
-      const { containerId } = getScopeData();
-      const selSet = new Set(selIds);
-      const allBoxes = measureItemBoxes();
-      const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
-      const obstacleBoxes = [...allBoxes.filter((b) => !selSet.has(b.id)), ...measureCommentFrameBoxes()];
-      const gathered = computeCommentGatherPositions(selectedBoxes, obstacleBoxes, boardEl.clientWidth || 860);
-      const cid = store.createUnfiledComment(containerId, selIds, gathered, "备注", "");
+      const gathered = computeMacroGatherPositions({
+        nodeBoxes: boxMap,
+        comments,
+        targetNodeIds: selNodes,
+        targetCommentIds: selComments,
+        parentCommentId,
+        containerWidth: width,
+        ancestorDepth: ancestorDepth + 1
+      });
+      const cid = store.createUnfiledComment(containerId, selNodes, gathered, "备注", "", {
+        childCommentIds: selComments,
+        parentCommentId
+      });
       if (cid) {
         pendingRenameCommentId = cid;
-        selectedCommentId = cid;
+        selectedCommentIds = [cid];
         store.select(null);
         render();
         opts.onPanelRefresh?.();
-        toast?.show(`已将 ${selIds.length} 个画板节点聚拢并添加备注组`);
+        toast?.show(
+          selComments.length > 0 ? "已在所选项外层套上新备注组" : `已将 ${selNodes.length} 个画板节点聚拢并添加备注组`
+        );
       }
       return cid;
+    }
+    function createCommentFromSelection(mode = "ask") {
+      if (resizer) resizer.setCollapsed(false);
+      if (!stageEl || !boardEl) return null;
+      const isKnowledge = scope === "knowledge" && Boolean(knowledgeAdapter);
+      const comments = isKnowledge ? knowledgeAdapter.getActiveCategoryComments() : getScopeData().comments;
+      const selNodes = getSelectedBoardNodeIds();
+      const selComments = getSelectedBoardCommentIds();
+      const check = validateSameLevelSelection(comments, selNodes, selComments);
+      if (!check.ok) {
+        if (check.reason === "cross-boundary") {
+          toast?.show("不能同时为组内的节点/组与组外的节点/组添加备注，这会破坏原有分组结构", {
+            kind: "warn"
+          });
+        } else {
+          toast?.show("请先在自由画板中选中节点或备注组，再添加备注（C / Shift+C / Alt+C）", {
+            kind: "warn"
+          });
+        }
+        return null;
+      }
+      const gCount = selComments.length;
+      const nCount = selNodes.length;
+      const runAction = (action) => {
+        if (isKnowledge && knowledgeAdapter && stageEl && boardEl) {
+          const cid = knowledgeAdapter.executeCommentAction(
+            stageEl,
+            boardEl.clientWidth || 860,
+            action,
+            check.parentCommentId,
+            check.ancestorDepth
+          );
+          if (cid) {
+            if (action !== "join") pendingRenameCommentId = cid;
+            render();
+            opts.onPanelRefresh?.();
+          }
+          return cid;
+        }
+        return executeProjectCommentAction(
+          action,
+          selNodes,
+          selComments,
+          check.parentCommentId,
+          check.ancestorDepth
+        );
+      };
+      if (gCount === 0) {
+        return runAction("auto");
+      }
+      if (gCount === 1 && nCount === 0) {
+        return runAction("wrap");
+      }
+      if (mode === "wrap") {
+        return runAction("wrap");
+      }
+      if (mode === "mergeOrJoin") {
+        return runAction(gCount === 1 && nCount >= 1 ? "join" : "merge");
+      }
+      if (!dialog) {
+        return runAction("wrap");
+      }
+      if (gCount === 1 && nCount >= 1) {
+        const targetCm = comments.find((c) => c.id === selComments[0]);
+        const gTitle = targetCm?.title || "备注";
+        void dialog.open({
+          title: "为备注组与节点添加备注",
+          content: h(
+            "p",
+            { class: "dialog-text" },
+            `当前同时选中了备注组「${gTitle}」与 ${nCount} 个节点，请选择操作方式（也可直接用快捷键 Alt+C 加入组，或 Shift+C 外层套组）：`
+          ),
+          actions: [
+            { label: "取消", value: null },
+            { label: "将节点加入该组 (Alt+C)", value: "join" },
+            { label: "在外面套上一个组 (Shift+C)", value: "wrap", primary: true }
+          ],
+          dismissValue: null
+        }).then((choice) => {
+          if (choice) runAction(choice);
+        });
+        return null;
+      }
+      const title = nCount > 0 ? "为多个备注组与节点添加备注" : "为多个备注组添加备注";
+      const msg = nCount > 0 ? `当前同时选中了 ${gCount} 个备注组与 ${nCount} 个节点，请选择组合方式（也可直接用快捷键 Alt+C 重新组合，或 Shift+C 外层套组）：` : `当前同时选中了 ${gCount} 个备注组，请选择组合方式（也可直接用快捷键 Alt+C 重新组合，或 Shift+C 外层套组）：`;
+      void dialog.open({
+        title,
+        content: h("p", { class: "dialog-text" }, msg),
+        actions: [
+          { label: "取消", value: null },
+          { label: "重新组合并备注 (Alt+C)", value: "merge" },
+          { label: "在外面套上一个组 (Shift+C)", value: "wrap", primary: true }
+        ],
+        dismissValue: null
+      }).then((choice) => {
+        if (choice) runAction(choice);
+      });
+      return null;
     }
     function findCommentContainingNode(nodeId) {
       const gCm = (store.content.globalUnfiledComments ?? []).find((c) => c.nodeIds.includes(nodeId));
@@ -20432,9 +21407,74 @@ ${annotation}` : annotation;
       return store.setUnfiledCommentMembership(hit.containerId, nodeIds, null);
     }
     function renderCommentPanel(panelEl) {
+      if (scope === "knowledge") return false;
+      const selCmIds = getSelectedBoardCommentIds();
+      if (selCmIds.length === 0) return false;
+      const selNodeIds = getSelectedBoardNodeIds();
+      const { containerId, comments } = getScopeData();
+      const forest = analyzeCommentForest(comments);
+      if (selCmIds.length > 1 || selNodeIds.length > 0) {
+        const check = validateSameLevelSelection(comments, selNodeIds, selCmIds, forest);
+        const isJoinCase = selCmIds.length === 1 && selNodeIds.length > 0;
+        const summaryTitle = selNodeIds.length > 0 ? `已选中 ${selCmIds.length} 个备注组与 ${selNodeIds.length} 个节点` : `已选中 ${selCmIds.length} 个备注组`;
+        clear(panelEl);
+        panelEl.appendChild(
+          h("div", { class: "panel-inner comment-panel" }, [
+            h("div", { class: "knowledge-panel-badge" }, "自由画板 · 混合多选"),
+            h("h2", { class: "panel-title" }, summaryTitle),
+            h(
+              "p",
+              { class: "panel-hint" },
+              check.ok ? "可直接按 Shift+C 在外层套组、按 Alt+C 合并/加入组，或按 C 弹出选择对话框。" : "所选项跨越了原有分组边界（同时包含组内与组外项），不能合并为新备注组。"
+            ),
+            h("div", { class: "panel-actions" }, [
+              h(
+                "button",
+                {
+                  class: "btn btn-primary btn-small",
+                  type: "button",
+                  disabled: !check.ok,
+                  onclick: () => createCommentFromSelection("wrap")
+                },
+                "在外层套上一个组 (Shift+C)"
+              ),
+              h(
+                "button",
+                {
+                  class: "btn btn-small",
+                  type: "button",
+                  disabled: !check.ok,
+                  onclick: () => createCommentFromSelection("mergeOrJoin")
+                },
+                isJoinCase ? "将节点加入该组 (Alt+C)" : "重新组合并备注 (Alt+C)"
+              )
+            ]),
+            h("div", { class: "panel-footer" }, [
+              h(
+                "button",
+                {
+                  class: "btn",
+                  type: "button",
+                  onclick: () => {
+                    if (store.dissolveUnfiledComments(containerId, selCmIds)) {
+                      selectedCommentIds = [];
+                      toast?.show("已解散选中的备注框（组内节点已保留）");
+                      opts.onPanelRefresh?.();
+                    }
+                  }
+                },
+                `解散选中的 ${selCmIds.length} 个备注框`
+              )
+            ])
+          ])
+        );
+        return true;
+      }
       const sel = getSelectedComment();
       if (!sel) return false;
-      const { containerId, comment } = sel;
+      const { comment } = sel;
+      const totalLeafNodes = forest.subtreeNodeIds.get(comment.id) ?? comment.nodeIds;
+      const subCount = (comment.childCommentIds ?? []).length;
       const theme = store.viewState.theme;
       const choices = colorChoicesForTheme(theme);
       const labels = colorLabelsForTheme(theme);
@@ -20471,7 +21511,11 @@ ${annotation}` : annotation;
       clear(panelEl);
       panelEl.appendChild(
         h("div", { class: "panel-inner comment-panel" }, [
-          h("div", { class: "knowledge-panel-badge" }, `自由画板 · 蓝图备注组（${comment.nodeIds.length} 个节点）`),
+          h(
+            "div",
+            { class: "knowledge-panel-badge" },
+            subCount > 0 ? `自由画板 · 蓝图备注组（${subCount} 个子组 · ${totalLeafNodes.length} 个节点）` : `自由画板 · 蓝图备注组（${totalLeafNodes.length} 个节点）`
+          ),
           h("h2", { class: "panel-title" }, "编辑备注组"),
           h("label", { class: "field" }, [h("span", { class: "field-label" }, "备注标题"), titleInput]),
           h("div", { class: "field" }, [h("span", { class: "field-label" }, "备注框配色"), swatches]),
@@ -20492,7 +21536,7 @@ ${annotation}` : annotation;
                 type: "button",
                 onclick: () => {
                   clearSelectedComment();
-                  applyProjectSelection(comment.nodeIds);
+                  applyProjectSelection(totalLeafNodes);
                 }
               },
               "选中组内全部节点"
@@ -20506,7 +21550,7 @@ ${annotation}` : annotation;
                 type: "button",
                 onclick: () => {
                   if (store.dissolveUnfiledComment(containerId, comment.id)) {
-                    selectedCommentId = null;
+                    selectedCommentIds = [];
                     toast?.show("已解散备注框（组内节点已保留）");
                     opts.onPanelRefresh?.();
                   }
@@ -20521,7 +21565,7 @@ ${annotation}` : annotation;
                 type: "button",
                 onclick: () => {
                   store.deleteUnfiledCommentWithNodes(containerId, comment.id);
-                  selectedCommentId = null;
+                  selectedCommentIds = [];
                   toast?.show("已删除备注组及组内节点");
                   opts.onPanelRefresh?.();
                 }
@@ -20609,7 +21653,7 @@ ${annotation}` : annotation;
     }
     function clearDropHighlight() {
       setDropHover(false);
-      setCommentDropHighlight(null);
+      setCommentDragFeedback(null, null);
       renderGuides([]);
     }
     function acceptProjectDrop(nodeIds, clientX, clientY) {
@@ -20665,6 +21709,8 @@ ${annotation}` : annotation;
       getScope: () => scope,
       getActiveContainerId,
       getSelectedComment,
+      getSelectedCommentIds: getSelectedBoardCommentIds,
+      selectComments,
       clearSelectedComment,
       renderCommentPanel,
       createCommentFromSelection,
@@ -24157,13 +25203,13 @@ ${annotation}` : annotation;
       }
       return out;
     }
-    function measureKnowledgeCommentFrames(stageEl, excludeId) {
+    function measureKnowledgeCommentFrames(stageEl, excludeIds) {
       const out = [];
       const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
       for (let i = 0; i < frames.length; i++) {
         const el = frames[i];
         const cid = el.dataset.commentId || "";
-        if (!cid || cid === excludeId) continue;
+        if (!cid || excludeIds?.has(cid)) continue;
         out.push({
           id: `cm:${cid}`,
           x: parseFloat(el.style.left) || 0,
@@ -24203,41 +25249,309 @@ ${annotation}` : annotation;
           );
         }
       };
-      const syncCommentFramesDom = () => {
+      const syncCommentFramesDom = (optsSync) => {
         const boxById = /* @__PURE__ */ new Map();
-        for (const b of measureKnowledgeItems(stageEl)) boxById.set(b.id, b);
+        for (const b of measureKnowledgeItems(stageEl, optsSync?.excludeNodeIds)) boxById.set(b.id, b);
+        const forest = analyzeCommentForest(cat.comments);
+        const boundsMap = computeAllCommentBounds(boxById, cat.comments, forest);
         for (const cm of cat.comments) {
-          const frame = stageEl.querySelector(`:scope > .freeform-comment[data-comment-id="${cm.id}"]`);
-          if (!frame) continue;
-          const memberBoxes = cm.nodeIds.map((id) => boxById.get(id)).filter((b) => Boolean(b));
-          const bounds = computeCommentBounds(memberBoxes);
-          if (!bounds) continue;
+          if (optsSync?.excludeCommentIds?.has(cm.id)) continue;
+          const frame = stageEl.querySelector(
+            `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
+          );
+          const bounds = boundsMap.get(cm.id);
+          if (!frame || !bounds) continue;
           frame.style.left = `${bounds.x}px`;
           frame.style.top = `${bounds.y}px`;
           frame.style.width = `${bounds.width}px`;
           frame.style.height = `${bounds.height}px`;
         }
       };
-      const setCommentDropHighlight = (targetId) => {
+      const setCommentDragFeedback = (dropIntoId, dragOutFromId) => {
         const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
         for (let i = 0; i < frames.length; i++) {
           const el = frames[i];
-          el.classList.toggle("is-drop-into", Boolean(targetId && el.dataset.commentId === targetId));
+          const cid = el.dataset.commentId || "";
+          el.classList.toggle("is-drop-into", Boolean(dropIntoId && cid === dropIntoId));
+          el.classList.toggle("is-drag-out", Boolean(dragOutFromId && cid === dragOutFromId));
         }
       };
-      const hitCommentAt = (cx, cy, excludeId) => {
-        const frames = stageEl.querySelectorAll(":scope > .freeform-comment");
-        for (let i = frames.length - 1; i >= 0; i--) {
-          const el = frames[i];
+      const startKnowledgeDrag = (params) => {
+        activeDragCleanup?.();
+        const { ev, primaryKind, primaryId, primaryEl } = params;
+        const forest = analyzeCommentForest(cat.comments);
+        const snapshots = [];
+        const allFrames = stageEl.querySelectorAll(":scope > .freeform-comment");
+        for (let i = 0; i < allFrames.length; i++) {
+          const el = allFrames[i];
           const cid = el.dataset.commentId || "";
-          if (!cid || cid === excludeId) continue;
-          const x = parseFloat(el.style.left) || 0;
-          const y = parseFloat(el.style.top) || 0;
-          const w = parseFloat(el.style.width) || el.offsetWidth;
-          const hPx = parseFloat(el.style.height) || el.offsetHeight;
-          if (cx >= x && cx <= x + w && cy >= y && cy <= y + hPx) return cid;
+          if (!cid) continue;
+          snapshots.push({
+            id: cid,
+            x: parseFloat(el.style.left) || 0,
+            y: parseFloat(el.style.top) || 0,
+            width: Math.max(parseFloat(el.style.width) || el.offsetWidth, 180),
+            height: Math.max(parseFloat(el.style.height) || el.offsetHeight, 80),
+            depth: forest.depthOfComment.get(cid) ?? 0
+          });
         }
-        return null;
+        snapshots.sort((a, b) => b.depth - a.depth);
+        const hitSnap = (cx, cy, excluded) => {
+          for (const s of snapshots) {
+            if (excluded.has(s.id)) continue;
+            if (cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height) return s.id;
+          }
+          return null;
+        };
+        const selNodes = knowledgeStore.selectedNodeIds;
+        const selComments = knowledgeStore.selectedCommentIds;
+        const isPrimarySel = primaryKind === "node" ? selNodes.includes(primaryId) : selComments.includes(primaryId);
+        const totalSel = selNodes.length + selComments.length;
+        let movingCommentIds;
+        let movingNodeIds;
+        if (isPrimarySel && totalSel > 1) {
+          const selCmSet = new Set(selComments);
+          movingCommentIds = selComments.filter((cid) => {
+            let p = forest.parentOfComment.get(cid);
+            while (p) {
+              if (selCmSet.has(p)) return false;
+              p = forest.parentOfComment.get(p);
+            }
+            return true;
+          });
+          const covered = /* @__PURE__ */ new Set();
+          for (const cid of movingCommentIds) {
+            for (const nid of forest.subtreeNodeIds.get(cid) ?? []) covered.add(nid);
+          }
+          movingNodeIds = selNodes.filter((nid) => !covered.has(nid));
+        } else if (primaryKind === "comment") {
+          movingCommentIds = [primaryId];
+          movingNodeIds = [];
+        } else {
+          movingCommentIds = [];
+          movingNodeIds = [primaryId];
+        }
+        const movingSubtreeComments = /* @__PURE__ */ new Set();
+        const movingLeafNodeIds = [];
+        const movingLeafSet = /* @__PURE__ */ new Set();
+        for (const cid of movingCommentIds) {
+          for (const sc of forest.subtreeCommentIds.get(cid) ?? [cid]) movingSubtreeComments.add(sc);
+          for (const nid of forest.subtreeNodeIds.get(cid) ?? []) {
+            if (!movingLeafSet.has(nid)) {
+              movingLeafSet.add(nid);
+              movingLeafNodeIds.push(nid);
+            }
+          }
+        }
+        for (const nid of movingNodeIds) {
+          if (!movingLeafSet.has(nid)) {
+            movingLeafSet.add(nid);
+            movingLeafNodeIds.push(nid);
+          }
+        }
+        const primaryInitialParentId = primaryKind === "node" ? forest.parentOfNode.get(primaryId) ?? null : forest.parentOfComment.get(primaryId) ?? null;
+        const unitParents = /* @__PURE__ */ new Set();
+        for (const nid of movingNodeIds) unitParents.add(forest.parentOfNode.get(nid) ?? null);
+        for (const cid of movingCommentIds) unitParents.add(forest.parentOfComment.get(cid) ?? null);
+        const canReparent = unitParents.size <= 1;
+        const movingNodeEls = /* @__PURE__ */ new Map();
+        const nodeOrigins = /* @__PURE__ */ new Map();
+        const movingFrameEls = /* @__PURE__ */ new Map();
+        const frameOrigins = /* @__PURE__ */ new Map();
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxR = -Infinity;
+        let maxB = -Infinity;
+        for (const nid of movingLeafNodeIds) {
+          const el = primaryKind === "node" && nid === primaryId ? primaryEl : stageEl.querySelector(`:scope > .knowledge-item[data-knowledge-node-id="${nid}"]`);
+          if (!el) continue;
+          const ox = parseFloat(el.style.left) || 20;
+          const oy = parseFloat(el.style.top) || 20;
+          const ow = Math.max(el.offsetWidth, 120);
+          const oh = Math.max(el.offsetHeight, 44);
+          movingNodeEls.set(nid, el);
+          nodeOrigins.set(nid, { x: ox, y: oy });
+          if (ox < minX) minX = ox;
+          if (oy < minY) minY = oy;
+          if (ox + ow > maxR) maxR = ox + ow;
+          if (oy + oh > maxB) maxB = oy + oh;
+        }
+        for (const cid of movingSubtreeComments) {
+          const el = primaryKind === "comment" && cid === primaryId ? primaryEl : stageEl.querySelector(`:scope > .freeform-comment[data-comment-id="${cid}"]`);
+          if (!el) continue;
+          const fx = parseFloat(el.style.left) || 8;
+          const fy = parseFloat(el.style.top) || 8;
+          const fw = Math.max(parseFloat(el.style.width) || el.offsetWidth, 180);
+          const fh = Math.max(parseFloat(el.style.height) || el.offsetHeight, 80);
+          movingFrameEls.set(cid, el);
+          frameOrigins.set(cid, { x: fx, y: fy, width: fw, height: fh });
+          if (fx < minX) minX = fx;
+          if (fy < minY) minY = fy;
+          if (fx + fw > maxR) maxR = fx + fw;
+          if (fy + fh > maxB) maxB = fy + fh;
+        }
+        const groupBox = {
+          x: Number.isFinite(minX) ? minX : 16,
+          y: Number.isFinite(minY) ? minY : 16,
+          width: Math.max(120, maxR - minX),
+          height: Math.max(44, maxB - minY)
+        };
+        const primaryOriginBox = primaryKind === "comment" ? frameOrigins.get(primaryId) ?? groupBox : (() => {
+          const o = nodeOrigins.get(primaryId) ?? { x: 20, y: 20 };
+          return {
+            x: o.x,
+            y: o.y,
+            width: Math.max(primaryEl.offsetWidth, 120),
+            height: Math.max(primaryEl.offsetHeight, 44)
+          };
+        })();
+        const snapExcluded = new Set(movingSubtreeComments);
+        let anc = primaryInitialParentId ?? void 0;
+        while (anc) {
+          snapExcluded.add(anc);
+          anc = forest.parentOfComment.get(anc);
+        }
+        const pid = ev.pointerId;
+        const sx = ev.clientX;
+        const sy = ev.clientY;
+        const sScrollL = boardEl.scrollLeft;
+        const sScrollT = boardEl.scrollTop;
+        let moved = false;
+        let lastDelta = { dx: 0, dy: 0 };
+        let hoverTargetParentId = primaryInitialParentId;
+        const cleanupListeners = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", finish);
+          window.removeEventListener("pointercancel", finish);
+          if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+        };
+        const onMove = (moveEv) => {
+          if (moveEv.pointerId !== pid) return;
+          const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
+          const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
+          if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
+          if (!moved) {
+            moved = true;
+            onDragStateChange?.(true);
+            try {
+              window.getSelection()?.removeAllRanges();
+            } catch {
+            }
+            for (const el of movingNodeEls.values()) el.classList.add("is-dragging-freeform");
+            for (const el of movingFrameEls.values()) el.classList.add("is-dragging-freeform");
+          }
+          moveEv.preventDefault();
+          const cRect = canvasEl.getBoundingClientRect();
+          const overCanvas = moveEv.clientX >= cRect.left && moveEv.clientX <= cRect.right && moveEv.clientY >= cRect.top && moveEv.clientY <= cRect.bottom;
+          canvasEl.classList.toggle("is-drop-from-unfiled", overCanvas);
+          const peers = [
+            ...measureKnowledgeItems(stageEl, movingLeafSet),
+            ...measureKnowledgeCommentFrames(stageEl, snapExcluded)
+          ];
+          const minPad = primaryKind === "comment" ? 8 : 16;
+          const snap = computeFreeformSnap(
+            { x: groupBox.x + rawDx, y: groupBox.y + rawDy, width: groupBox.width, height: groupBox.height },
+            peers,
+            { disableSnap: moveEv.altKey, minPad }
+          );
+          const dx = Math.max(minPad - groupBox.x, snap.x - groupBox.x);
+          const dy = Math.max(minPad - groupBox.y, snap.y - groupBox.y);
+          lastDelta = { dx, dy };
+          for (const [id, el] of movingNodeEls) {
+            const o = nodeOrigins.get(id);
+            el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
+            el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
+          }
+          for (const [cid, el] of movingFrameEls) {
+            const o = frameOrigins.get(cid);
+            el.style.left = `${Math.max(8, Math.round(o.x + dx))}px`;
+            el.style.top = `${Math.max(8, Math.round(o.y + dy))}px`;
+          }
+          if (!overCanvas && canReparent && !moveEv.altKey) {
+            const cx = primaryOriginBox.x + dx + primaryOriginBox.width / 2;
+            const cy = primaryOriginBox.y + dy + primaryOriginBox.height / 2;
+            hoverTargetParentId = hitSnap(cx, cy, movingSubtreeComments);
+          } else {
+            hoverTargetParentId = primaryInitialParentId;
+          }
+          const isChanging = canReparent && hoverTargetParentId !== primaryInitialParentId;
+          setCommentDragFeedback(
+            isChanging ? hoverTargetParentId : null,
+            isChanging ? primaryInitialParentId : null
+          );
+          syncCommentFramesDom({
+            excludeNodeIds: isChanging ? movingLeafSet : void 0,
+            excludeCommentIds: movingSubtreeComments
+          });
+          drawGuides(overCanvas ? [] : snap.guides);
+        };
+        const finish = (upEv) => {
+          if (upEv.pointerId !== pid) return;
+          cleanupListeners();
+          const wasMoved = moved;
+          const finalTarget = hoverTargetParentId;
+          moved = false;
+          for (const el of movingNodeEls.values()) el.classList.remove("is-dragging-freeform");
+          for (const el of movingFrameEls.values()) el.classList.remove("is-dragging-freeform");
+          canvasEl.classList.remove("is-drop-from-unfiled");
+          setCommentDragFeedback(null, null);
+          drawGuides([]);
+          if (!wasMoved) return;
+          armTrailingClickSuppression();
+          const isCancel = upEv.type === "pointercancel";
+          onDragStateChange?.(false);
+          const cRect = canvasEl.getBoundingClientRect();
+          if (!isCancel && movingLeafNodeIds.length > 0 && upEv.clientX >= cRect.left && upEv.clientX <= cRect.right && upEv.clientY >= cRect.top && upEv.clientY <= cRect.bottom) {
+            const hit = document.elementFromPoint(upEv.clientX, upEv.clientY);
+            const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
+            const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
+            if (axisId) {
+              for (const id of movingLeafNodeIds) cloneKnowledgeToProject(id, axisId);
+              onRefreshWorkbench();
+              return;
+            }
+          }
+          const targetDepth = finalTarget === null ? 0 : (forest.depthOfComment.get(finalTarget) ?? 0) + 1;
+          const selfExtra = movingCommentIds.length > 0 ? 1 : 0;
+          const minLeafX = 16 + (targetDepth + selfExtra) * COMMENT_PAD_X;
+          const minLeafY = 16 + (targetDepth + selfExtra) * COMMENT_PAD_TOP;
+          let rawMinX = Infinity;
+          let rawMinY = Infinity;
+          for (const o of nodeOrigins.values()) {
+            const nx = Math.round(o.x + lastDelta.dx);
+            const ny = Math.round(o.y + lastDelta.dy);
+            if (nx < rawMinX) rawMinX = nx;
+            if (ny < rawMinY) rawMinY = ny;
+          }
+          const padX = Number.isFinite(rawMinX) && rawMinX < minLeafX ? minLeafX - rawMinX : 0;
+          const padY = Number.isFinite(rawMinY) && rawMinY < minLeafY ? minLeafY - rawMinY : 0;
+          const nextPos = {};
+          let changed = false;
+          for (const [id, o] of nodeOrigins) {
+            const nx = Math.max(16, Math.round(o.x + lastDelta.dx + padX));
+            const ny = Math.max(16, Math.round(o.y + lastDelta.dy + padY));
+            nextPos[id] = { x: nx, y: ny };
+            if (nx !== o.x || ny !== o.y) changed = true;
+          }
+          const reparentChanged = !isCancel && canReparent && finalTarget !== primaryInitialParentId;
+          if (reparentChanged) {
+            knowledgeStore.reparentItems(cat.id, {
+              nodeIds: movingNodeIds,
+              commentIds: movingCommentIds,
+              targetParentCommentId: finalTarget,
+              positions: changed ? nextPos : void 0
+            });
+            toast.show(finalTarget ? "已移入资料库备注组" : "已移出资料库备注组");
+            onRefreshWorkbench();
+          } else if (changed) {
+            knowledgeStore.setPositions(cat.id, nextPos);
+            onRefreshWorkbench();
+          }
+        };
+        activeDragCleanup = cleanupListeners;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
       };
       const startInlineRename = (frameEl, cm) => {
         const titleEl = frameEl.querySelector(".freeform-comment-title");
@@ -24421,141 +25735,12 @@ ${annotation}` : annotation;
           suppressTrailingClick = false;
           if (ev.button !== 0 || ev.pointerType === "touch") return;
           if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea")) return;
-          activeDragCleanup?.();
-          const pid = ev.pointerId;
-          const sx = ev.clientX;
-          const sy = ev.clientY;
-          const sScrollL = boardEl.scrollLeft;
-          const sScrollT = boardEl.scrollTop;
-          let moved = false;
-          let lastDelta = { dx: 0, dy: 0 };
-          let hoverCmId = null;
-          const ownCm = cat.comments.find((c) => c.nodeIds.includes(nid))?.id ?? void 0;
-          const curSel = knowledgeStore.selectedNodeIds;
-          const movingIds = curSel.length > 1 && curSel.includes(nid) ? curSel : [nid];
-          const movingEls = /* @__PURE__ */ new Map();
-          const origins = /* @__PURE__ */ new Map();
-          let minX = Infinity;
-          let minY = Infinity;
-          let maxR = -Infinity;
-          let maxB = -Infinity;
-          for (const id of movingIds) {
-            const el = id === nid ? itemEl : stageEl.querySelector(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
-            if (!el) continue;
-            const ox = parseFloat(el.style.left) || 20;
-            const oy = parseFloat(el.style.top) || 20;
-            const ow = Math.max(el.offsetWidth, 120);
-            const oh = Math.max(el.offsetHeight, 44);
-            movingEls.set(id, el);
-            origins.set(id, { x: ox, y: oy });
-            if (ox < minX) minX = ox;
-            if (oy < minY) minY = oy;
-            if (ox + ow > maxR) maxR = ox + ow;
-            if (oy + oh > maxB) maxB = oy + oh;
-          }
-          const groupBox = {
-            x: Number.isFinite(minX) ? minX : 20,
-            y: Number.isFinite(minY) ? minY : 20,
-            width: Math.max(120, maxR - minX),
-            height: Math.max(44, maxB - minY)
-          };
-          const cleanupListeners = () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", finish);
-            window.removeEventListener("pointercancel", finish);
-            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-          };
-          const onMove = (moveEv) => {
-            if (moveEv.pointerId !== pid) return;
-            const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
-            const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
-            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-            if (!moved) {
-              moved = true;
-              onDragStateChange?.(true);
-              try {
-                window.getSelection()?.removeAllRanges();
-              } catch {
-              }
-              for (const el of movingEls.values()) el.classList.add("is-dragging-freeform");
-            }
-            moveEv.preventDefault();
-            const cRect = canvasEl.getBoundingClientRect();
-            const overCanvas = moveEv.clientX >= cRect.left && moveEv.clientX <= cRect.right && moveEv.clientY >= cRect.top && moveEv.clientY <= cRect.bottom;
-            canvasEl.classList.toggle("is-drop-from-unfiled", overCanvas);
-            const movingSet = new Set(movingEls.keys());
-            const peers = [...measureKnowledgeItems(stageEl, movingSet), ...measureKnowledgeCommentFrames(stageEl, ownCm)];
-            const snap = computeFreeformSnap(
-              { x: groupBox.x + rawDx, y: groupBox.y + rawDy, width: groupBox.width, height: groupBox.height },
-              peers,
-              { disableSnap: moveEv.altKey }
-            );
-            const dx = snap.x - groupBox.x;
-            const dy = snap.y - groupBox.y;
-            lastDelta = { dx, dy };
-            for (const [id, el] of movingEls) {
-              const o = origins.get(id);
-              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
-              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
-            }
-            syncCommentFramesDom();
-            drawGuides(overCanvas ? [] : snap.guides);
-            if (!overCanvas && !moveEv.altKey) {
-              const pEl = movingEls.get(nid);
-              const cx = (parseFloat(pEl?.style.left || "0") || 0) + (pEl?.offsetWidth || 160) / 2;
-              const cy = (parseFloat(pEl?.style.top || "0") || 0) + (pEl?.offsetHeight || 60) / 2;
-              hoverCmId = hitCommentAt(cx, cy, ownCm ?? null);
-              setCommentDropHighlight(hoverCmId);
-            } else {
-              hoverCmId = null;
-              setCommentDropHighlight(null);
-            }
-          };
-          const finish = (upEv) => {
-            if (upEv.pointerId !== pid) return;
-            cleanupListeners();
-            const wasMoved = moved;
-            const dropCm = hoverCmId;
-            moved = false;
-            hoverCmId = null;
-            for (const el of movingEls.values()) el.classList.remove("is-dragging-freeform");
-            canvasEl.classList.remove("is-drop-from-unfiled");
-            setCommentDropHighlight(null);
-            drawGuides([]);
-            if (!wasMoved) return;
-            armTrailingClickSuppression();
-            const isCancel = upEv.type === "pointercancel";
-            onDragStateChange?.(false);
-            const cRect = canvasEl.getBoundingClientRect();
-            if (!isCancel && upEv.clientX >= cRect.left && upEv.clientX <= cRect.right && upEv.clientY >= cRect.top && upEv.clientY <= cRect.bottom) {
-              const hit = document.elementFromPoint(upEv.clientX, upEv.clientY);
-              const axisEl = hit instanceof Element ? hit.closest(".axis[data-axis-id]") : null;
-              const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
-              if (axisId) {
-                for (const id of movingIds) cloneKnowledgeToProject(id, axisId);
-                onRefreshWorkbench();
-                return;
-              }
-            }
-            const nextPos = {};
-            let changed = false;
-            for (const [id, o] of origins) {
-              const nx = Math.max(16, Math.round(o.x + lastDelta.dx));
-              const ny = Math.max(16, Math.round(o.y + lastDelta.dy));
-              nextPos[id] = { x: nx, y: ny };
-              if (nx !== o.x || ny !== o.y) changed = true;
-            }
-            if (changed) knowledgeStore.setPositions(cat.id, nextPos);
-            if (dropCm) {
-              knowledgeStore.setCommentMembership(cat.id, movingIds, dropCm);
-              toast.show("已加入资料库备注组");
-              onRefreshWorkbench();
-            }
-          };
-          activeDragCleanup = cleanupListeners;
-          window.addEventListener("pointermove", onMove);
-          window.addEventListener("pointerup", finish);
-          window.addEventListener("pointercancel", finish);
+          startKnowledgeDrag({
+            ev,
+            primaryKind: "node",
+            primaryId: nid,
+            primaryEl: itemEl
+          });
         });
         stageEl.appendChild(itemEl);
         itemEls.push({ id: nid, el: itemEl });
@@ -24570,18 +25755,28 @@ ${annotation}` : annotation;
           height: Math.max(el.offsetHeight, 44)
         });
       }
-      for (const cm of cat.comments) {
-        const memberBoxes = cm.nodeIds.map((id) => placedBoxMap.get(id)).filter((b) => Boolean(b));
-        const bounds = computeCommentBounds(memberBoxes);
-        if (!bounds) continue;
+      const kForest = analyzeCommentForest(cat.comments);
+      const kBoundsMap = computeAllCommentBounds(placedBoxMap, cat.comments, kForest);
+      const kSelCmSet = new Set(knowledgeStore.selectedCommentIds);
+      for (const cid of kForest.preOrderIds) {
+        const cm = kForest.byId.get(cid);
+        const bounds = kBoundsMap.get(cid);
+        if (!cm || !bounds) continue;
+        const depth = kForest.depthOfComment.get(cid) ?? 0;
+        const totalLeaves = (kForest.subtreeNodeIds.get(cid) ?? cm.nodeIds).length;
+        const subCount = (cm.childCommentIds ?? []).length;
         const titleSpan = h("span", { class: "freeform-comment-title" }, cm.title || "备注");
-        const countSpan = h("span", { class: "freeform-comment-count" }, String(cm.nodeIds.length));
+        const countSpan = h(
+          "span",
+          { class: "freeform-comment-count" },
+          subCount > 0 ? `${subCount}组 · ${totalLeaves}` : String(totalLeaves)
+        );
         const closeBtn = h(
           "button",
           {
             class: "freeform-comment-close",
             type: "button",
-            title: "仅移除备注框（保留组内资料卡片）",
+            title: "仅移除备注框（保留组内资料卡片与子组）",
             "aria-label": "解散备注框",
             onpointerdown: (ev) => ev.stopPropagation(),
             onclick: (ev) => {
@@ -24599,7 +25794,7 @@ ${annotation}` : annotation;
           "div",
           {
             class: "freeform-comment-head",
-            title: "拖动移动整个备注组；双击重命名",
+            title: "拖动移动备注组（可拖入/拖出其他组）；Ctrl 点击多选；双击重命名",
             ondblclick: (ev) => {
               ev.stopPropagation();
               startInlineRename(frameEl, cm);
@@ -24610,13 +25805,14 @@ ${annotation}` : annotation;
         const frameEl = h(
           "div",
           {
-            class: `freeform-comment${knowledgeStore.selectedCommentId === cm.id ? " is-selected" : ""}`,
-            dataset: { commentId: cm.id },
+            class: `freeform-comment${kSelCmSet.has(cm.id) ? " is-selected" : ""}`,
+            dataset: { commentId: cm.id, depth: String(depth) },
             style: {
               left: `${bounds.x}px`,
               top: `${bounds.y}px`,
               width: `${bounds.width}px`,
               height: `${bounds.height}px`,
+              zIndex: String(1 + Math.min(depth, 8)),
               ...cm.color ? { "--comment-accent": cm.color } : {}
             },
             onclick: (ev) => {
@@ -24627,7 +25823,9 @@ ${annotation}` : annotation;
               if (ev.target instanceof Element && ev.target.closest("button, input")) return;
               ev.stopPropagation();
               projectStore.select(null);
-              knowledgeStore.selectComment(cm.id);
+              knowledgeStore.selectComment(cm.id, {
+                additive: ev.ctrlKey || ev.metaKey || ev.shiftKey
+              });
               onRefreshWorkbench();
               onKnowledgeSelectionChanged(null);
             },
@@ -24636,32 +25834,54 @@ ${annotation}` : annotation;
               ev.preventDefault();
               ev.stopPropagation();
               projectStore.select(null);
-              knowledgeStore.selectComment(cm.id);
+              if (!knowledgeStore.selectedCommentIds.includes(cm.id)) {
+                knowledgeStore.selectComment(cm.id);
+                onRefreshWorkbench();
+              }
               onKnowledgeSelectionChanged(null);
+              const allLeafIds = kForest.subtreeNodeIds.get(cm.id) ?? cm.nodeIds;
+              const parentId = kForest.parentOfComment.get(cm.id) ?? null;
               menu.open(ev.clientX, ev.clientY, [
                 {
                   label: "重命名备注",
                   onClick: () => startInlineRename(frameEl, cm)
                 },
+                ...parentId ? [
+                  {
+                    label: "移出外层备注组",
+                    onClick: () => {
+                      knowledgeStore.reparentItems(cat.id, {
+                        commentIds: [cm.id],
+                        targetParentCommentId: kForest.parentOfComment.get(parentId) ?? null
+                      });
+                      toast.show("已移出外层备注组");
+                      onRefreshWorkbench();
+                    }
+                  }
+                ] : [],
                 {
                   label: "整理组内卡片",
                   onClick: () => {
-                    const all = measureKnowledgeItems(stageEl);
-                    const memberSet = new Set(cm.nodeIds);
-                    const memberBoxes2 = all.filter((b) => memberSet.has(b.id));
-                    const obstacles = [
-                      ...all.filter((b) => !memberSet.has(b.id)),
-                      ...measureKnowledgeCommentFrames(stageEl, cm.id)
-                    ];
-                    const gathered = computeCommentGatherPositions(memberBoxes2, obstacles, boardEl.clientWidth || 860);
+                    const boxMap = /* @__PURE__ */ new Map();
+                    for (const b of measureKnowledgeItems(stageEl)) boxMap.set(b.id, b);
+                    const gathered = computeMacroGatherPositions({
+                      nodeBoxes: boxMap,
+                      comments: cat.comments,
+                      targetNodeIds: cm.nodeIds,
+                      targetCommentIds: cm.childCommentIds ?? [],
+                      parentCommentId: cm.id,
+                      containerWidth: boardEl.clientWidth || 860,
+                      ancestorDepth: (kForest.depthOfComment.get(cm.id) ?? 0) + 1,
+                      insideExistingFrame: true
+                    });
                     knowledgeStore.setPositions(cat.id, gathered);
                     onRefreshWorkbench();
                   }
                 },
                 {
-                  label: `选中组内全部卡片 (${cm.nodeIds.length})`,
+                  label: `选中组内全部卡片 (${allLeafIds.length})`,
                   onClick: () => {
-                    knowledgeStore.selectNodes(cm.nodeIds);
+                    knowledgeStore.selectNodes(allLeafIds);
                     onRefreshWorkbench();
                     onKnowledgeSelectionChanged(knowledgeStore.selectedNodeId);
                   }
@@ -24679,7 +25899,7 @@ ${annotation}` : annotation;
                   }
                 },
                 {
-                  label: `删除备注组及 ${cm.nodeIds.length} 张卡片`,
+                  label: `删除备注组及 ${allLeafIds.length} 张卡片`,
                   danger: true,
                   onClick: () => {
                     knowledgeStore.deleteCommentWithNodes(cat.id, cm.id);
@@ -24698,90 +25918,12 @@ ${annotation}` : annotation;
           if (ev.button !== 0 || ev.pointerType === "touch" || ev.shiftKey) return;
           if (ev.target instanceof Element && ev.target.closest("button, input")) return;
           ev.stopPropagation();
-          activeDragCleanup?.();
-          const pid = ev.pointerId;
-          const sx = ev.clientX;
-          const sy = ev.clientY;
-          const sScrollL = boardEl.scrollLeft;
-          const sScrollT = boardEl.scrollTop;
-          let moved = false;
-          let lastDelta = { dx: 0, dy: 0 };
-          const frameOrigin = {
-            x: parseFloat(frameEl.style.left) || 8,
-            y: parseFloat(frameEl.style.top) || 8,
-            width: parseFloat(frameEl.style.width) || frameEl.offsetWidth,
-            height: parseFloat(frameEl.style.height) || frameEl.offsetHeight
-          };
-          const memberOrigins = /* @__PURE__ */ new Map();
-          const memberEls = /* @__PURE__ */ new Map();
-          for (const id of cm.nodeIds) {
-            const el = stageEl.querySelector(`:scope > .knowledge-item[data-knowledge-node-id="${id}"]`);
-            if (!el) continue;
-            memberEls.set(id, el);
-            memberOrigins.set(id, { x: parseFloat(el.style.left) || 20, y: parseFloat(el.style.top) || 20 });
-          }
-          const cleanupListeners = () => {
-            window.removeEventListener("pointermove", onCmMove);
-            window.removeEventListener("pointerup", finishCm);
-            window.removeEventListener("pointercancel", finishCm);
-            if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
-          };
-          const onCmMove = (moveEv) => {
-            if (moveEv.pointerId !== pid) return;
-            const rawDx = moveEv.clientX - sx + (boardEl.scrollLeft - sScrollL);
-            const rawDy = moveEv.clientY - sy + (boardEl.scrollTop - sScrollT);
-            if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
-            if (!moved) {
-              moved = true;
-              onDragStateChange?.(true);
-              try {
-                window.getSelection()?.removeAllRanges();
-              } catch {
-              }
-              frameEl.classList.add("is-dragging-freeform");
-              for (const el of memberEls.values()) el.classList.add("is-dragging-freeform");
-            }
-            moveEv.preventDefault();
-            const memberSet = new Set(cm.nodeIds);
-            const peers = [...measureKnowledgeItems(stageEl, memberSet), ...measureKnowledgeCommentFrames(stageEl, cm.id)];
-            const snap = computeFreeformSnap(
-              { x: frameOrigin.x + rawDx, y: frameOrigin.y + rawDy, width: frameOrigin.width, height: frameOrigin.height },
-              peers,
-              { disableSnap: moveEv.altKey, minPad: 8 }
-            );
-            const dx = snap.x - frameOrigin.x;
-            const dy = snap.y - frameOrigin.y;
-            lastDelta = { dx, dy };
-            frameEl.style.left = `${snap.x}px`;
-            frameEl.style.top = `${snap.y}px`;
-            for (const [id, el] of memberEls) {
-              const o = memberOrigins.get(id);
-              el.style.left = `${Math.max(16, Math.round(o.x + dx))}px`;
-              el.style.top = `${Math.max(16, Math.round(o.y + dy))}px`;
-            }
-            drawGuides(snap.guides);
-          };
-          const finishCm = (upEv) => {
-            if (upEv.pointerId !== pid) return;
-            cleanupListeners();
-            const wasMoved = moved;
-            moved = false;
-            frameEl.classList.remove("is-dragging-freeform");
-            for (const el of memberEls.values()) el.classList.remove("is-dragging-freeform");
-            drawGuides([]);
-            if (!wasMoved) return;
-            armTrailingClickSuppression();
-            onDragStateChange?.(false);
-            const nextPos = {};
-            for (const [id, o] of memberOrigins) {
-              nextPos[id] = { x: Math.max(16, Math.round(o.x + lastDelta.dx)), y: Math.max(16, Math.round(o.y + lastDelta.dy)) };
-            }
-            knowledgeStore.setPositions(cat.id, nextPos);
-          };
-          activeDragCleanup = cleanupListeners;
-          window.addEventListener("pointermove", onCmMove);
-          window.addEventListener("pointerup", finishCm);
-          window.addEventListener("pointercancel", finishCm);
+          startKnowledgeDrag({
+            ev,
+            primaryKind: "comment",
+            primaryId: cm.id,
+            primaryEl: frameEl
+          });
         });
         stageEl.appendChild(frameEl);
         if (pendingRenameCommentId && pendingRenameCommentId === cm.id) {
@@ -25022,12 +26164,17 @@ ${annotation}` : annotation;
       getSelectedNodeId: () => knowledgeStore.selectedNodeId,
       getSelectedNodeIds: () => knowledgeStore.selectedNodeIds,
       getSelectedCommentId: () => knowledgeStore.selectedCommentId,
+      getSelectedCommentIds: () => knowledgeStore.selectedCommentIds,
       getActiveCategoryRootIds: () => [...knowledgeStore.activeCategory().rootIds],
-      selectNodes: (ids, primaryId) => {
-        knowledgeStore.selectNodes(ids, primaryId);
+      getActiveCategoryComments: () => [...knowledgeStore.activeCategory().comments],
+      selectNodes: (ids, primaryId, keepComments) => {
+        knowledgeStore.selectNodes(ids, primaryId, { keepComments });
       },
-      selectComment: (commentId) => {
-        knowledgeStore.selectComment(commentId);
+      selectComment: (commentId, additive) => {
+        knowledgeStore.selectComment(commentId, { additive });
+      },
+      selectComments: (ids, keepNodes) => {
+        knowledgeStore.selectComments(ids, { keepNodes });
       },
       openCreateCategoryDialog: () => {
         void promptCategoryTitle("新建资料库分类", "", "例如：人物设定、灵感碎片、历史资料").then((val) => {
@@ -25047,24 +26194,110 @@ ${annotation}` : annotation;
         return id;
       },
       createCommentFromSelection: (stageEl, containerWidth) => {
+        return adapter.executeCommentAction(stageEl, containerWidth, "auto", null, 0);
+      },
+      executeCommentAction: (stageEl, containerWidth, action, parentCommentId, ancestorDepth) => {
         const cat = knowledgeStore.activeCategory();
-        const selIds = knowledgeStore.selectedNodeIds.filter((id) => cat.rootIds.includes(id));
-        if (selIds.length === 0) return null;
-        const selSet = new Set(selIds);
-        const allBoxes = measureKnowledgeItems(stageEl);
-        const selectedBoxes = allBoxes.filter((b) => selSet.has(b.id));
-        const obstacles = [
-          ...allBoxes.filter((b) => !selSet.has(b.id)),
-          ...measureKnowledgeCommentFrames(stageEl)
-        ];
-        const gathered = computeCommentGatherPositions(selectedBoxes, obstacles, containerWidth);
+        const forest = analyzeCommentForest(cat.comments);
+        const selNodes = knowledgeStore.selectedNodeIds.filter((id) => cat.rootIds.includes(id));
+        const selComments = knowledgeStore.selectedCommentIds.filter((id) => forest.byId.has(id));
+        const boxMap = /* @__PURE__ */ new Map();
+        for (const b of measureKnowledgeItems(stageEl)) boxMap.set(b.id, b);
         projectStore.select(null);
-        return knowledgeStore.createComment(cat.id, selIds, gathered, "备注", "");
+        if (action === "join" && selComments.length === 1 && selNodes.length > 0) {
+          const targetCm = forest.byId.get(selComments[0]);
+          if (!targetCm) return null;
+          const mergedDirectNodes = Array.from(/* @__PURE__ */ new Set([...targetCm.nodeIds, ...selNodes]));
+          const gathered2 = computeMacroGatherPositions({
+            nodeBoxes: boxMap,
+            comments: cat.comments,
+            targetNodeIds: mergedDirectNodes,
+            targetCommentIds: targetCm.childCommentIds ?? [],
+            parentCommentId: targetCm.id,
+            containerWidth,
+            ancestorDepth: (forest.depthOfComment.get(targetCm.id) ?? 0) + 1,
+            insideExistingFrame: true
+          });
+          const ok = knowledgeStore.reparentItems(cat.id, {
+            nodeIds: selNodes,
+            targetParentCommentId: targetCm.id,
+            positions: gathered2
+          });
+          if (ok) {
+            knowledgeStore.selectComment(targetCm.id);
+            toast.show(`已将 ${selNodes.length} 张资料卡片加入备注组「${targetCm.title || "备注"}」`);
+            return targetCm.id;
+          }
+          return null;
+        }
+        if (action === "merge") {
+          const allLeafNodes = [];
+          const seenLeaf = /* @__PURE__ */ new Set();
+          const dissolveIds = [];
+          for (const cid3 of selComments) {
+            for (const subC of forest.subtreeCommentIds.get(cid3) ?? [cid3]) dissolveIds.push(subC);
+            for (const nid of forest.subtreeNodeIds.get(cid3) ?? []) {
+              if (!seenLeaf.has(nid)) {
+                seenLeaf.add(nid);
+                allLeafNodes.push(nid);
+              }
+            }
+          }
+          for (const nid of selNodes) {
+            if (!seenLeaf.has(nid)) {
+              seenLeaf.add(nid);
+              allLeafNodes.push(nid);
+            }
+          }
+          if (allLeafNodes.length === 0) return null;
+          const selectedBoxes = allLeafNodes.map((id) => boxMap.get(id)).filter((b) => Boolean(b));
+          const dissolveSet = new Set(dissolveIds);
+          const obstacles = [
+            ...measureKnowledgeItems(stageEl, seenLeaf),
+            ...measureKnowledgeCommentFrames(stageEl, dissolveSet)
+          ];
+          const minFramePos = {
+            x: 16 + ancestorDepth * COMMENT_PAD_X,
+            y: 16 + ancestorDepth * COMMENT_PAD_TOP
+          };
+          const gathered2 = computeCommentGatherPositions(selectedBoxes, obstacles, containerWidth, minFramePos);
+          const cid2 = knowledgeStore.createComment(cat.id, allLeafNodes, gathered2, "备注", "", {
+            parentCommentId,
+            dissolveCommentIds: dissolveIds
+          });
+          if (cid2) toast.show(`已将 ${allLeafNodes.length} 张资料卡片重新组合并添加备注组`);
+          return cid2;
+        }
+        if (selNodes.length === 0 && selComments.length === 0) return null;
+        const gathered = computeMacroGatherPositions({
+          nodeBoxes: boxMap,
+          comments: cat.comments,
+          targetNodeIds: selNodes,
+          targetCommentIds: selComments,
+          parentCommentId,
+          containerWidth,
+          ancestorDepth: ancestorDepth + 1
+        });
+        const cid = knowledgeStore.createComment(cat.id, selNodes, gathered, "备注", "", {
+          childCommentIds: selComments,
+          parentCommentId
+        });
+        if (cid) {
+          toast.show(
+            selComments.length > 0 ? "已在所选资料项外层套上新备注组" : `已将 ${selNodes.length} 张资料卡片聚拢为备注组`
+          );
+        }
+        return cid;
       },
       dissolveSelectedComment: () => {
         const cmId = knowledgeStore.selectedCommentId;
         if (!cmId) return false;
         return knowledgeStore.dissolveComment(knowledgeStore.activeCategory().id, cmId);
+      },
+      dissolveSelectedComments: () => {
+        const cmIds = knowledgeStore.selectedCommentIds;
+        if (cmIds.length === 0) return false;
+        return knowledgeStore.dissolveComments(knowledgeStore.activeCategory().id, cmIds);
       },
       autoTidy: (stageEl, containerWidth) => {
         const cat = knowledgeStore.activeCategory();
@@ -33823,7 +35056,7 @@ ${annotation}` : annotation;
                   "子节点"
                 ])
               ]),
-              h("div", { class: "help-map-unfiled" }, "自由画板（当前页 / 项目全局 / 跨项目资料库，点击底边胶囊展开或收起）")
+              h("div", { class: "help-map-unfiled" }, "自由画板（当前页 / 项目全局 / 跨项目资料库；支持多选嵌套备注组 C / Shift+C / Alt+C 与拖入拖出）")
             ]),
             h("div", { class: "help-map-panel" }, [
               h("div", { class: "help-map-panel-title" }, [badge(4), "属性面板"]),

@@ -1,5 +1,14 @@
 import { produce, type Draft } from 'immer';
-import type { Asset, FreeformComment, FreeformPos, TimelineNode } from '../model/types.ts';
+import type {
+  Asset,
+  CreateCommentOptions,
+  FreeformComment,
+  FreeformPos,
+  ReparentFreeformItemsOptions,
+  TimelineNode,
+} from '../model/types.ts';
+import { sanitizeCommentsForest } from '../model/schema.ts';
+import { analyzeCommentForest } from '../layout/snap-guides.ts';
 import { ext, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 
@@ -156,33 +165,10 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
           }
         }
       }
-      const comments: FreeformComment[] = [];
-      if (Array.isArray(c.comments)) {
-        const rootSet = new Set(rootIds);
-        const claimed = new Set<string>();
-        const seenCm = new Set<string>();
-        for (const rcm of c.comments) {
-          if (!rcm || typeof rcm !== 'object' || Array.isArray(rcm)) continue;
-          const rec = rcm as Record<string, unknown>;
-          let cmId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : uid('cm');
-          if (seenCm.has(cmId)) cmId = uid('cm');
-          const memberIds = Array.isArray(rec.nodeIds)
-            ? rec.nodeIds.filter((nid): nid is string => {
-                if (typeof nid !== 'string' || !rootSet.has(nid) || claimed.has(nid)) return false;
-                claimed.add(nid);
-                return true;
-              })
-            : [];
-          if (memberIds.length === 0) continue;
-          seenCm.add(cmId);
-          comments.push({
-            id: cmId,
-            title: typeof rec.title === 'string' ? rec.title : '备注',
-            color: typeof rec.color === 'string' ? rec.color : '',
-            nodeIds: memberIds,
-          });
-        }
-      }
+      const comments = sanitizeCommentsForest(
+        Array.isArray(c.comments) ? c.comments : [],
+        new Set(rootIds)
+      );
       categories.push({
         id: cid,
         title: typeof c.title === 'string' && c.title.trim() ? c.title.trim() : '未命名分类',
@@ -289,6 +275,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
   let selectedNodeId: string | null = null;
   let selectedNodeIds: string[] = [];
   let selectedCommentId: string | null = null;
+  let selectedCommentIds: string[] = [];
   const listeners = new Set<(next: KnowledgeData) => void>();
 
   function emit(): void {
@@ -305,10 +292,12 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     if (selectedNodeId && !selectedNodeIds.includes(selectedNodeId)) {
       selectedNodeIds = [selectedNodeId];
     }
-    if (selectedCommentId) {
-      const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === selectedCommentId));
-      if (!exists) selectedCommentId = null;
+    const existingCm = new Set<string>();
+    for (const c of data.categories) {
+      for (const cm of c.comments) existingCm.add(cm.id);
     }
+    selectedCommentIds = selectedCommentIds.filter((cid) => existingCm.has(cid));
+    selectedCommentId = selectedCommentIds[0] ?? null;
   }
 
   function mutate(recipe: (draft: Draft<KnowledgeData>) => void): void {
@@ -339,6 +328,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     selectedNodeId = null;
     selectedNodeIds = [];
     selectedCommentId = null;
+    selectedCommentIds = [];
     mutate((draft) => {
       draft.activeCategoryId = categoryId;
     });
@@ -351,6 +341,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     selectedNodeId = null;
     selectedNodeIds = [];
     selectedCommentId = null;
+    selectedCommentIds = [];
     mutate((draft) => {
       draft.categories.push({ id, title: cleanTitle, rootIds: [], positions: {}, comments: [] });
       draft.activeCategoryId = id;
@@ -424,6 +415,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     selectedNodeId = id;
     selectedNodeIds = [id];
     selectedCommentId = null;
+    selectedCommentIds = [];
     return id;
   }
 
@@ -451,11 +443,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       for (const cat of draft.categories) {
         cat.rootIds = cat.rootIds.filter((rid) => !dead.has(rid));
         for (const rid of dead) delete cat.positions[rid];
-        for (let i = cat.comments.length - 1; i >= 0; i--) {
-          const cm = cat.comments[i]!;
-          cm.nodeIds = cm.nodeIds.filter((rid) => !dead.has(rid));
-          if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
-        }
+        cat.comments = sanitizeCommentsForest(cat.comments, new Set(cat.rootIds));
       }
       for (const id of Object.keys(draft.nodes)) {
         const n = draft.nodes[id]!;
@@ -475,24 +463,42 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     nodeIds: readonly string[],
     positions?: Readonly<Record<string, FreeformPos>>,
     title = '备注',
-    color = ''
+    color = '',
+    opts?: CreateCommentOptions
   ): string | null {
     const targetCatId = categoryId || activeCategory().id;
     const catSnap = data.categories.find((c) => c.id === targetCatId);
     if (!catSnap) return null;
     const allowed = new Set(catSnap.rootIds);
     const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
-    if (validIds.length === 0) return null;
+    const dissolveSet = new Set(opts?.dissolveCommentIds ?? []);
+    const existingCm = new Set(catSnap.comments.map((c) => c.id));
+    const validChildren = Array.from(new Set(opts?.childCommentIds ?? [])).filter(
+      (cid) => existingCm.has(cid) && !dissolveSet.has(cid)
+    );
+    if (validIds.length === 0 && validChildren.length === 0) return null;
 
     const commentId = uid('cm');
-    const movingSet = new Set(validIds);
+    const movingNodes = new Set(validIds);
+    const movingChildren = new Set(validChildren);
+    let created = false;
+
     mutate((draft) => {
       const cat = draft.categories.find((c) => c.id === targetCatId);
       if (!cat) return;
       for (let i = cat.comments.length - 1; i >= 0; i--) {
         const cm = cat.comments[i]!;
-        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-        if (cm.nodeIds.length === 0) cat.comments.splice(i, 1);
+        if (dissolveSet.has(cm.id)) {
+          cat.comments.splice(i, 1);
+          continue;
+        }
+        cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+        if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+          cm.childCommentIds = cm.childCommentIds.filter(
+            (cid) => !movingChildren.has(cid) && !dissolveSet.has(cid)
+          );
+          if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+        }
       }
       if (positions) {
         for (const id of Object.keys(positions)) {
@@ -509,13 +515,28 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
         title: title.trim() || '备注',
         color,
         nodeIds: validIds,
+        ...(validChildren.length > 0 ? { childCommentIds: validChildren } : {}),
       });
+      if (opts?.parentCommentId) {
+        const parentCm = cat.comments.find((c) => c.id === opts.parentCommentId);
+        if (parentCm && parentCm.id !== commentId) {
+          if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+          if (!parentCm.childCommentIds.includes(commentId)) {
+            parentCm.childCommentIds.push(commentId);
+          }
+        }
+      }
+      cat.comments = sanitizeCommentsForest(cat.comments, allowed);
+      created = cat.comments.some((c) => c.id === commentId);
     });
-    selectedCommentId = commentId;
-    selectedNodeId = null;
-    selectedNodeIds = [];
-    emit();
-    return commentId;
+    if (created) {
+      selectedCommentIds = [commentId];
+      selectedCommentId = commentId;
+      selectedNodeId = null;
+      selectedNodeIds = [];
+      emit();
+    }
+    return created ? commentId : null;
   }
 
   function updateComment(
@@ -535,25 +556,122 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     return true;
   }
 
-  function dissolveComment(categoryId: string, commentId: string): boolean {
+  function dissolveComments(categoryId: string, commentIds: readonly string[]): boolean {
     const cat = data.categories.find((c) => c.id === categoryId);
-    if (!cat || !cat.comments.some((cm) => cm.id === commentId)) return false;
+    const uniqueTargets = Array.from(new Set(commentIds));
+    if (!cat || uniqueTargets.length === 0) return false;
+    if (!uniqueTargets.some((cid) => cat.comments.some((cm) => cm.id === cid))) return false;
     mutate((draft) => {
       const c = draft.categories.find((x) => x.id === categoryId);
       if (!c) return;
-      c.comments = c.comments.filter((cm) => cm.id !== commentId);
+      const targetSet = new Set(uniqueTargets);
+      const forest = analyzeCommentForest(c.comments);
+      for (const cid of forest.postOrderIds) {
+        if (!targetSet.has(cid)) continue;
+        const idx = c.comments.findIndex((x) => x.id === cid);
+        if (idx < 0) continue;
+        const cm = c.comments[idx]!;
+        const parentId = forest.parentOfComment.get(cid);
+        if (parentId) {
+          const parentCm = c.comments.find((x) => x.id === parentId);
+          if (parentCm) {
+            if (parentCm.childCommentIds) {
+              parentCm.childCommentIds = parentCm.childCommentIds.filter((x) => x !== cid);
+            }
+            for (const nid of cm.nodeIds) {
+              if (!parentCm.nodeIds.includes(nid)) parentCm.nodeIds.push(nid);
+            }
+            if (cm.childCommentIds && cm.childCommentIds.length > 0) {
+              if (!parentCm.childCommentIds) parentCm.childCommentIds = [];
+              for (const subId of cm.childCommentIds) {
+                if (!parentCm.childCommentIds.includes(subId)) parentCm.childCommentIds.push(subId);
+              }
+            }
+            if (parentCm.childCommentIds && parentCm.childCommentIds.length === 0) {
+              delete parentCm.childCommentIds;
+            }
+          }
+        }
+        c.comments.splice(idx, 1);
+      }
+      c.comments = sanitizeCommentsForest(c.comments, new Set(c.rootIds));
     });
     return true;
   }
 
+  function dissolveComment(categoryId: string, commentId: string): boolean {
+    return dissolveComments(categoryId, [commentId]);
+  }
+
   function deleteCommentWithNodes(categoryId: string, commentId: string): number {
     const cat = data.categories.find((c) => c.id === categoryId);
-    const cm = cat?.comments.find((x) => x.id === commentId);
-    if (!cm) return 0;
-    const memberIds = [...cm.nodeIds];
+    if (!cat) return 0;
+    const forest = analyzeCommentForest(cat.comments);
+    if (!forest.byId.has(commentId)) return 0;
+    const memberIds = forest.subtreeNodeIds.get(commentId) ?? [];
+    const subComments = forest.subtreeCommentIds.get(commentId) ?? [commentId];
     const removed = deleteNodes(memberIds);
-    dissolveComment(categoryId, commentId);
+    dissolveComments(categoryId, subComments);
     return removed;
+  }
+
+  function reparentItems(categoryId: string, opts: ReparentFreeformItemsOptions): boolean {
+    const catSnap = data.categories.find((c) => c.id === categoryId);
+    if (!catSnap) return false;
+    const allowed = new Set(catSnap.rootIds);
+    const validNodes = Array.from(new Set(opts.nodeIds ?? [])).filter((id) => allowed.has(id));
+    const forest = analyzeCommentForest(catSnap.comments);
+    const targetParentId = opts.targetParentCommentId ?? null;
+    if (targetParentId && !forest.byId.has(targetParentId)) return false;
+
+    const validComments = Array.from(new Set(opts.commentIds ?? [])).filter((cid) => {
+      if (!forest.byId.has(cid)) return false;
+      if (!targetParentId) return true;
+      const sub = forest.subtreeCommentIds.get(cid) ?? [cid];
+      return !sub.includes(targetParentId);
+    });
+    if (validNodes.length === 0 && validComments.length === 0) return false;
+
+    const movingNodes = new Set(validNodes);
+    const movingComments = new Set(validComments);
+    mutate((draft) => {
+      const c = draft.categories.find((x) => x.id === categoryId);
+      if (!c) return;
+      const targetCm = targetParentId ? c.comments.find((x) => x.id === targetParentId) ?? null : null;
+      for (const cm of c.comments) {
+        if (targetCm && cm.id === targetCm.id) continue;
+        if (movingNodes.size > 0) {
+          cm.nodeIds = cm.nodeIds.filter((id) => !movingNodes.has(id));
+        }
+        if (movingComments.size > 0 && cm.childCommentIds && cm.childCommentIds.length > 0) {
+          cm.childCommentIds = cm.childCommentIds.filter((cid) => !movingComments.has(cid));
+          if (cm.childCommentIds.length === 0) delete cm.childCommentIds;
+        }
+      }
+      if (targetCm) {
+        for (const nid of validNodes) {
+          if (!targetCm.nodeIds.includes(nid)) targetCm.nodeIds.push(nid);
+        }
+        if (validComments.length > 0) {
+          if (!targetCm.childCommentIds) targetCm.childCommentIds = [];
+          for (const cid of validComments) {
+            if (!targetCm.childCommentIds.includes(cid)) targetCm.childCommentIds.push(cid);
+          }
+        }
+      }
+      if (opts.positions) {
+        for (const id of Object.keys(opts.positions)) {
+          if (!hasOwn(opts.positions, id) || !allowed.has(id)) continue;
+          const p = opts.positions[id]!;
+          setOwn(c.positions, id, {
+            x: Math.max(0, Math.round(p.x)),
+            y: Math.max(0, Math.round(p.y)),
+          });
+        }
+      }
+      c.comments = sanitizeCommentsForest(c.comments, allowed);
+    });
+    return true;
   }
 
   function setCommentMembership(
@@ -561,30 +679,10 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     nodeIds: readonly string[],
     targetCommentId: string | null
   ): boolean {
-    const catSnap = data.categories.find((c) => c.id === categoryId);
-    if (!catSnap) return false;
-    const allowed = new Set(catSnap.rootIds);
-    const validIds = Array.from(new Set(nodeIds)).filter((id) => allowed.has(id));
-    if (validIds.length === 0) return false;
-    if (targetCommentId && !catSnap.comments.some((c) => c.id === targetCommentId)) return false;
-    const movingSet = new Set(validIds);
-    mutate((draft) => {
-      const c = draft.categories.find((x) => x.id === categoryId);
-      if (!c) return;
-      const targetCm = targetCommentId ? c.comments.find((x) => x.id === targetCommentId) : null;
-      for (let i = c.comments.length - 1; i >= 0; i--) {
-        const cm = c.comments[i]!;
-        if (targetCm && cm.id === targetCm.id) continue;
-        cm.nodeIds = cm.nodeIds.filter((id) => !movingSet.has(id));
-        if (cm.nodeIds.length === 0) c.comments.splice(i, 1);
-      }
-      if (targetCm) {
-        for (const id of validIds) {
-          if (!targetCm.nodeIds.includes(id)) targetCm.nodeIds.push(id);
-        }
-      }
+    return reparentItems(categoryId, {
+      nodeIds,
+      targetParentCommentId: targetCommentId,
     });
-    return true;
   }
 
   function setPositions(categoryId: string, positions: Readonly<Record<string, FreeformPos>>): boolean {
@@ -690,6 +788,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     selectedNodeId = newRootId;
     selectedNodeIds = [newRootId];
     selectedCommentId = null;
+    selectedCommentIds = [];
     return { rootId: newRootId, assetIdMap };
   }
 
@@ -706,11 +805,25 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     get selectedCommentId(): string | null {
       return selectedCommentId;
     },
-    select(nodeId: string | null, opts?: { additive?: boolean; range?: boolean }): void {
-      selectedCommentId = null;
+    get selectedCommentIds(): string[] {
+      return [...selectedCommentIds];
+    },
+    select(
+      nodeId: string | null,
+      opts?: { additive?: boolean; range?: boolean; keepComments?: boolean }
+    ): void {
+      const keepComments = Boolean(opts?.keepComments || opts?.additive || opts?.range);
+      if (!keepComments) {
+        selectedCommentId = null;
+        selectedCommentIds = [];
+      }
       if (!nodeId || !hasOwn(data.nodes, nodeId)) {
         selectedNodeId = null;
         selectedNodeIds = [];
+        if (!opts?.keepComments) {
+          selectedCommentId = null;
+          selectedCommentIds = [];
+        }
         emit();
         return;
       }
@@ -741,23 +854,53 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       }
       emit();
     },
-    selectNodes(ids: readonly string[], primaryId?: string | null): void {
-      selectedCommentId = null;
+    selectNodes(
+      ids: readonly string[],
+      primaryId?: string | null,
+      opts?: { keepComments?: boolean }
+    ): void {
+      if (!opts?.keepComments) {
+        selectedCommentId = null;
+        selectedCommentIds = [];
+      }
       const valid = Array.from(new Set(ids)).filter((id) => hasOwn(data.nodes, id));
       selectedNodeIds = valid;
       selectedNodeId =
         primaryId && valid.includes(primaryId) ? primaryId : (valid[0] ?? null);
       emit();
     },
-    selectComment(commentId: string | null): void {
+    selectComment(commentId: string | null, opts?: { additive?: boolean }): void {
       if (!commentId) {
         selectedCommentId = null;
+        selectedCommentIds = [];
         emit();
         return;
       }
       const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === commentId));
-      selectedCommentId = exists ? commentId : null;
-      if (selectedCommentId) {
+      if (!exists) return;
+      if (opts?.additive) {
+        if (selectedCommentIds.includes(commentId)) {
+          selectedCommentIds = selectedCommentIds.filter((id) => id !== commentId);
+        } else {
+          selectedCommentIds = [...selectedCommentIds, commentId];
+        }
+        selectedCommentId = selectedCommentIds[selectedCommentIds.length - 1] ?? null;
+      } else {
+        selectedCommentIds = [commentId];
+        selectedCommentId = commentId;
+        selectedNodeId = null;
+        selectedNodeIds = [];
+      }
+      emit();
+    },
+    selectComments(ids: readonly string[], opts?: { keepNodes?: boolean }): void {
+      const existing = new Set<string>();
+      for (const c of data.categories) {
+        for (const cm of c.comments) existing.add(cm.id);
+      }
+      selectedCommentIds = Array.from(new Set(ids)).filter((id) => existing.has(id));
+      selectedCommentId = selectedCommentIds[0] ?? null;
+      if (!opts?.keepNodes && selectedCommentIds.length > 0) {
         selectedNodeId = null;
         selectedNodeIds = [];
       }
@@ -779,7 +922,9 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     createComment,
     updateComment,
     dissolveComment,
+    dissolveComments,
     deleteCommentWithNodes,
+    reparentItems,
     setCommentMembership,
     addAsset,
     importSubtree,

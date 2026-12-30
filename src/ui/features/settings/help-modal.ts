@@ -164,7 +164,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
                 '子节点',
               ]),
             ]),
-            h('div', { class: 'help-map-unfiled' }, '自由画板（当前页 / 项目全局 / 跨项目资料库，点击底边胶囊展开或收起）'),
+            h('div', { class: 'help-map-unfiled' }, '自由画板（当前页 / 项目全局 / 跨项目资料库；支持多选嵌套备注组 C / Shift+C / Alt+C 与拖入拖出）'),
           ]),
           h('div', { class: 'help-map-panel' }, [
             h('div', { class: 'help-map-panel-title' }, [badge(4), '属性面板']),

@@ -65,12 +65,31 @@ export interface FreeformPos {
   y: number;
 }
 
-/** 自由画板 / 资料库中的蓝图备注组（将多个顶层画板节点聚拢并视为一组） */
+/** 自由画板 / 资料库中的蓝图备注组（将多个顶层画板节点或子备注组聚拢并视为一组） */
 export interface FreeformComment {
   id: string;
   title: string;
   color: string;
   nodeIds: string[];
+  /** 直接嵌套在该备注组内部的子备注组 ID（无环森林，每个子组至多一个父组） */
+  childCommentIds?: string[];
+}
+
+export interface CreateCommentOptions {
+  /** 直接嵌套进新备注组的子备注组 ID */
+  childCommentIds?: readonly string[];
+  /** 新备注组归属的父备注组 ID（null 表示画板顶层） */
+  parentCommentId?: string | null;
+  /** 合并重组时需要一并解散/移除的旧备注组 ID */
+  dissolveCommentIds?: readonly string[];
+}
+
+export interface ReparentFreeformItemsOptions {
+  nodeIds?: readonly string[];
+  commentIds?: readonly string[];
+  targetParentCommentId: string | null;
+  positions?: Readonly<Record<string, FreeformPos>>;
+  label?: string;
 }
 
 export interface Page {

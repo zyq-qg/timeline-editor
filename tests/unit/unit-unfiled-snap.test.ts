@@ -2,6 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GLOBAL_UNFILED_ID,
+  analyzeCommentForest,
+  computeAllCommentBounds,
   computeAutoTidyPositions,
   computeAutoTidyWithComments,
   computeCommentBounds,
@@ -12,6 +14,7 @@ import {
   mergeProjects,
   normalizeProject,
   searchNodes,
+  validateSameLevelSelection,
 } from '../../src/core/index.ts';
 import { sha256Hex } from '../../src/ui/features/settings/fonts-runtime.ts';
 
@@ -252,6 +255,124 @@ describe('unit-unfiled-snap: 异形卡片 6 轴智能对齐与项目全局游离
     assert.equal(events.length, 1);
     assert.equal(events[0]?.origin, 'io');
     assert.equal(events[0]?.transient, true);
+  });
+
+  it('嵌套蓝图备注组：森林规范化/判环、同级校验防跨组破坏、合并/外层套组/加入组、拖入拖出与解散提升', () => {
+    const s = createStore();
+    const pid = s.activePage().id;
+    const cid = s.unfiledId(pid);
+    const n1 = s.addUnfiled(pid, { x: 40, y: 80 })!;
+    const n2 = s.addUnfiled(pid, { x: 260, y: 80 })!;
+    const n3 = s.addUnfiled(pid, { x: 520, y: 80 })!;
+    const n4 = s.addUnfiled(pid, { x: 760, y: 80 })!;
+    const n5 = s.addUnfiled(pid, { x: 980, y: 80 })!;
+
+    const g1 = s.createUnfiledComment(cid, [n1, n2], undefined, '组一')!;
+    const g2 = s.createUnfiledComment(cid, [n3], undefined, '组二')!;
+    assert.ok(g1 && g2);
+
+    // 需求 6：跨组边界选中必须被严格拦截（组内节点 + 组外节点 / 组一内节点 + 组二内节点 / 组与自身子项）
+    const cross1 = validateSameLevelSelection(s.activePage().unfiledComments ?? [], [n1, n4], []);
+    assert.equal(cross1.ok, false);
+    if (!cross1.ok) assert.equal(cross1.reason, 'cross-boundary');
+
+    const cross2 = validateSameLevelSelection(s.activePage().unfiledComments ?? [], [n1, n3], []);
+    assert.equal(cross2.ok, false);
+
+    const cross3 = validateSameLevelSelection(s.activePage().unfiledComments ?? [], [n1], [g1]);
+    assert.equal(cross3.ok, false);
+
+    // 同级校验通过：多组 / 单组+自由节点 / 多组+自由节点
+    assert.equal(validateSameLevelSelection(s.activePage().unfiledComments ?? [], [], [g1, g2]).ok, true);
+    assert.equal(validateSameLevelSelection(s.activePage().unfiledComments ?? [], [n4, n5], [g1]).ok, true);
+    assert.equal(validateSameLevelSelection(s.activePage().unfiledComments ?? [], [n4], [g1, g2]).ok, true);
+
+    // 需求 1（外层套组）+ 嵌套几何：外框必须严格包裹内框且标题不重叠
+    const outer = s.createUnfiledComment(cid, [], undefined, '总纲', '', {
+      childCommentIds: [g1, g2],
+    })!;
+    assert.ok(outer);
+    const comments1 = s.activePage().unfiledComments ?? [];
+    const forest1 = analyzeCommentForest(comments1);
+    assert.equal(forest1.parentOfComment.get(g1), outer);
+    assert.equal(forest1.parentOfComment.get(g2), outer);
+    assert.equal(forest1.depthOfComment.get(outer), 0);
+    assert.equal(forest1.depthOfComment.get(g1), 1);
+    assert.deepEqual(forest1.subtreeNodeIds.get(outer)?.sort(), [n1, n2, n3].sort());
+
+    // 跨组边界也拦截“内层子组 g1 + 组外节点 n4”
+    const crossSub = validateSameLevelSelection(comments1, [n4], [g1]);
+    assert.equal(crossSub.ok, false);
+
+    // 计算嵌套外接框：outer 严格包裹 g1
+    const boxMap = new Map([
+      [n1, { id: n1, x: 100, y: 160, width: 180, height: 70 }],
+      [n2, { id: n2, x: 300, y: 160, width: 180, height: 70 }],
+      [n3, { id: n3, x: 540, y: 160, width: 180, height: 70 }],
+    ]);
+    const bMap = computeAllCommentBounds(boxMap, comments1, forest1);
+    const bOuter = bMap.get(outer)!;
+    const bG1 = bMap.get(g1)!;
+    assert.ok(bOuter.y + 30 < bG1.y, '外层组标题栏不得与内层子组标题栏重叠');
+    assert.ok(bOuter.x < bG1.x && bOuter.x + bOuter.width > bG1.x + bG1.width);
+
+    // 序列化往返 & 环路清洗
+    const serialized = JSON.parse(s.serialize());
+    const rt = normalizeProject(serialized).project;
+    const rtOuter = rt.pages[0]?.unfiledComments?.find((c) => c.id === outer);
+    assert.deepEqual(rtOuter?.childCommentIds, [g1, g2]);
+
+    // 故意制造环路 g1 -> outer，normalizeProject 必须剪除环路边保证无环且不崩溃
+    const cyclic = JSON.parse(s.serialize());
+    const cycG1 = cyclic.pages[0].unfiledComments.find((c: { id: string }) => c.id === g1);
+    cycG1.childCommentIds = [outer];
+    const cleanCyc = normalizeProject(cyclic).project;
+    const cleanG1 = cleanCyc.pages[0]?.unfiledComments?.find((c) => c.id === g1);
+    const cleanOuter = cleanCyc.pages[0]?.unfiledComments?.find((c) => c.id === outer);
+    assert.equal(
+      Boolean(cleanG1?.childCommentIds?.includes(outer) && cleanOuter?.childCommentIds?.includes(g1)),
+      false,
+      '环路边必须被自动剪除，不得出现互为父子'
+    );
+
+    // 需求 5（拖出子组）：将 g2 从 outer 中拖出到顶层
+    assert.equal(s.reparentUnfiledItems(cid, { commentIds: [g2], targetParentCommentId: null }), true);
+    const fAfterOut = analyzeCommentForest(s.activePage().unfiledComments ?? []);
+    assert.equal(fAfterOut.parentOfComment.get(g2), undefined);
+    assert.equal(fAfterOut.parentOfComment.get(g1), outer);
+
+    // 需求 4（拖入节点与拖入组）：将自由节点 n4 拖入 g2，再将 g2 拖回 outer
+    assert.equal(s.reparentUnfiledItems(cid, { nodeIds: [n4], targetParentCommentId: g2 }), true);
+    assert.equal(s.reparentUnfiledItems(cid, { commentIds: [g2], targetParentCommentId: outer }), true);
+    const fAfterIn = analyzeCommentForest(s.activePage().unfiledComments ?? []);
+    assert.equal(fAfterIn.parentOfNode.get(n4), g2);
+    assert.equal(fAfterIn.parentOfComment.get(g2), outer);
+
+    // 解散内层子组 g1：其节点 n1, n2 应平滑提升到外层组 outer，而非被踢出 outer
+    assert.equal(s.dissolveUnfiledComment(cid, g1), true);
+    const fAfterDissolveInner = analyzeCommentForest(s.activePage().unfiledComments ?? []);
+    assert.equal(fAfterDissolveInner.byId.has(g1), false);
+    assert.equal(fAfterDissolveInner.parentOfNode.get(n1), outer);
+    assert.equal(fAfterDissolveInner.parentOfNode.get(n2), outer);
+
+    // 需求 3（多组+自由节点重新组合并备注）：单步撤销还原
+    const mergedId = s.createUnfiledComment(cid, [n1, n2, n3, n4, n5], undefined, '合并新组', '', {
+      dissolveCommentIds: [outer, g2],
+    })!;
+    assert.ok(mergedId);
+    assert.equal(s.activePage().unfiledComments?.length, 1);
+    assert.equal(s.activePage().unfiledComments?.[0]?.nodeIds.length, 5);
+    s.undo();
+    assert.ok(s.activePage().unfiledComments?.some((c) => c.id === outer));
+    assert.ok(s.activePage().unfiledComments?.some((c) => c.id === g2));
+
+    // 嵌套自动整理不崩溃且保留全部 5 个节点坐标
+    const tidied = computeAutoTidyWithComments(
+      [n1, n2, n3, n4, n5].map((id) => ({ id, width: 180, height: 70 })),
+      s.activePage().unfiledComments ?? [],
+      900
+    );
+    assert.equal(Object.keys(tidied).length, 5);
   });
 
   it('sha256Hex：零依赖纯 TS SHA-256 严格匹配 FIPS 180-4 标准向量', () => {
