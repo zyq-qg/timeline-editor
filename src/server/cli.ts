@@ -22,7 +22,7 @@ export interface RegistryListItem {
 }
 
 export interface ParsedCliInvocation {
-  command: 'serve' | 'open' | 'list' | 'md2png' | 'md2pdf' | 'help' | 'version';
+  command: 'serve' | 'open' | 'list' | 'md2png' | 'md2pdf' | 'help' | 'version' | 'unknown';
   positionals: string[];
   port: number;
   host: string;
@@ -33,12 +33,14 @@ export interface ParsedCliInvocation {
   page: number;
   json: boolean;
   strictLocalToken: boolean;
+  error?: string;
 }
 
 /**
  * 解析命令行参数：
  * - 不传任何参数（直接调用 `timeline`）默认进入 `serve` 且自动打开浏览器（`openBrowser: true`）；
- * - 支持 `serve`、`open`、`list`、`md2png`、`md2pdf`、`help`、`version`。
+ * - 支持 `serve`、`open`、`list`、`md2png`、`md2pdf`、`help`、`version`；
+ * - 未知子命令或非法选项值设置 `error` 字段（由 main 打印错误并调用 help 后以退出码 2 退出）。
  */
 export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT): ParsedCliInvocation {
   const knownCommands = new Set(['serve', 'open', 'list', 'md2png', 'md2pdf', 'help', 'version']);
@@ -46,6 +48,7 @@ export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT
   let command: ParsedCliInvocation['command'] = 'serve';
   let startIndex = 0;
   const noArgs = argv.length === 0;
+  let error: string | undefined;
 
   if (first === '--help' || first === '-h') {
     command = 'help';
@@ -55,6 +58,10 @@ export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT
     startIndex = 1;
   } else if (first && knownCommands.has(first)) {
     command = first as ParsedCliInvocation['command'];
+    startIndex = 1;
+  } else if (first && !first.startsWith('-')) {
+    command = 'unknown';
+    error = `未知命令：${first}`;
     startIndex = 1;
   }
 
@@ -69,12 +76,58 @@ export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT
   let strictLocalToken = false;
   const positionals: string[] = [];
 
+  const takeValue = (opt: string, idx: number): { value: string | null; nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined || next.startsWith('-')) {
+      error = error ?? `选项 ${opt} 缺少参数值`;
+      return { value: null, nextIdx: idx };
+    }
+    return { value: next, nextIdx: idx + 1 };
+  };
+
+  const parsePort = (raw: string): void => {
+    if (!/^\d+$/.test(raw)) {
+      error = error ?? `无效端口：${raw}（应为 0~65535 的整数）`;
+      return;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 65535) {
+      error = error ?? `端口越界：${raw}（应为 0~65535 的整数）`;
+      return;
+    }
+    port = parsed;
+  };
+
+  const parseScale = (raw: string): void => {
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed) || parsed <= 0) {
+      error = error ?? `无效倍率：${raw}（应为大于 0 的数字）`;
+      return;
+    }
+    scale = parsed;
+  };
+
+  const parsePage = (raw: string): void => {
+    if (!/^\d+$/.test(raw)) {
+      error = error ?? `无效页码：${raw}（应为 >= 1 的整数）`;
+      return;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      error = error ?? `无效页码：${raw}（应为 >= 1 的整数）`;
+      return;
+    }
+    page = parsed;
+  };
+
   for (let i = startIndex; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') {
       command = 'help';
+      error = undefined;
     } else if (arg === '--version' || arg === '-v') {
       command = 'version';
+      error = undefined;
     } else if (arg === '--open') {
       openBrowser = true;
     } else if (arg === '--no-open') {
@@ -84,37 +137,45 @@ export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT
     } else if (arg === '--strict-local-token') {
       strictLocalToken = true;
     } else if (arg.startsWith('--port=')) {
-      const parsed = Number.parseInt(arg.slice('--port='.length), 10);
-      if (Number.isFinite(parsed) && parsed >= 0) port = parsed;
-    } else if (arg === '--port' && argv[i + 1]) {
-      const parsed = Number.parseInt(argv[++i]!, 10);
-      if (Number.isFinite(parsed) && parsed >= 0) port = parsed;
+      parsePort(arg.slice('--port='.length));
+    } else if (arg === '--port') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) parsePort(taken.value);
     } else if (arg.startsWith('--host=')) {
       host = arg.slice('--host='.length) || host;
-    } else if (arg === '--host' && argv[i + 1]) {
-      host = argv[++i]!;
+    } else if (arg === '--host') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) host = taken.value;
     } else if (arg.startsWith('--root=')) {
       rootDir = path.resolve(arg.slice('--root='.length));
-    } else if (arg === '--root' && argv[i + 1]) {
-      rootDir = path.resolve(argv[++i]!);
+    } else if (arg === '--root') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) rootDir = path.resolve(taken.value);
     } else if (arg.startsWith('--out=') || arg.startsWith('--output=')) {
       outputPath = arg.slice(arg.indexOf('=') + 1);
-    } else if ((arg === '-o' || arg === '--out' || arg === '--output') && argv[i + 1]) {
-      outputPath = argv[++i]!;
+    } else if (arg === '-o' || arg === '--out' || arg === '--output') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) outputPath = taken.value;
     } else if (arg.startsWith('--scale=')) {
-      const parsed = Number.parseFloat(arg.slice('--scale='.length));
-      if (Number.isFinite(parsed) && parsed > 0) scale = parsed;
-    } else if (arg === '--scale' && argv[i + 1]) {
-      const parsed = Number.parseFloat(argv[++i]!);
-      if (Number.isFinite(parsed) && parsed > 0) scale = parsed;
+      parseScale(arg.slice('--scale='.length));
+    } else if (arg === '--scale') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) parseScale(taken.value);
     } else if (arg.startsWith('--page=')) {
-      const parsed = Number.parseInt(arg.slice('--page='.length), 10);
-      if (Number.isFinite(parsed) && parsed >= 1) page = parsed;
-    } else if (arg === '--page' && argv[i + 1]) {
-      const parsed = Number.parseInt(argv[++i]!, 10);
-      if (Number.isFinite(parsed) && parsed >= 1) page = parsed;
+      parsePage(arg.slice('--page='.length));
+    } else if (arg === '--page') {
+      const taken = takeValue(arg, i);
+      i = taken.nextIdx;
+      if (taken.value !== null) parsePage(taken.value);
     } else if (!arg.startsWith('-')) {
       positionals.push(arg);
+    } else {
+      error = error ?? `未知选项：${arg}`;
     }
   }
 
@@ -130,6 +191,7 @@ export function parseCliArgs(argv: readonly string[], defaultRoot = DEFAULT_ROOT
     page,
     json,
     strictLocalToken,
+    ...(error ? { error } : {}),
   };
 }
 
@@ -182,10 +244,16 @@ export function resolveProjectTarget(
   }
 
   const lower = trimmed.toLowerCase();
+  const titleOf = (p: RegistryListItem): string =>
+    typeof p.title === 'string' ? p.title.toLowerCase() : '';
+  const folderOf = (p: RegistryListItem): string =>
+    typeof p.folderName === 'string' ? p.folderName.toLowerCase() : '';
+
   const exact = list.find(
     (p) =>
+      typeof p.diskPath === 'string' &&
       p.diskPath &&
-      (p.title.toLowerCase() === lower || p.folderName.toLowerCase() === lower)
+      (titleOf(p) === lower || folderOf(p) === lower)
   );
   if (exact?.diskPath && fs.existsSync(path.join(exact.diskPath, PROJECT_FILE_NAME))) {
     return path.resolve(exact.diskPath);
@@ -193,8 +261,9 @@ export function resolveProjectTarget(
 
   const fuzzy = list.find(
     (p) =>
+      typeof p.diskPath === 'string' &&
       p.diskPath &&
-      (p.title.toLowerCase().includes(lower) || p.folderName.toLowerCase().includes(lower))
+      (titleOf(p).includes(lower) || folderOf(p).includes(lower))
   );
   if (fuzzy?.diskPath && fs.existsSync(path.join(fuzzy.diskPath, PROJECT_FILE_NAME))) {
     return path.resolve(fuzzy.diskPath);
@@ -203,32 +272,28 @@ export function resolveProjectTarget(
   return null;
 }
 
-function readPackageVersion(rootDir: string): string {
+function readPackageVersion(): string {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    return pkg.version || '2.2.0';
+    const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '2.3.0';
   } catch {
-    return '2.2.0';
+    return '2.3.0';
   }
 }
 
 function openInSystemBrowser(url: string): void {
   try {
-    if (process.platform === 'win32') {
-      const child = spawn('cmd', ['/c', 'start', '', url], {
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.unref();
-    } else if (process.platform === 'darwin') {
-      const child = spawn('open', [url], { detached: true, stdio: 'ignore' });
-      child.unref();
-    } else {
-      const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
-      child.unref();
-    }
+    const child =
+      process.platform === 'win32'
+        ? spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' })
+        : process.platform === 'darwin'
+          ? spawn('open', [url], { detached: true, stdio: 'ignore' })
+          : spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {
+      /* 浏览器自动打开失败时不阻断服务启动 */
+    });
+    child.unref();
   } catch {
     /* 浏览器自动打开失败时不阻断服务启动 */
   }
@@ -245,18 +310,19 @@ function printHelp(version: string): void {
   timeline list [--json]                查看已登记的项目列表与草稿概况
   timeline md2png <输入> [-o 输出.png]   将 Markdown 文件/目录或项目文件夹转为高清大纲 PNG
   timeline md2pdf <输入> [-o 输出.pdf]   将 Markdown 文件/目录或项目文件夹转为 A4 文字流 PDF
-  timeline help                         显示此帮助信息
-  timeline --version                    显示当前版本号
+  timeline help | -h | --help           显示此帮助信息
+  timeline version | -v | --version     显示当前版本号
 
 常用选项：
-  --port=<端口>         指定服务端口（默认 3210）
-  --host=<地址>         指定监听网卡地址（默认 0.0.0.0）
-  --root=<目录>         指定应用根目录（默认程序所在目录）
-  --open / --no-open    控制启动服务后是否自动打开系统默认浏览器
-  -o, --out <路径>      指定 md2png / md2pdf 输出文件路径
-  --scale=<倍率>        指定 md2png 输出清晰度倍率（默认 2）
-  --page=<页码>         指定导出第几页（从 1 开始，默认 1）
-  --json                以 JSON 格式输出 timeline list 结果
+  --port=<端口> | --port <端口>         指定服务端口（0~65535，默认 3210）
+  --host=<地址> | --host <地址>         指定监听网卡地址（默认 0.0.0.0）
+  --root=<目录> | --root <目录>         指定应用根目录（默认程序所在目录）
+  --open / --no-open                    控制启动服务后是否自动打开系统默认浏览器
+  --strict-local-token                  本机访问同样要求口令鉴权
+  -o, --out, --output <路径>            指定 md2png / md2pdf 输出文件路径（亦支持 --out=<路径>）
+  --scale=<倍率>                        指定 md2png 输出清晰度倍率（默认 2）
+  --page=<页码>                         指定导出第几页（从 1 开始，默认 1）
+  --json                                以 JSON 格式输出 timeline list 结果
 
 快速示例：
   timeline
@@ -297,9 +363,10 @@ function runListCommand(rootDir: string, asJson: boolean): void {
   projects.forEach((p, idx) => {
     const exists = Boolean(p.diskPath && fs.existsSync(path.join(p.diskPath, PROJECT_FILE_NAME)));
     const status = exists ? '✓' : '缺失';
-    const time = (p.lastOpenedAt || p.updatedAt || '').slice(0, 16).replace('T', ' ');
+    const rawTime = p.lastOpenedAt || p.updatedAt;
+    const time = typeof rawTime === 'string' ? rawTime.slice(0, 16).replace('T', ' ') : '';
     console.log(
-      `  [${idx + 1}] ${p.title || p.folderName}  (${p.pageCount} 页 / ${p.nodeCount} 节点 · ${status})`
+      `  [${idx + 1}] ${p.title || p.folderName || '未命名项目'}  (${p.pageCount ?? 0} 页 / ${p.nodeCount ?? 0} 节点 · ${status})`
     );
     console.log(`      路径：${p.diskPath || p.folderName}${time ? `  · 最近：${time}` : ''}`);
   });
@@ -346,7 +413,14 @@ async function runServeOrOpen(parsed: ParsedCliInvocation, initialProjectPath?: 
 
 async function main(): Promise<void> {
   const parsed = parseCliArgs(process.argv.slice(2));
-  const version = readPackageVersion(parsed.rootDir);
+  const version = readPackageVersion();
+
+  if (parsed.error || parsed.command === 'unknown') {
+    console.error(`错误：${parsed.error ?? '未知命令'}`);
+    printHelp(version);
+    process.exitCode = 2;
+    return;
+  }
 
   if (parsed.command === 'help') {
     printHelp(version);

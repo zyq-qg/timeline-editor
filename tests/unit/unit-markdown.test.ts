@@ -350,7 +350,7 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
     ];
     assert.throws(
       () => inspectMarkdownZipEntries(entries),
-      /压缩包内存在路径冲突的重复文件/
+      /所选文件夹或归档内存在路径冲突的重复文件/
     );
   });
 });

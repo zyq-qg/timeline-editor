@@ -231,6 +231,7 @@ export function createPageTabs(
   }
 
   function render(): void {
+    const prevScrollLeft = tabsEl.scrollLeft;
     clearDragState();
     clear(tabsEl);
     labelByPageId.clear();
@@ -340,6 +341,8 @@ export function createPageTabs(
           // 忽略不支持 scrollIntoView 选项的环境
         }
       }
+    } else if (prevScrollLeft > 0) {
+      tabsEl.scrollLeft = prevScrollLeft;
     }
   }
 

@@ -28,9 +28,12 @@ const MIME_MAP: Record<string, string> = {
 const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'] as const;
 
 export function formatSize(bytes?: number | null): string {
-  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  const kb = n / 1024;
+  if (kb < 1023.95) return `${kb.toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export function formatTime(value: string | number | Date | null | undefined, withDate = false): string {
@@ -95,13 +98,28 @@ export function mediaKindOfFile(file: { name?: string; type?: string }): MediaKi
   return mediaKind(guessMime(file.name));
 }
 
+const RESERVED_WIN_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+function truncateCodePoints(str: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of str) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
 export function safeFileName(name?: string | null): string {
-  return (
-    String(name || '未命名')
-      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-      .replace(/^\.+|\.+$/g, '')
-      .slice(0, 80) || '未命名'
-  );
+  let s = String(name || '未命名')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/^[ .]+|[ .]+$/g, '');
+  if (!s) s = '未命名';
+  const dotIdx = s.indexOf('.');
+  const stem = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+  if (RESERVED_WIN_NAME.test(stem)) {
+    s = `_${s}`;
+  }
+  return truncateCodePoints(s, 80).replace(/[ .]+$/g, '') || '未命名';
 }
 
 /** 安全设置字典自有属性，兼容 Immer Draft 代理并防止普通对象上 __proto__ 触发原型链赋值 */

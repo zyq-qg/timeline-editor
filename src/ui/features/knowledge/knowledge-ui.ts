@@ -228,7 +228,13 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       for (const m of src.media) {
         const assetMeta = bundle.assets[m.asset];
         if (assetMeta) {
-          projectStore.addAsset({ id: m.asset, ...assetMeta }, targetId);
+          const added = projectStore.addAsset({ id: m.asset, ...assetMeta }, targetId);
+          if (added && m.caption) {
+            const targetNode = projectStore.findNode(targetId);
+            if (targetNode && targetNode.media.length > 0) {
+              projectStore.setMediaCaption(targetId, targetNode.media.length - 1, m.caption, 'action');
+            }
+          }
         }
       }
       for (const link of src.links) {
@@ -239,18 +245,34 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     };
 
     projectStore.batch('从资料库复制到项目', () => {
+      const nodeIdMap = new Map<string, string>();
+      const visited: Array<{ srcId: string; dstId: string }> = [];
       const stack: Array<{ srcId: string; dstId: string }> = [{ srcId: bundle.rootId, dstId: rootNewId }];
       const seen = new Set<string>();
       while (stack.length > 0) {
         const { srcId, dstId } = stack.pop()!;
         if (seen.has(srcId) || !hasOwn(bundle.nodes, srcId)) continue;
         seen.add(srcId);
+        nodeIdMap.set(srcId, dstId);
+        visited.push({ srcId, dstId });
         const src = bundle.nodes[srcId]!;
         applyNodeContent(dstId, src);
         for (const cid of src.children) {
           const childDstId = projectStore.addChild(dstId);
           if (childDstId) {
             stack.push({ srcId: cid, dstId: childDstId });
+          }
+        }
+      }
+      // 重建子树内部 node 互链
+      for (const { srcId, dstId } of visited) {
+        const src = bundle.nodes[srcId]!;
+        for (const link of src.links) {
+          if (link.type === 'node') {
+            const mappedTarget = nodeIdMap.get(link.target);
+            if (mappedTarget && mappedTarget !== dstId) {
+              projectStore.addLink(dstId, { ...link, target: mappedTarget });
+            }
           }
         }
       }

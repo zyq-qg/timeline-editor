@@ -1,4 +1,5 @@
 import type { FreeformComment, FreeformPos } from '../model/types.ts';
+import { setOwn } from '../utils/format.ts';
 
 export const COMMENT_PAD_X = 16;
 export const COMMENT_PAD_TOP = 40;
@@ -194,6 +195,12 @@ export function computeFreeformSnap(
       const midX = Math.max(mLeft, a.x, b.x) + 12;
       tryY(b.y + b.height + gapAB, b.y + b.height + gapAB / 2, midX - 10, midX + 10, 'gap');
       tryY(a.y - gapAB - mh, a.y - gapAB / 2, midX - 10, midX + 10, 'gap');
+      // 居中插入 a 和 b 之间（与 rowPeers 对称）
+      const avail = b.y - (a.y + a.height) - mh;
+      if (avail >= 8) {
+        const centeredY = a.y + a.height + avail / 2;
+        tryY(centeredY, centeredY + mh / 2, midX - 12, midX + 12, 'gap');
+      }
     }
   }
 
@@ -563,10 +570,10 @@ export function computeCommentGatherPositions(
   const out: Record<string, FreeformPos> = {};
   for (const b of sorted) {
     const rel = packed.offsets[b.id]!;
-    out[b.id] = {
+    setOwn(out, b.id, {
       x: Math.round(frameX + COMMENT_PAD_X + rel.x),
       y: Math.round(frameY + COMMENT_PAD_TOP + rel.y),
-    };
+    });
   }
   return out;
 }
@@ -637,7 +644,7 @@ export function computeMacroGatherPositions(opts: {
   const out: Record<string, FreeformPos> = {};
   for (const nid of opts.targetNodeIds) {
     const pos = gathered[`nd:${nid}`];
-    if (pos) out[nid] = pos;
+    if (pos) setOwn(out, nid, pos);
   }
   for (const cid of opts.targetCommentIds) {
     const oldBox = boundsMap.get(cid);
@@ -648,10 +655,10 @@ export function computeMacroGatherPositions(opts: {
     for (const leafId of forest.subtreeNodeIds.get(cid) ?? []) {
       const nb = opts.nodeBoxes.get(leafId);
       if (!nb) continue;
-      out[leafId] = {
+      setOwn(out, leafId, {
         x: Math.max(16, Math.round(nb.x + dx)),
         y: Math.max(16, Math.round(nb.y + dy)),
-      };
+      });
     }
   }
   return out;
@@ -670,7 +677,7 @@ export function computeAutoTidyWithComments(
   padding = 20
 ): Record<string, FreeformPos> {
   if (comments.length === 0) {
-    return computeAutoTidyPositions(cards, containerWidth, 20, padding);
+    return computeAutoTidyPositions(cards, containerWidth, gap, padding);
   }
   const cardById = new Map<string, { id: string; width: number; height: number }>();
   for (const c of cards) cardById.set(c.id, c);
@@ -802,16 +809,16 @@ export function computeAutoTidyWithComments(
   for (const b of topBlocks) {
     const bp = blockPos[b.id]!;
     if (b.kind === 'card') {
-      out[b.refId] = bp;
+      setOwn(out, b.refId, bp);
     } else {
       const pb = packedComments.get(b.refId);
       if (pb) {
         for (const leafId of Object.keys(pb.leafOffsets)) {
           const rel = pb.leafOffsets[leafId]!;
-          out[leafId] = {
+          setOwn(out, leafId, {
             x: Math.round(bp.x + rel.x),
             y: Math.round(bp.y + rel.y),
-          };
+          });
         }
       }
     }
@@ -840,7 +847,7 @@ export function computeAutoTidyPositions(
       cursorY += rowHeight + gap;
       rowHeight = 0;
     }
-    result[card.id] = { x: cursorX, y: cursorY };
+    setOwn(result, card.id, { x: cursorX, y: cursorY });
     cursorX += w + gap;
     if (h > rowHeight) rowHeight = h;
   }

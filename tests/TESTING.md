@@ -19,7 +19,7 @@
 | `e2e-panel-focus` | 浏览器 E2E | [e2e/e2e-panel-focus.ts](e2e/e2e-panel-focus.ts) | 四态属性面板、单卡局部重绘、焦点保持与折叠输入浮标 | `panel`, `repaint`, `focus`, `hint`, `perf` |
 | `e2e-a11y-search` | 浏览器 E2E | [e2e/e2e-a11y-search.ts](e2e/e2e-a11y-search.ts) | 键盘无障碍、同级挪动、快捷键作用域、居中聚焦与跨页搜索 | `a11y`, `sort`, `scope`, `search` |
 | `e2e-media-links` | 浏览器 E2E | [e2e/e2e-media-links.ts](e2e/e2e-media-links.ts) | 媒体双模式导入与重关联、灯箱/音视频预览与四类链接 | `import`, `player`, `links` |
-| `e2e-io` | 浏览器 E2E | [e2e/e2e-io.ts](e2e/e2e-io.ts) | 文件夹项目打开/保存/另存为、句柄读写、拖放与安全边界 | `picker`, `handle`, `saveas-embed`, `drop-protect`, `p1-safety` |
+| `e2e-io` | 浏览器 E2E | [e2e/e2e-io.ts](e2e/e2e-io.ts) | 文件夹项目打开/保存/另存为、注册表列表与安全边界 | `folder`, `registry`, `safety` |
 | `e2e-drafts-merge` | 浏览器 E2E | [e2e/e2e-drafts-merge.ts](e2e/e2e-drafts-merge.ts) | 双态草稿、启动恢复、三方冲突合并、写回备份与安全边界 | `lifecycle`, `list`, `startup`, `merge`, `backup`, `p1-safety` |
 | `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入与往返还原 | `export`, `precheck`, `import`, `roundtrip` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | 打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出 | `print`, `png` |
@@ -88,7 +88,7 @@ node tests/run-all.ts
 |---|---|---|
 | `src/core/constants.ts`, `src/core/index.ts` | `unit-core` | 视具体修改常量加跑对应 E2E |
 | `src/core/utils/id.ts`, `format.ts`, `color.ts`, `bus.ts` | `unit-core` | 改配色/格式化可加 `e2e-canvas --section=layout` |
-| `src/core/model/types.ts`, `tree.ts`, `schema.ts` | `unit-core` | 改校验/树结构建议加 `e2e-io --section=drop-protect` |
+| `src/core/model/types.ts`, `tree.ts`, `schema.ts` | `unit-core` | 改校验/树结构建议加 `e2e-io --section=safety` |
 | `src/core/ops/nodes.ts`, `pages-axes.ts`, `clipboard.ts` | `unit-core` | `e2e-editing --section=crud,multiselect,delete` |
 | `src/core/ops/links-assets.ts` | `unit-core` | `e2e-media-links --section=import,links` |
 | `src/core/store/store.ts` | `unit-core` | 改 undo/coalesce/delete 加 `e2e-editing`；改 viewState 加 `e2e-canvas --section=connectors` |
@@ -105,8 +105,8 @@ node tests/run-all.ts
 
 | 修改的源文件 | 必跑最小测试集 |
 |---|---|
-| `src/platform/fsio.ts` | `e2e-io`（`--section=picker,handle,saveas-embed,drop-protect`） |
-| `src/platform/project-registry.ts` | `e2e-io`（`--section=picker,handle`） |
+| `src/platform/fsio.ts` | `e2e-io`（`--section=folder,registry,safety`） |
+| `src/platform/project-registry.ts` | `e2e-io`（`--section=registry`） |
 | `src/platform/asset-handle-db.ts` | `e2e-media-links --section=import` + `e2e-io` |
 | `src/platform/draft-db.ts` | `e2e-drafts-merge --section=lifecycle,list,backup` |
 | `src/platform/knowledge-fs.ts` | `unit-core` + `e2e-canvas --section=unfiled` |
@@ -163,7 +163,7 @@ node tests/run-all.ts
 | 修改的源文件 | 必跑最小测试集 |
 |---|---|
 | `src/ui/features/install-features.ts` | 视接线点选择；全功能协调改动跑 `e2e-io,e2e-drafts-merge,e2e-settings-help` |
-| `src/ui/features/media/importer.ts` | `e2e-media-links --section=import` + `e2e-io --section=saveas-embed,drop-protect` |
+| `src/ui/features/media/importer.ts` | `e2e-media-links --section=import` + `e2e-io --section=folder,safety` |
 | `src/ui/features/media/player.ts` | `e2e-media-links --section=player` |
 | `src/ui/features/drafts/draft-session.ts` | `e2e-drafts-merge --section=lifecycle,startup` |
 | `src/ui/features/drafts/draft-list-modal.ts` | `e2e-drafts-merge --section=list,backup` |
@@ -175,7 +175,7 @@ node tests/run-all.ts
 | `src/ui/features/settings/fonts-runtime.ts` | `e2e-settings-help --section=fonts` + `e2e-print-png --section=png` |
 | `src/ui/features/settings/settings-modal.ts` | `e2e-settings-help --section=general,shortcuts,fonts` |
 | `src/ui/features/settings/help-modal.ts` | `e2e-settings-help --section=help` |
-| `src/ui/features/projects/*`（`project-list-modal.ts`） | `e2e-io --section=picker,handle` |
+| `src/ui/features/projects/*`（`project-list-modal.ts`） | `e2e-io --section=registry` |
 | `src/ui/features/knowledge/*`（`knowledge-ui.ts`） | `unit-core` + `e2e-canvas --section=unfiled` + `e2e-panel-focus` |
 | `src/ui/features/collab/*`（`collab-modal.ts`） | `e2e-lan-collab` |
 
@@ -200,7 +200,7 @@ node tests/run-all.ts
 
 ### 4.2 本机 Chrome / Edge 与沙箱限制说明
 
-- **浏览器自动探测顺序**（[harness/cdp.ts](harness/cdp.ts)）：优先读取环境变量 `CHROME_PATH`，未设置时依次检查 Windows/Linux/macOS 默认安装路径下的 Chrome 与 Edge。
+- **浏览器自动探测顺序**（[harness/cdp.ts](harness/cdp.ts)）：优先读取环境变量 `CHROME_PATH`，未设置时按平台检查默认安装路径（Windows：Chrome / Edge；Linux：Chrome / Chromium；macOS：Chrome）。
 - **单进程回退**：在受限用户账户下 Chrome 多进程可能崩在命名管道上，此时设置环境变量：
   ```powershell
   $env:TL_CHROME_SINGLE_PROCESS = '1'

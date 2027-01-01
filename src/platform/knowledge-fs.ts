@@ -180,6 +180,8 @@ export function createKnowledgeFs(opts: {
     if (root !== lastRootRef) {
       lastRootRef = root;
       writtenAssets.clear();
+      memJson = null;
+      memMeta = null;
     }
   }
 

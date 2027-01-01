@@ -67,9 +67,9 @@ export type ShortcutValidationResult =
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
   { id: 'project.new', group: 'global', label: '新建项目', desc: '新建一个空白项目', defaultKey: 'Ctrl+Shift+P' },
-  { id: 'project.open', group: 'global', label: '打开项目', desc: '选择本地 zip 项目打开', defaultKey: 'Ctrl+O' },
-  { id: 'project.save', group: 'global', label: '保存', desc: '写回当前本地项目文件；没有句柄时另存为', defaultKey: 'Ctrl+S' },
-  { id: 'project.saveAs', group: 'global', label: '另存为', desc: '选择新位置保存 zip 项目包', defaultKey: 'Ctrl+Shift+S' },
+  { id: 'project.open', group: 'global', label: '打开项目', desc: '选择本地项目文件夹打开', defaultKey: 'Ctrl+O' },
+  { id: 'project.save', group: 'global', label: '保存', desc: '写回当前本地项目文件夹；没有句柄时另存为', defaultKey: 'Ctrl+S' },
+  { id: 'project.saveAs', group: 'global', label: '另存为', desc: '选择新位置保存项目文件夹', defaultKey: 'Ctrl+Shift+S' },
   { id: 'drafts.open', group: 'global', label: '草稿列表', desc: '保存当前为草稿、恢复或删除草稿', defaultKey: 'Ctrl+Shift+D' },
   { id: 'search.open', group: 'global', label: '搜索节点', desc: '按标题、正文、时刻、链接文字搜索', defaultKey: 'Ctrl+K' },
   { id: 'canvas.focus', group: 'global', label: '聚焦选中项', desc: '将选中的节点或时间轴居中聚焦到画布中心', defaultKey: 'Ctrl+F' },
@@ -307,7 +307,7 @@ export function findShortcutConflict(
     if (bound && normalizeCombo(bound) === c) {
       return action.id;
     }
-    if (action.aliases) {
+    if (bound === action.defaultKey && action.aliases) {
       for (const alias of action.aliases) {
         if (normalizeCombo(alias) === c) {
           return action.id;

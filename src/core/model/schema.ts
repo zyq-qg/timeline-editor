@@ -225,7 +225,7 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
   }
   if (numVer < VERSION) {
     throw new Error(
-      `该项目为旧版格式（文件版本 ${numVer}），当前 v1.0 仅支持版本 ${VERSION}`
+      `该项目为旧版格式（文件版本 ${numVer}），当前程序仅支持文件格式版本 ${VERSION}`
     );
   }
   if (numVer > VERSION) {
@@ -261,6 +261,9 @@ export function normalizeProject(rawInput: unknown): NormalizeResult {
   if (isPlainObject(raw.assets)) {
     for (const id of Object.keys(raw.assets)) {
       if (!id) continue;
+      if (id === '__proto__') {
+        throw new Error('非法的素材标识符：__proto__');
+      }
       const item = raw.assets[id];
       if (!isPlainObject(item)) continue;
       const name = asString(item.name, id) || id;

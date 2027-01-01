@@ -294,6 +294,7 @@ export function encodeDestPath(path: string | null | undefined): string {
       if (seg === '.' || seg === '..') return seg;
       return seg
         .replace(/%/g, '%25')
+        .replace(/\\/g, '%5C')
         .replace(/[ ()<>#?\[\]`"]/g, (ch) => {
           return `%${(`0${ch.charCodeAt(0).toString(16).toUpperCase()}`).slice(-2)}`;
         });

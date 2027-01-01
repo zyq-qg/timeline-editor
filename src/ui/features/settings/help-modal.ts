@@ -141,7 +141,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
           h(
             'div',
             { class: 'help-map-topbtns' },
-            '文件（新建 / 打开 / 另存为 / 草稿 / Markdown / 打印视图）· 保存 · 撤销 / 重做 · 视图（方向 / 连接线 / 主题）· 缩放 · 收藏 · 搜索 · 设置 · 帮助'
+            '文件（新建 / 打开 / 另存为 / 自动保存 / 草稿 / Markdown / 打印视图）· 保存 · 撤销 / 重做 · 视图（方向 / 连接线 / 主题）· 缩放 / 适应窗口 · 收藏 · 搜索 · 协作 · 设置 · 帮助'
           ),
         ]),
         h('div', { class: 'help-map-tabs' }, [badge(2), '页面标签：页面一　页面二　＋']),
@@ -195,7 +195,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
       {
         n: 3,
         title: '画布',
-        text: '每条时间轴是一条主轴，支持三种视图：纵向（自上而下，支持 4 种连接线）、横向（自左向右上下交替展开，支持圆角/直角折线）与鱼骨图（60° 斜向分支上下交替展开，固定鱼骨斜折线）。可以拖拽排序 / 变成子节点，按 Ctrl+F 居中聚焦当前选中节点或时间轴，Alt+悬停出现新增加号，空白处右键有画布菜单。',
+        text: `每条时间轴是一条主轴，支持三种视图：纵向（自上而下，支持 4 种连接线）、横向（自左向右上下交替展开，支持圆角/直角折线）与鱼骨图（60° 斜向分支上下交替展开，固定鱼骨斜折线）。可以拖拽排序 / 变成子节点，按 ${kbdOf('canvas.focus')} 居中聚焦当前选中节点或时间轴，Alt+悬停出现新增加号，空白处右键有画布菜单。`,
       },
       {
         n: 4,
@@ -237,7 +237,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
         stepCard(
           1,
           '新建或打开项目',
-          '点顶栏「新建」开始空白项目，或点「打开」选择本地 zip 项目包。当前有未保存修改时会先询问是否放弃。'
+          '点顶栏「文件 → 新建项目」开始空白项目，或点「文件 → 打开本地项目…」选择项目文件夹（timeline.json + assets/）。当前有未保存修改时会先询问是否放弃。'
         ),
         stepCard(
           2,
@@ -257,12 +257,12 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
         stepCard(
           5,
           '保存或存草稿',
-          `顶栏「保存」写回本地 zip（${kbdOf('project.save')}），「另存为」换位置（${kbdOf('project.saveAs')}）；「草稿」把当前内容存进浏览器本地（${kbdOf('drafts.open')}），不打包、不下载。`
+          `顶栏「保存」写回当前项目文件夹（${kbdOf('project.save')}），「另存为」换新目录（${kbdOf('project.saveAs')}）；「文件 → 草稿」把当前内容存为草稿（${kbdOf('drafts.open')}）。`
         ),
         stepCard(
           6,
           '打印 / PNG / Markdown',
-          `点「打印视图」（${kbdOf('print.open')}）预览并打印 / 存为 PDF / 导出 PNG；点「Markdown」可导入导出 Markdown 或带媒体的 zip。`
+          `点「文件 → 打印视图 / 导出…」（${kbdOf('print.open')}）预览并打印 / 存为 PDF / 导出 PNG；点「文件 → Markdown 导入 / 导出…」可导入导出 .md 文件或含 assets/ 的 Markdown 文件夹。`
         ),
       ]),
       h('div', { class: 'help-tip' }, [
@@ -278,29 +278,29 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
       h(
         'p',
         { class: 'help-pane-lead' },
-        '草稿是浏览器本地的临时工作副本；zip 才是可以移动、分享的项目文件。'
+        '草稿是临时工作副本（离线绑定目录时同时落盘 drafts/ 与浏览器 IndexedDB；未绑定目录或局域网模式下仅存当前浏览器）；项目文件夹（timeline.json + assets/）才是可移动、分享的完整项目。'
       ),
       h('div', { class: 'help-cards' }, [
         infoCard(
           '双态草稿记录了什么',
-          '草稿区分「已保存 / 未保存修改」两种状态，只保存文字与结构（不含图片 / 视频 / 音频字节）。如果当前项目已经保存过本地 zip，还会记下本地文件句柄、文件名和当时的内容基准。'
+          '草稿区分「已保存 / 未保存修改」两种状态，只保存文字与结构（不含图片 / 视频 / 音频字节）。如果当前项目已经保存过本地项目文件夹，还会记下目录句柄、文件夹名和当时的内容基准。'
         ),
         infoCard(
           '本地句柄三方比较',
-          '打开带本地位置的草稿时，应用会读取本地 zip，与草稿、基准快照做三方比较：只有一边改过的字段和节点自动合并；两边改成不同值、一边删除一边修改、两边移到不同位置或排出不同顺序时，列出全部冲突。'
+          '打开带本地位置的草稿时，应用会读取本地 timeline.json，与草稿、基准快照做三方比较：只有一边改过的字段和节点自动合并；两边改成不同值、一边删除一边修改、两边移到不同位置或排出不同顺序时，列出全部冲突。'
         ),
         infoCard(
           '冲突逐项选择与覆盖',
-          '每项冲突都可以选择「本地」或「草稿」，也支持批量选择。你可以「合并并写回本地」，或二次确认后「用草稿完全覆盖本地」，也可「取消」保持不变。写回时会保留本地包中同 ID 的嵌入素材字节。'
+          '每项冲突都可以选择「本地」或「草稿」，也支持批量选择。你可以「合并并写回本地」，或二次确认后「用草稿完全覆盖本地」，也可「取消」保持不变。写回时会保留本地项目文件夹中同 ID 的嵌入素材字节。'
         ),
         infoCard(
           '写回前备份与一键撤销',
-          '每次写回前自动保留一份原本地 zip 与草稿状态（只留最新一份）。写回后的提示条可点「撤销写回」，草稿列表底部也有「恢复备份」入口；本地文件被移动、删除或损坏时，可重新选择或仅恢复草稿内容。'
+          '每次写回前自动保留一份原本地项目与草稿状态。写回后的提示条可点「撤销写回」，草稿列表底部也有「恢复备份」入口；本地文件夹被移动、删除或损坏时，可重新选择或仅恢复草稿内容。'
         ),
       ]),
       h('div', { class: 'help-tip' }, [
         h('strong', null, '注意：'),
-        '草稿存在当前浏览器里，不会跨设备同步；换电脑或清理浏览器数据前，请先保存 zip 项目包。',
+        '未绑定数据目录或局域网服务端模式下，草稿仅存在当前浏览器里；换电脑或清理浏览器数据前，请先保存项目文件夹。',
       ]),
     ]);
   }
@@ -311,29 +311,29 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
       h(
         'p',
         { class: 'help-pane-lead' },
-        '字体库与排版设置属于整个应用，所有项目共用，保存在应用根目录。'
+        '支持「共享字体库」（随数据目录共享）与「本机私有字体」（仅当前浏览器可用）两种模式。'
       ),
       h('div', { class: 'help-cards' }, [
         infoCard(
-          '全局字体库',
-          '到「设置 → 字体」上传 woff2 / woff / ttf / otf 字体文件，二进制保存在应用根目录 fonts/，清单与 SHA-256 哈希写入 settings.json。可修改显示名称或删除；相同内容的字体自动去重，损坏或不支持的文件不会被加入。'
+          '共享字体库',
+          '到「设置 → 字体」上传 woff2 / woff / ttf / otf 字体文件，二进制保存在数据目录 fonts/，清单与 SHA-256 哈希写入 settings.json（局域网协作下所有设备共享）。相同内容自动去重。'
+        ),
+        infoCard(
+          '本机私有字体',
+          '点击「选择本机字体」可将字体仅缓存在当前浏览器（IndexedDB + localStorage），无需绑定数据目录、也不会上传到服务端或写入主机 settings.json，适合临时设备或个人阅读偏好。'
         ),
         infoCard(
           '四角色独立排版',
-          '界面：顶栏、页面标签、属性面板、弹窗、菜单等；标题：节点标题、时间轴标题、打印标题；正文：节点正文；时刻：节点上的时刻标签。每个角色都能独立设置字体、字号、字重、行高，修改后立即生效。'
-        ),
-        infoCard(
-          '打印与 PNG 同步生效',
-          '内容角色同时作用于画布、打印 / PDF 和 PNG 导出。字体加载完成后卡片与连接线会自动重新测量；PNG 导出会直接使用对应角色字体并将自定义字体内嵌进图片，避免导出后字体走样。'
+          '界面、标题、正文、时刻四个角色都能独立设置字体、字号、字重、行高，修改后立即生效，并在画布、打印 / PDF 和 PNG 导出中同步应用。'
         ),
         infoCard(
           '换机安全回退',
-          '字体不写进项目 zip，换电脑或把项目分享给别人时，缺少或校验不符的字体会提示并安全回退到默认系统字体。删除正在使用的字体时，仅将该角色的字体族回退默认，字号、字重、行高完整保留。'
+          '字体不写进项目文件夹，换电脑或把项目分享给别人时，缺少或校验不符的字体会提示并安全回退到默认系统字体。删除使用中字体仅回退该角色字体族，保留字号、字重、行高。'
         ),
       ]),
       h('div', { class: 'help-tip' }, [
         h('strong', null, '提示：'),
-        '字体上传需要先绑定应用根目录并获得写入权限；请只上传你有权使用的字体文件。',
+        '上传共享字体需要先绑定数据目录并获得写入权限；本机私有字体免根目录权限。请只使用你有权使用的字体文件。',
       ]),
     ]);
   }
@@ -343,7 +343,11 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
     const bindings = currentBindings();
 
     const groups: readonly { id: 'global' | 'canvas'; title: string; hint: string }[] = [
-      { id: 'global', title: '全局命令', hint: '带 Ctrl / Alt，在输入框里也能用' },
+      {
+        id: 'global',
+        title: '全局命令',
+        hint: '12 项非编辑命令在输入框内也可用；6 项编辑命令让位原生文本编辑；弹窗/菜单打开时不响应',
+      },
       { id: 'canvas', title: '画布编辑命令', hint: '在画布上或选中节点时生效' },
     ];
 
@@ -496,6 +500,9 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
     if (shortcutBox) {
       clear(shortcutBox);
       shortcutBox.appendChild(buildShortcutBox());
+    }
+    if (activeTab === 'start' || activeTab === 'layout') {
+      selectTab(activeTab);
     }
   }
 

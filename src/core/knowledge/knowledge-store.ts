@@ -9,6 +9,7 @@ import type {
 } from '../model/types.ts';
 import { sanitizeCommentsForest } from '../model/schema.ts';
 import { analyzeCommentForest } from '../layout/snap-guides.ts';
+import { sanitizeWebTarget } from '../markdown/escape.ts';
 import { ext, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 
@@ -96,24 +97,64 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
         links: Array.isArray(n.links)
           ? n.links
               .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
-              .map((l) => ({
-                type: (l.type === 'web' || l.type === 'node' || l.type === 'axis' || l.type === 'file' ? l.type : 'web') as 'web' | 'node' | 'axis' | 'file',
-                target: typeof l.target === 'string' ? l.target : '',
-                label: typeof l.label === 'string' ? l.label : '',
-              }))
+              .map((l) => {
+                const rawType =
+                  l.type === 'web' || l.type === 'node' || l.type === 'axis' || l.type === 'file'
+                    ? l.type
+                    : 'web';
+                const rawTarget = typeof l.target === 'string' ? l.target : '';
+                const target =
+                  rawType === 'web' ? (sanitizeWebTarget(rawTarget) ?? '') : rawTarget;
+                return {
+                  type: rawType as 'web' | 'node' | 'axis' | 'file',
+                  target,
+                  label: typeof l.label === 'string' ? l.label : '',
+                };
+              })
               .filter((l) => l.target)
           : [],
         children: Array.isArray(n.children)
-          ? n.children.filter((cid): cid is string => typeof cid === 'string' && Boolean(cid))
+          ? Array.from(
+              new Set(
+                n.children.filter((cid): cid is string => typeof cid === 'string' && Boolean(cid))
+              )
+            )
           : [],
       });
     }
   }
 
-  // 清洗 children 引用
+  // 清洗 children 引用并显式栈去环（防止多节点环路）
+  const colorState = new Map<string, 1 | 2>();
   for (const id of Object.keys(nodes)) {
     const n = nodes[id]!;
-    n.children = n.children.filter((cid) => cid !== id && hasOwn(nodes, cid));
+    n.children = Array.from(new Set(n.children)).filter((cid) => cid !== id && hasOwn(nodes, cid));
+  }
+  for (const startId of Object.keys(nodes)) {
+    if (colorState.has(startId)) continue;
+    const stack: Array<{ id: string; nextIdx: number }> = [{ id: startId, nextIdx: 0 }];
+    colorState.set(startId, 1);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const cur = nodes[top.id];
+      if (!cur || top.nextIdx >= cur.children.length) {
+        colorState.set(top.id, 2);
+        stack.pop();
+        continue;
+      }
+      const cid = cur.children[top.nextIdx]!;
+      const st = colorState.get(cid);
+      if (st === 1) {
+        // 检测到回边（环），就地移除
+        cur.children.splice(top.nextIdx, 1);
+        continue;
+      }
+      top.nextIdx++;
+      if (!st && hasOwn(nodes, cid)) {
+        colorState.set(cid, 1);
+        stack.push({ id: cid, nextIdx: 0 });
+      }
+    }
   }
 
   const assets: Record<string, Asset> = {};
@@ -136,6 +177,7 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
   }
 
   const categories: KnowledgeCategory[] = [];
+  const claimedRootIds = new Set<string>();
   if (Array.isArray(obj.categories)) {
     const seenCat = new Set<string>();
     for (const rc of obj.categories) {
@@ -144,9 +186,15 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
       const cid = typeof c.id === 'string' && c.id.trim() ? c.id.trim() : uid('kc');
       if (seenCat.has(cid)) continue;
       seenCat.add(cid);
-      const rootIds = Array.isArray(c.rootIds)
+      const rawRoots = Array.isArray(c.rootIds)
         ? c.rootIds.filter((rid): rid is string => typeof rid === 'string' && hasOwn(nodes, rid))
         : [];
+      const rootIds: string[] = [];
+      for (const rid of rawRoots) {
+        if (claimedRootIds.has(rid)) continue;
+        claimedRootIds.add(rid);
+        rootIds.push(rid);
+      }
       const positions: Record<string, FreeformPos> = {};
       if (c.positions && typeof c.positions === 'object' && !Array.isArray(c.positions)) {
         const rp = c.positions as Record<string, unknown>;
@@ -156,7 +204,9 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
             p &&
             typeof p === 'object' &&
             typeof (p as Record<string, unknown>).x === 'number' &&
-            typeof (p as Record<string, unknown>).y === 'number'
+            typeof (p as Record<string, unknown>).y === 'number' &&
+            Number.isFinite((p as { x: number }).x) &&
+            Number.isFinite((p as { y: number }).y)
           ) {
             setOwn(positions, rid, {
               x: Math.max(0, Math.round((p as { x: number }).x)),
@@ -180,7 +230,22 @@ export function normalizeKnowledgeData(raw: unknown): KnowledgeData {
   }
 
   if (categories.length === 0) {
-    return createEmptyKnowledgeData();
+    const empty = createEmptyKnowledgeData();
+    const childSet = new Set<string>();
+    for (const id of Object.keys(nodes)) {
+      for (const cid of nodes[id]!.children) childSet.add(cid);
+    }
+    const orphanRoots = Object.keys(nodes).filter((id) => !childSet.has(id));
+    if (orphanRoots.length === 0 && Object.keys(assets).length === 0) {
+      return empty;
+    }
+    empty.categories[0]!.rootIds = orphanRoots;
+    return {
+      ...empty,
+      updatedAt: typeof obj.updatedAt === 'string' && obj.updatedAt ? obj.updatedAt : empty.updatedAt,
+      nodes,
+      assets,
+    };
   }
 
   const activeCategoryId =
@@ -286,6 +351,29 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     }
   }
 
+  function cleanNodesAndAssets(draft: Draft<KnowledgeData>): void {
+    const survivingNodes = new Set<string>(Object.keys(draft.nodes));
+    for (const cat of draft.categories) {
+      cat.rootIds = Array.from(new Set(cat.rootIds)).filter((rid) => survivingNodes.has(rid));
+      for (const pid of Object.keys(cat.positions)) {
+        if (!cat.rootIds.includes(pid)) delete cat.positions[pid];
+      }
+      cat.comments = sanitizeCommentsForest(cat.comments, new Set(cat.rootIds));
+    }
+    const usedAssets = new Set<string>();
+    for (const id of Object.keys(draft.nodes)) {
+      const n = draft.nodes[id]!;
+      n.children = Array.from(new Set(n.children)).filter((cid) => cid !== id && survivingNodes.has(cid));
+      n.links = n.links.filter((lk) => lk.type !== 'node' || survivingNodes.has(lk.target));
+      for (const m of n.media) {
+        if (m.asset) usedAssets.add(m.asset);
+      }
+    }
+    for (const aid of Object.keys(draft.assets)) {
+      if (!usedAssets.has(aid)) delete draft.assets[aid];
+    }
+  }
+
   function sanitizeSelection(): void {
     selectedNodeIds = selectedNodeIds.filter((id) => hasOwn(data.nodes, id));
     if (selectedNodeId && !hasOwn(data.nodes, selectedNodeId)) {
@@ -299,7 +387,9 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       for (const cm of c.comments) existingCm.add(cm.id);
     }
     selectedCommentIds = selectedCommentIds.filter((cid) => existingCm.has(cid));
-    selectedCommentId = selectedCommentIds[0] ?? null;
+    if (!selectedCommentId || !selectedCommentIds.includes(selectedCommentId)) {
+      selectedCommentId = selectedCommentIds[0] ?? null;
+    }
   }
 
   function mutate(recipe: (draft: Draft<KnowledgeData>) => void): void {
@@ -395,15 +485,20 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       if (selectedNodeId && dead.has(selectedNodeId)) {
         selectedNodeId = null;
       }
+      cleanNodesAndAssets(draft);
     });
     return true;
   }
 
   function addNode(categoryId?: string, pos?: FreeformPos): string {
+    if (categoryId && !data.categories.some((c) => c.id === categoryId)) {
+      return '';
+    }
     const targetCatId = categoryId || activeCategory().id;
     const id = uid('kn');
     mutate((draft) => {
-      const cat = draft.categories.find((c) => c.id === targetCatId) ?? draft.categories[0]!;
+      const cat = draft.categories.find((c) => c.id === targetCatId);
+      if (!cat) return;
       const newNode: TimelineNode = {
         id,
         title: '',
@@ -461,6 +556,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
         n.children = n.children.filter((cid) => !dead.has(cid));
       }
       for (const id of dead) delete draft.nodes[id];
+      cleanNodesAndAssets(draft);
     });
     return dead.size;
   }
@@ -705,6 +801,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       for (const id of Object.keys(positions)) {
         if (!hasOwn(positions, id) || !allowed.has(id)) continue;
         const p = positions[id]!;
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
         setOwn(cat.positions, id, {
           x: Math.max(0, Math.round(p.x)),
           y: Math.max(0, Math.round(p.y)),
@@ -736,6 +833,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     opts?: { forceEmbedAssetIds?: ReadonlySet<string> }
   ): { rootId: string; assetIdMap: Record<string, string> } | null {
     if (!hasOwn(sourceNodes, rootId)) return null;
+    if (categoryId && !data.categories.some((c) => c.id === categoryId)) return null;
     const targetCatId = categoryId || activeCategory().id;
     const order: string[] = [];
     const seen = new Set<string>();
@@ -784,7 +882,14 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
           time: src.time,
           color: src.color,
           media: newMedia,
-          links: src.links.filter((l) => l.type !== 'node' && l.type !== 'axis').map((l) => ({ ...l })),
+          links: src.links.flatMap((l) => {
+            if (l.type === 'node') {
+              const mapped = nodeIdMap.get(l.target);
+              return mapped ? [{ ...l, target: mapped }] : [];
+            }
+            if (l.type === 'axis') return [];
+            return [{ ...l }];
+          }),
           children: src.children.map((cid) => nodeIdMap.get(cid)).filter((v): v is string => Boolean(v)),
         });
       }

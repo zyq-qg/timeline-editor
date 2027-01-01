@@ -191,7 +191,8 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
       {
         label: '存入资料库',
         onClick: () => {
-          for (const id of ids) deps.saveNodeToKnowledge?.(id);
+          const tops = store.topmost(ids);
+          for (const id of tops) deps.saveNodeToKnowledge?.(id);
         },
       },
       { separator: true },

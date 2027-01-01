@@ -84,8 +84,15 @@ export function safeMdName(name: string | null | undefined, fallback = '未命�
     .replace(/\s+/g, ' ')
     .replace(/^[ .]+|[ .]+$/g, '');
   if (!s) s = fb;
-  if (RESERVED_WIN.test(s)) s = `_${s}`;
-  return s.slice(0, MAX_SAFE_NAME_LEN).replace(/[ .]+$/g, '') || fb;
+  const dotIdx = s.indexOf('.');
+  const stem = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+  if (RESERVED_WIN.test(stem)) s = `_${s}`;
+  let out = '';
+  for (const ch of s) {
+    if (out.length + ch.length > MAX_SAFE_NAME_LEN) break;
+    out += ch;
+  }
+  return out.replace(/[ .]+$/g, '') || fb;
 }
 
 /**

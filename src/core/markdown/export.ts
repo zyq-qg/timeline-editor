@@ -10,9 +10,11 @@ import {
   escapeHeadingTitle,
   escapeLinkText,
   escapeMarkdownBody,
+  escapePlainLine,
   formatBrokenLinkReason,
   formatBrokenLinkText,
   isAbsoluteLocalPath,
+  isMarkdownName,
   normalizeWebTarget,
   relativePath,
   renderDowngradedTitle,
@@ -53,7 +55,7 @@ export interface MarkdownExportLinkWarning {
 export type MarkdownExportWarning = MarkdownExportLinkWarning | string;
 
 export interface MarkdownExportOptions {
-  /** 显式以整页勾选的页面 ID（仅用于让单轴页面按 page 形态打包为 `<页>.zip`） */
+  /** 显式以整页勾选的页面 ID（仅用于让单轴页面按 page 形态输出为目录 `<页>/`） */
   explicitPageIds?: readonly string[];
 }
 
@@ -290,6 +292,37 @@ function describeNode(project: Project, nodeId: string): DescribedNode {
       for (let k = n.children.length - 1; k >= 0; k--) {
         const cid = n.children[k];
         if (cid) uStack.push(cid);
+      }
+    }
+  }
+
+  if (Array.isArray(project.globalUnfiled)) {
+    const gStack: string[] = [];
+    for (let i = project.globalUnfiled.length - 1; i >= 0; i--) {
+      const rid = project.globalUnfiled[i];
+      if (rid) gStack.push(rid);
+    }
+    const gSeen = new Set<string>();
+    let gSteps = 0;
+    while (gStack.length > 0 && gSteps++ < MAX_TRAVERSAL_STEPS) {
+      const id = gStack.pop()!;
+      if (gSeen.has(id)) continue;
+      gSeen.add(id);
+      if (id === nodeId) {
+        return {
+          title: targetNode.title || '未命名节点',
+          axisTitle: '',
+          pageTitle: '项目全局自由画板',
+          axisId: null,
+          pageId: null,
+          unfiled: true,
+        };
+      }
+      const n = hasOwn(project.nodes, id) ? project.nodes[id] : undefined;
+      if (!n) continue;
+      for (let k = n.children.length - 1; k >= 0; k--) {
+        const cid = n.children[k];
+        if (cid) gStack.push(cid);
       }
     }
   }
@@ -571,7 +604,9 @@ function renderLink(
   if (link.type === 'file') {
     const fileDest = isAbsoluteLocalPath(link.target)
       ? toFileUrl(link.target)
-      : encodeDestPath(link.target);
+      : isMarkdownName(link.target)
+        ? `${encodeDestPath(link.target)}?tl-file=1`
+        : encodeDestPath(link.target);
     return { invalid: false, markdown: `[${escapedLabel}](${fileDest})` };
   }
   if (link.type === 'axis') {
@@ -708,17 +743,23 @@ function serializeAxisMd(
         bytes,
       });
 
+      const guessed = guessMime(fname);
+      const mimeMeta = asset.mime && asset.mime !== guessed ? `tl-mime=${encodeURIComponent(asset.mime)}` : '';
+      const frag = (extra: string): string => {
+        const parts = [mimeMeta, extra].filter(Boolean);
+        return parts.length > 0 ? `#${parts.join('&')}` : '';
+      };
       const rel = `assets/${encodeDestPath(fname)}`;
-      const kind = mediaKind(asset.mime || guessMime(asset.name));
+      const kind = mediaKind(asset.mime || guessed);
       const escCaption = escapeLinkText(caption);
       if (kind === 'image') {
-        out.push(`![${escCaption}](${rel})`);
+        out.push(`![${escCaption}](${rel}${frag('')})`);
       } else if (kind === 'video') {
-        out.push(`[${caption ? `视频：${escCaption}` : '视频'}](${rel})`);
+        out.push(`[${caption ? `视频：${escCaption}` : '视频'}](${rel}${frag('')})`);
       } else if (kind === 'audio') {
-        out.push(`[${caption ? `音频：${escCaption}` : '音频'}](${rel})`);
+        out.push(`[${caption ? `音频：${escCaption}` : '音频'}](${rel}${frag('')})`);
       } else {
-        out.push(`[${escCaption || escapeLinkText(asset.name)}](${rel})`);
+        out.push(`[${escCaption || escapeLinkText(asset.name)}](${rel}${frag(caption === '' ? 'tl-empty-cap=1' : '')})`);
       }
     }
     return out;
@@ -756,7 +797,11 @@ function serializeAxisMd(
       const downLinks: string[] = [];
       for (const link of node.links) {
         const r = renderLink(project, link, axisRef, prepared);
-        downLinks.push(r.invalid ? (r.text ?? '') : `- ${r.markdown ?? ''}`);
+        downLinks.push(
+          r.invalid
+            ? escapePlainLine(String(r.text ?? '').replace(/\r?\n/g, ' '))
+            : `- ${r.markdown ?? ''}`
+        );
       }
       if (downLinks.length > 0) {
         parts.push(downLinks.join('\n'));
@@ -781,8 +826,11 @@ function serializeAxisMd(
       const invalidLinks: string[] = [];
       for (const link of node.links) {
         const r = renderLink(project, link, axisRef, prepared);
-        if (r.invalid) invalidLinks.push(r.text ?? '');
-        else validLinks.push(`- ${r.markdown ?? ''}`);
+        if (r.invalid) {
+          invalidLinks.push(escapePlainLine(String(r.text ?? '').replace(/\r?\n/g, ' ')));
+        } else {
+          validLinks.push(`- ${r.markdown ?? ''}`);
+        }
       }
       if (validLinks.length > 0) {
         pushBlock(`${LINK_LABEL}\n\n${validLinks.join('\n')}`);
@@ -869,9 +917,9 @@ export function expandExportSelectionForLinks(
 /**
  * 构建 Markdown 导出结果，按勾选范围自动判定 4 种输出形态：
  * 1. 单轴无媒体 → `{ kind: 'md', fileName: '<轴>.md', text }`
- * 2. 单轴有媒体 → `{ kind: 'zip', fileName: '<轴>.zip', entries }`（根目录 `<轴>.md` + `assets/`）
- * 3. 单页/同页多轴 → `{ kind: 'zip', fileName: '<页面>.zip', entries }`（`<页>/<轴>.md` + `<页>/assets/`）
- * 4. 跨页多选 → `{ kind: 'zip', fileName: '<项目>.zip', entries }`（`<项目>/<页>/<轴>.md` + 各页 `assets/`）
+ * 2. 单轴有媒体 → `{ kind: 'folder', folderName: '<轴>', entries }`（根目录 `<轴>.md` + `assets/`）
+ * 3. 单页/同页多轴 → `{ kind: 'folder', folderName: '<页面>', entries }`（`<页>/<轴>.md` + `<页>/assets/`）
+ * 4. 跨页多选 → `{ kind: 'folder', folderName: '<项目>', entries }`（`<项目>/<页>/<轴>.md` + 各页 `assets/`）
  */
 export function buildMarkdownExport(
   project: Project,
@@ -925,6 +973,11 @@ export function buildMarkdownExport(
         `页面《${pageRef.title}》有 ${unfiledCount} 个未归类节点，不属于任何时间轴，未导出`
       );
     }
+  }
+
+  const globalUnfiledCount = Array.isArray(project.globalUnfiled) ? project.globalUnfiled.length : 0;
+  if (globalUnfiledCount > 0) {
+    notes.push(`项目全局自由画板有 ${globalUnfiledCount} 个节点，不属于任何时间轴，未导出`);
   }
 
   const downgradedCount = prepared.warnings.length;

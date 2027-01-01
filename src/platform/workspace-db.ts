@@ -166,7 +166,7 @@ async function kvGet(key: string): Promise<unknown> {
         const entry = req.result as StoredKvEntry | undefined;
         result = entry ? entry.value : null;
       };
-      tx.oncomplete = () => resolve(result);
+      tx.oncomplete = () => resolve(result ?? (memWorkspace.has(key) ? memWorkspace.get(key) : null));
       tx.onerror = () => reject(tx.error ?? new Error('读取工作空间缓存失败'));
     });
   } catch {
@@ -175,6 +175,8 @@ async function kvGet(key: string): Promise<unknown> {
 }
 
 async function kvSet(key: string, value: unknown): Promise<boolean> {
+  const prevExists = memWorkspace.has(key);
+  const prevValue = memWorkspace.get(key);
   memWorkspace.set(key, value);
   try {
     const db = await openWorkspaceDb();
@@ -193,6 +195,8 @@ async function kvSet(key: string, value: unknown): Promise<boolean> {
       tx.onabort = () => reject(tx.error ?? new Error('写入工作空间缓存被中断'));
     });
   } catch {
+    if (prevExists) memWorkspace.set(key, prevValue);
+    else memWorkspace.delete(key);
     return false;
   }
 }

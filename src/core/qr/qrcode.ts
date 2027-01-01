@@ -307,8 +307,11 @@ export function encodeQrMatrix(text: string): QrMatrix {
   return modules;
 }
 
-/** 渲染终端 UTF-8 半高块二维码（默认 4 模块 ISO 标准静区） */
-export function renderQrTerminal(text: string, margin = 4): string {
+/**
+ * 渲染终端 UTF-8 半高块二维码（默认 4 模块 ISO 标准静区）。
+ * 默认按深色背景（黑底白字）终端输出；浅色背景终端可传 `invert = true`。
+ */
+export function renderQrTerminal(text: string, margin = 4, invert = false): string {
   const mat = encodeQrMatrix(text);
   const size = mat.length;
   const full = size + margin * 2;
@@ -322,8 +325,12 @@ export function renderQrTerminal(text: string, margin = 4): string {
   for (let r = 0; r < full; r += 2) {
     let line = '';
     for (let c = 0; c < full; c++) {
-      const top = at(r, c);
-      const bottom = r + 1 < full ? at(r + 1, c) : false;
+      const top = invert ? !at(r, c) : at(r, c);
+      const bottom = invert
+        ? !(r + 1 < full ? at(r + 1, c) : false)
+        : r + 1 < full
+          ? at(r + 1, c)
+          : false;
       if (top && bottom) line += ' ';
       else if (top && !bottom) line += '▄';
       else if (!top && bottom) line += '▀';

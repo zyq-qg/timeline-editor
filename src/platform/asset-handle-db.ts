@@ -9,6 +9,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'handles';
 
 const memHandles = new Map<string, FileSystemFileHandle>();
+const deletedIds = new Set<string>();
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function hasIndexedDb(): boolean {
@@ -67,6 +68,7 @@ export async function saveAssetHandle(
   handle: FileSystemFileHandle
 ): Promise<boolean> {
   if (!assetId || !handle) return false;
+  deletedIds.delete(assetId);
   memHandles.set(assetId, handle);
   if (!hasIndexedDb()) return true;
   try {
@@ -86,7 +88,7 @@ export async function saveAssetHandle(
 export async function getAssetHandle(
   assetId: string
 ): Promise<FileSystemFileHandle | null> {
-  if (!assetId) return null;
+  if (!assetId || deletedIds.has(assetId)) return null;
   const cached = memHandles.get(assetId);
   if (cached) return cached;
   if (!hasIndexedDb()) return null;
@@ -112,6 +114,7 @@ export async function getAssetHandle(
 export async function removeAssetHandle(assetId: string): Promise<boolean> {
   if (!assetId) return false;
   memHandles.delete(assetId);
+  deletedIds.add(assetId);
   if (!hasIndexedDb()) return true;
   try {
     const db = await openDb();
@@ -125,6 +128,11 @@ export async function removeAssetHandle(assetId: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export function clearAssetHandleMemoryCache(): void {
+  memHandles.clear();
+  deletedIds.clear();
 }
 
 export async function clearAssetHandles(): Promise<void> {

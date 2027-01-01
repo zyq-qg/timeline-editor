@@ -604,7 +604,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           h(
             'p',
             { class: 'dialog-hint' },
-            '草稿只存了文字和结构，图片 / 视频需要重新关联。'
+            '草稿只存了文字和结构；若原项目文件夹当前无法读取，部分图片 / 视频可能需要重新关联。'
           ),
           others > 0
             ? h(

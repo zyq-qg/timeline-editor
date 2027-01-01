@@ -286,7 +286,7 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
   /* ------------------------------------------------------------------ */
 
   async function openEntryModal(): Promise<void> {
-    const choice = await dialog.open<'import' | 'export' | null>({
+    const choice = await dialog.open<'import' | 'import-dir' | 'export' | null>({
       title: 'Markdown',
       content: [
         h(
@@ -298,14 +298,15 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
           'p',
           { class: 'dialog-hint' },
           joinLines([
-            '导出：单条时间轴导出为一个 md（有媒体时打包成 zip）；整页或多条时间轴导出为文件夹结构的 zip。',
-            '导入：支持 .md 文件和本工具导出的 .zip。',
+            '导出：单条时间轴导出为一个 md（有媒体时输出为含 assets/ 的文件夹）；整页或多条时间轴输出为分层目录结构。',
+            '导入：支持选择 .md 文件，或直接导入本工具导出的 Markdown 文件夹（保留媒体与内部链接）。',
           ])
         ),
       ],
       actions: [
         { label: '取消', value: null },
         { label: '导入 Markdown', value: 'import' },
+        { label: '导入 Markdown 文件夹', value: 'import-dir' },
         { label: '导出 Markdown', value: 'export', primary: true },
       ],
       dismissValue: null,
@@ -316,6 +317,12 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
         await openImportFlow();
       } catch (err) {
         await dialog.alert({ title: '导入 Markdown 失败', message: errorMessage(err) });
+      }
+    } else if (choice === 'import-dir') {
+      try {
+        await openImportDirectoryFlow();
+      } catch (err) {
+        await dialog.alert({ title: '导入 Markdown 文件夹失败', message: errorMessage(err) });
       }
     } else if (choice === 'export') {
       try {
@@ -419,7 +426,9 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
             }
             const allSelected =
               page.axes.length > 0 && page.axes.every((a) => axisSet.has(a.id));
-            if (!allSelected) {
+            if (allSelected) {
+              explicitSet.add(page.id);
+            } else {
               explicitSet.delete(page.id);
             }
             syncPage();
@@ -463,8 +472,8 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
         'p',
         { class: 'dialog-hint' },
         joinLines([
-          '只勾一条时间轴：导出单个 md；这条时间轴有媒体时改为下载 zip（根目录是 md 和 assets/）。',
-          '勾选整页或同页多条时间轴：下载页面文件夹结构的 zip；勾选多个页面：最外层再加一个项目文件夹。',
+          '只勾一条时间轴：导出单个 md；这条时间轴有媒体时改为输出到文件夹（根目录是 md 和 assets/）。',
+          '勾选整页或同页多条时间轴：输出为页面文件夹结构；勾选多个页面：最外层再加一个项目文件夹。',
         ])
       )
     );
@@ -549,8 +558,10 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
     let selectedAxisIds = [...initial.axisIds];
     const explicitPageIds = [...initial.explicitPageIds];
     let rounds = 0;
+    let converged = false;
 
-    while (rounds++ <= MAX_PRECHECK_ROUNDS) {
+    while (rounds < MAX_PRECHECK_ROUNDS) {
+      rounds++;
       let precheck;
       try {
         precheck = precheckMarkdownExport(project, selectedAxisIds, { explicitPageIds });
@@ -560,6 +571,7 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
       }
 
       if (precheck.warnings.length === 0) {
+        converged = true;
         break;
       }
 
@@ -574,10 +586,11 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
         selectedAxisIds = [...selectedAxisIds, ...expandable];
         continue;
       }
+      converged = true;
       break;
     }
 
-    if (rounds > MAX_PRECHECK_ROUNDS) {
+    if (!converged) {
       await dialog.alert({ title: '导出失败', message: '链接关系过于复杂，无法完成预检' });
       return null;
     }
@@ -606,15 +619,30 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
           for (const entry of result.entries) {
             await writeFileAtRelPath(pickedDir, entry.name, entry.bytes);
           }
-          outputLabel = `已导出到文件夹 ${pickedDir.name}/${result.folderName}`;
-        } else {
-          // 回退：逐个下载 Markdown 文件
-          const mdEntries = result.entries.filter((e) => /\.md$/i.test(e.name));
-          for (const entry of mdEntries) {
-            const base = entry.name.split('/').pop() || entry.name;
-            downloadBytes(entry.bytes, base, 'text/markdown;charset=utf-8');
+          if (result.level === 'timeline') {
+            const mdEntry = result.entries.find((e) => /\.md$/i.test(e.name));
+            outputLabel = mdEntry
+              ? `已导出到文件夹 ${pickedDir.name}/${mdEntry.name}（含 assets/）`
+              : `已导出到文件夹 ${pickedDir.name}`;
+          } else {
+            outputLabel = `已导出到文件夹 ${pickedDir.name}/${result.folderName}`;
           }
-          outputLabel = `当前浏览器不支持文件夹导出，已逐个下载 ${mdEntries.length} 个 .md 文件`;
+        } else {
+          // 回退：逐个下载全部条目（含 .md 与媒体文件），避免静默丢失素材
+          let mdCount = 0;
+          let mediaCount = 0;
+          for (const entry of result.entries) {
+            const base = entry.name.split('/').pop() || entry.name;
+            const isMd = /\.md$/i.test(entry.name);
+            const mime = isMd ? 'text/markdown;charset=utf-8' : guessMime(base);
+            downloadBytes(entry.bytes, base, mime);
+            if (isMd) mdCount++;
+            else mediaCount++;
+          }
+          outputLabel =
+            mediaCount > 0
+              ? `当前浏览器不支持文件夹导出，已逐个下载 ${mdCount} 个 .md 文件及 ${mediaCount} 个媒体文件（请将媒体文件放入同级 assets/ 目录）`
+              : `当前浏览器不支持文件夹导出，已逐个下载 ${mdCount} 个 .md 文件`;
         }
       } else {
         const mdBytes = new TextEncoder().encode(result.text);

@@ -14,7 +14,7 @@ const LOCAL_FILE_EXTENSIONS = new Set([
   'mp4', 'webm', 'mov', 'mkv', 'avi', 'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac',
   'zip', 'rar', '7z', 'tar', 'gz',
   'ts', 'js', 'tsx', 'jsx', 'py', 'rs', 'go', 'java', 'c', 'cpp', 'h',
-  'css', 'scss', 'less', 'xml', 'sql', 'exe', 'dll', 'bat', 'ps1',
+  'css', 'scss', 'less', 'xml', 'sql', 'html', 'htm', 'exe', 'dll', 'bat', 'ps1',
 ]);
 
 export interface OutlineRow {
@@ -219,9 +219,13 @@ export function applyParsedOutlineToStore(
     return { rootNodeId: null, createdIds: [], count: 0 };
   }
 
+  const normalizedItems = items.map((item) => ({
+    title: item.title,
+    depth: Number.isFinite(item.depth) ? Math.max(0, Math.floor(item.depth)) : 0,
+  }));
+  const tree = buildOutlineTree(normalizedItems);
   let effectiveRootId: string | null = targetParentId;
   const createdIds: string[] = [];
-  const stack: string[] = [];
 
   store.batch('粘贴大纲', () => {
     if (effectiveRootId === null) {
@@ -230,17 +234,19 @@ export function applyParsedOutlineToStore(
     }
     if (!effectiveRootId) return;
 
-    const hostId = effectiveRootId;
-    for (const item of items) {
-      const depth = Math.max(0, Math.floor(item.depth));
-      stack.length = Math.min(stack.length, depth);
-      const parentId = depth === 0 ? hostId : (stack[depth - 1] ?? hostId);
-
+    const stack: Array<{ parentId: string; item: OutlineTreeItem }> = [];
+    for (let i = tree.length - 1; i >= 0; i--) {
+      stack.push({ parentId: effectiveRootId, item: tree[i]! });
+    }
+    while (stack.length > 0) {
+      const { parentId, item } = stack.pop()!;
       const id = store.addChild(parentId);
       if (!id) continue;
       store.setField(id, 'title', item.title);
       createdIds.push(id);
-      stack[depth] = id;
+      for (let i = item.children.length - 1; i >= 0; i--) {
+        stack.push({ parentId: id, item: item.children[i]! });
+      }
     }
   });
 

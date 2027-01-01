@@ -170,7 +170,7 @@ export interface ApplyMarkdownImportResult {
 }
 
 /* ------------------------------------------------------------------ */
-/* Zip 结构识别                                                         */
+/* 文件夹 / 归档结构识别                                                 */
 /* ------------------------------------------------------------------ */
 
 function shouldIgnoreEntry(name: string): boolean {
@@ -181,7 +181,7 @@ function shouldIgnoreEntry(name: string): boolean {
 }
 
 /**
- * 识别 Markdown zip 包的三级目录结构（忽略 `__MACOSX`、`.DS_Store`、`._*`）：
+ * 识别 Markdown 目录/归档的三级结构（忽略 `__MACOSX`、`.DS_Store`、`._*`）：
  * - `'axis'`：根目录恰好一个 `.md`（+ 可选 `assets/`）
  * - `'page'`：根目录恰好一个文件夹，内含 `.md`（+ 可选 `assets/`）
  * - `'project'`：根目录恰好一个项目文件夹 / 页面文件夹 / `.md`（+ 各页可选 `assets/`）
@@ -198,7 +198,7 @@ export function inspectMarkdownFolderEntries(
     if (shouldIgnoreEntry(name)) continue;
     const key = name.toLowerCase();
     if (seenPaths.has(key)) {
-      throw new Error(`压缩包内存在路径冲突的重复文件：${name}`);
+      throw new Error(`所选文件夹或归档内存在路径冲突的重复文件：${name}`);
     }
     seenPaths.add(key);
     list.push({ name, bytes: entry.bytes });
@@ -442,6 +442,10 @@ function parseSectionLines(
       const parsedMedia = parseLinkLine(trimmed);
       if (parsedMedia) {
         pendingBlanks.length = 0;
+        const hashIdx = parsedMedia.dest.indexOf('#');
+        const fragParams =
+          hashIdx >= 0 ? new URLSearchParams(parsedMedia.dest.slice(hashIdx + 1)) : null;
+        const emptyCapFlag = fragParams?.get('tl-empty-cap') === '1';
         let kind: ParsedMediaRef['kind'];
         let caption: string;
         if (parsedMedia.image) {
@@ -450,8 +454,8 @@ function parseSectionLines(
         } else {
           kind = mediaKindFromLabel(parsedMedia.label) || mediaKindFromName(parsedMedia.dest);
           const rawLabel = unescapeLinkText(parsedMedia.label);
-          const mm = /^(视频|音频)[：:]?(.*)$/.exec(rawLabel);
-          caption = mm ? (mm[2] ?? '') : rawLabel;
+          const mm = /^(视频|音频)(?:[：:](.*))?$/.exec(rawLabel);
+          caption = emptyCapFlag ? '' : mm ? (mm[2] ?? '') : rawLabel;
         }
         media.push({
           kind,
@@ -465,7 +469,7 @@ function parseSectionLines(
           bodyTail.push(...pendingBlanks);
           pendingBlanks.length = 0;
         }
-        bodyTail.push(line);
+        bodyTail.push(unescapePlainLine(line));
       }
       continue;
     }
@@ -491,7 +495,7 @@ function parseSectionLines(
         bodyTail.push(...pendingBlanks);
         pendingBlanks.length = 0;
       }
-      bodyTail.push(line);
+      bodyTail.push(unescapePlainLine(line));
       continue;
     }
 
@@ -771,11 +775,24 @@ function lookupMedia(
     keys.push(name.toLowerCase());
   }
 
+  const hashIdx = dest.indexOf('#');
+  const fragParams = hashIdx >= 0 ? new URLSearchParams(dest.slice(hashIdx + 1)) : null;
+  const mimeHint = fragParams?.get('tl-mime') || '';
+  const resolveMime = (nm: string): string => {
+    if (mimeHint && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeHint)) return mimeHint;
+    const guessed = guessMime(nm);
+    if (guessed !== 'application/octet-stream') return guessed;
+    if (ref.kind === 'video') return 'video/mp4';
+    if (ref.kind === 'audio') return 'audio/mpeg';
+    if (ref.kind === 'image') return 'image/png';
+    return guessed;
+  };
+
   for (const key of keys) {
     const hit = axisAssets.get(key);
     if (hit !== undefined) {
       const nm = name || baseName(key) || 'media';
-      return { name: nm, bytes: hit, mime: guessMime(nm) };
+      return { name: nm, bytes: hit, mime: resolveMime(nm) };
     }
   }
 
@@ -785,7 +802,7 @@ function lookupMedia(
     return {
       name: nm,
       bytes: picked.bytes,
-      mime: picked.mime || guessMime(nm),
+      mime: picked.mime || resolveMime(nm),
     };
   }
 
@@ -816,7 +833,16 @@ function resolveImportedLink(
   }
   if (dest.startsWith('#')) {
     const slug = decodeDestPath(dest.slice(1));
-    const targetId = record.anchors.get(slug);
+    let targetId = record.anchors.get(slug);
+    if (!targetId) {
+      const lower = slug.toLowerCase();
+      for (const [k, v] of record.anchors) {
+        if (k.toLowerCase() === lower) {
+          targetId = v;
+          break;
+        }
+      }
+    }
     if (!targetId) {
       return { ok: false, reason: formatBrokenLinkReason({ kind: 'missing-anchor', slug }) };
     }
@@ -841,16 +867,38 @@ function resolveImportedLink(
   }
 
   const hashAt = dest.indexOf('#');
-  const pathPart = hashAt >= 0 ? dest.slice(0, hashAt) : dest;
+  const pathWithQuery = hashAt >= 0 ? dest.slice(0, hashAt) : dest;
   const anchorPart = hashAt >= 0 ? decodeDestPath(dest.slice(hashAt + 1)) : '';
+  const qAt = pathWithQuery.indexOf('?');
+  const pathPart = qAt >= 0 ? pathWithQuery.slice(0, qAt) : pathWithQuery;
+  const queryParams = qAt >= 0 ? new URLSearchParams(pathWithQuery.slice(qAt + 1)) : null;
   const decodedPath = decodeDestPath(pathPart);
 
-  if (!isMarkdownName(decodedPath)) {
+  if (queryParams?.get('tl-file') === '1' || !isMarkdownName(decodedPath)) {
     return { ok: true, link: { type: 'file', target: decodedPath, label } };
   }
 
+  const lookupAnchor = (anchors: Map<string, string>, slug: string): string | undefined => {
+    const exact = anchors.get(slug);
+    if (exact) return exact;
+    const lower = slug.toLowerCase();
+    for (const [k, v] of anchors) {
+      if (k.toLowerCase() === lower) return v;
+    }
+    return undefined;
+  };
+
   const resolvedPath = resolveRelativePath(record.path, decodedPath);
-  const targetAxis = axisByPath.get(resolvedPath);
+  let targetAxis = axisByPath.get(resolvedPath);
+  if (!targetAxis) {
+    const lower = resolvedPath.toLowerCase();
+    for (const [k, v] of axisByPath) {
+      if (k.toLowerCase() === lower) {
+        targetAxis = v;
+        break;
+      }
+    }
+  }
   if (!targetAxis) {
     return {
       ok: false,
@@ -860,7 +908,7 @@ function resolveImportedLink(
   if (!anchorPart) {
     return { ok: true, link: { type: 'axis', target: targetAxis.axisId, label } };
   }
-  const tid = targetAxis.anchors.get(anchorPart);
+  const tid = lookupAnchor(targetAxis.anchors, anchorPart);
   if (!tid) {
     return {
       ok: false,

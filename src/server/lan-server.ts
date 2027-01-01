@@ -247,7 +247,7 @@ function parseCookies(header: string | undefined): Record<string, string> {
 
 function atomicWriteFileSync(filePath: string, data: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmp, data);
   fs.renameSync(tmp, filePath);
 }
@@ -391,17 +391,35 @@ function serveFileWithRange(
   }
   const total = stat.size;
   const range = req.headers.range;
-  if (range) {
+  // RFC 9110：不支持多段 Range 时忽略 Range 头并返回 200 完整内容
+  if (range && !range.includes(',')) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
     if (m) {
-      const start = m[1] ? Number.parseInt(m[1], 10) : 0;
-      const end = m[2] ? Math.min(total - 1, Number.parseInt(m[2], 10)) : total - 1;
+      const startStr = m[1] ?? '';
+      const endStr = m[2] ?? '';
+      let start = -1;
+      let end = -1;
+      if (!startStr && !endStr) {
+        // bytes=- 非法，回 416
+        start = -1;
+      } else if (!startStr && endStr) {
+        // 后缀范围 bytes=-N
+        const suffixLen = Number.parseInt(endStr, 10);
+        if (Number.isFinite(suffixLen) && suffixLen > 0 && total > 0) {
+          start = Math.max(0, total - suffixLen);
+          end = total - 1;
+        }
+      } else {
+        start = Number.parseInt(startStr, 10);
+        end = endStr ? Math.min(total - 1, Number.parseInt(endStr, 10)) : total - 1;
+      }
       if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < total) {
         res.writeHead(206, {
           'content-type': mime,
           'accept-ranges': 'bytes',
           'content-range': `bytes ${start}-${end}/${total}`,
           'content-length': String(end - start + 1),
+          'cache-control': 'no-cache',
         });
         pipeFileStream(res, filePath, { start, end });
         return;
@@ -416,6 +434,7 @@ function serveFileWithRange(
     'content-type': mime,
     'accept-ranges': 'bytes',
     'content-length': String(total),
+    'cache-control': 'no-cache',
   });
   pipeFileStream(res, filePath);
 }
@@ -663,13 +682,24 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     }, 1000);
   }
 
+  function safeTokenEqual(a: string, b: string): boolean {
+    const ba = Buffer.from(a, 'utf8');
+    const bb = Buffer.from(b, 'utf8');
+    if (ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  }
+
+  const authFailures = new Map<string, { count: number; lockUntil: number }>();
+
   function hasExplicitToken(req: http.IncomingMessage, urlObj: URL): boolean {
     const queryToken = urlObj.searchParams.get('token');
-    if (queryToken && queryToken === token) return true;
+    if (queryToken && safeTokenEqual(queryToken, token)) return true;
     const auth = req.headers.authorization;
-    if (auth && auth === `Bearer ${token}`) return true;
+    if (auth && auth.startsWith('Bearer ') && safeTokenEqual(auth.slice(7), token)) return true;
     const cookies = parseCookies(req.headers.cookie);
-    if (cookies[COOKIE_NAME] === token) return true;
+    if (typeof cookies[COOKIE_NAME] === 'string' && safeTokenEqual(cookies[COOKIE_NAME]!, token)) {
+      return true;
+    }
     return false;
   }
 
@@ -833,12 +863,28 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   let actualPort = 0;
 
   function buildUrls(): { localUrl: string; urls: string[] } {
+    const cfgHost = host.trim();
+    const lowerHost = cfgHost.toLowerCase();
+    const isLoopbackBind = lowerHost === '127.0.0.1' || lowerHost === 'localhost' || lowerHost === '::1';
+    const isWildcardBind = !cfgHost || lowerHost === '0.0.0.0' || lowerHost === '::';
+    const displayLocalHost = isLoopbackBind || isWildcardBind ? '127.0.0.1' : cfgHost;
+    const formattedLocal = displayLocalHost.includes(':') && !displayLocalHost.startsWith('[')
+      ? `[${displayLocalHost}]`
+      : displayLocalHost;
     const localUrl = strictLocalToken
-      ? `http://127.0.0.1:${actualPort}/?token=${token}`
-      : `http://127.0.0.1:${actualPort}/`;
-    const lanIps = collectLanIpv4s();
-    const urls = lanIps.map((ip) => `http://${ip}:${actualPort}/?token=${token}`);
-    if (urls.length === 0) urls.push(`http://127.0.0.1:${actualPort}/?token=${token}`);
+      ? `http://${formattedLocal}:${actualPort}/?token=${token}`
+      : `http://${formattedLocal}:${actualPort}/`;
+
+    let urls: string[];
+    if (isLoopbackBind) {
+      urls = [`http://${formattedLocal}:${actualPort}/?token=${token}`];
+    } else if (!isWildcardBind) {
+      urls = [`http://${formattedLocal}:${actualPort}/?token=${token}`];
+    } else {
+      const lanIps = collectLanIpv4s();
+      urls = lanIps.map((ip) => `http://${ip}:${actualPort}/?token=${token}`);
+      if (urls.length === 0) urls.push(`http://127.0.0.1:${actualPort}/?token=${token}`);
+    }
     return { localUrl, urls };
   }
 
@@ -922,6 +968,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
 
       // 局域网手输口令登录端点（无需预持 Cookie）
       if (pathname === '/api/auth' && req.method === 'POST') {
+        const clientIp = req.socket.remoteAddress || 'unknown';
+        const failRec = authFailures.get(clientIp);
+        if (failRec && failRec.lockUntil > Date.now()) {
+          sendJson(res, 429, { error: '尝试次数过多，请稍后再试' });
+          return;
+        }
         if (!hasValidJsonContentType(req)) {
           sendJson(res, 415, { error: '请使用 application/json 请求类型' });
           return;
@@ -929,10 +981,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         try {
           const body = await readJsonBody<{ token?: string }>(req, AUTH_JSON_MAX_BYTES);
           const provided = typeof body.token === 'string' ? body.token.trim() : '';
-          if (!provided || provided !== token) {
+          if (!provided || !safeTokenEqual(provided, token)) {
+            const nextCount = (failRec?.count ?? 0) + 1;
+            const lockMs = nextCount >= 5 ? Math.min(60_000, 2_000 * 2 ** (nextCount - 5)) : 0;
+            authFailures.set(clientIp, { count: nextCount, lockUntil: Date.now() + lockMs });
             sendJson(res, 401, { error: '协作口令不正确，请检查电脑终端或协作弹窗中的口令' });
             return;
           }
+          authFailures.delete(clientIp);
           res.setHeader('set-cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/`);
           sendJson(res, 200, { ok: true });
         } catch (err) {

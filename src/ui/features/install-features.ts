@@ -1095,6 +1095,15 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     void workspace.setAutoSaveQuick(nextOn).then((ok) => {
       if (!ok) return;
       controller.topbarStatus.render();
+      if (!workspace.isServerManaged && workspace.status !== 'ready') {
+        toast.show(
+          nextOn
+            ? '已临时开启自动保存（未授权数据目录，仅本次会话有效）'
+            : '已临时关闭自动保存（未授权数据目录，仅本次会话有效）',
+          { kind: 'warn' }
+        );
+        return;
+      }
       if (nextOn && !fsio.hasHandle && !fsio.fileName) {
         toast.show('已开启自动保存：未保存为项目文件夹前，修改将自动存入「草稿列表」');
       } else if (!nextOn) {

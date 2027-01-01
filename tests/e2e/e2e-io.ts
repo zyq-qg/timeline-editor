@@ -229,7 +229,7 @@ try {
   });
 
   await suite.section('registry', async () => {
-    await suite.check('projects.json 注册表与「打开项目」卡片列表弹窗支持搜索、秒切与移除记录', async () => {
+    await suite.check('projects.json 注册表与「打开项目」卡片列表弹窗支持登记展示与秒切', async () => {
       await resetClean(page);
       const res = await page.evaluate<{
         registryHasTwo: boolean;

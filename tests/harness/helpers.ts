@@ -261,6 +261,12 @@ export function createSuite(suiteName?: string, argv?: readonly string[]): TestS
       process.exitCode = 1;
       return false;
     }
+    if (filter !== null && passed === 0 && failures.length === 0) {
+      const label = suiteName ? `${suiteName}：` : '';
+      console.log(`${label}未命中任何测试节（--section=${[...filter].join(',')}）`);
+      process.exitCode = 1;
+      return false;
+    }
     const defaultMsg = suiteName ? `${suiteName}：全部 ${passed} 项通过` : `全部 ${passed} 项通过`;
     console.log(okMessage ?? defaultMsg);
     return true;

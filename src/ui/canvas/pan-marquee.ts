@@ -86,7 +86,16 @@ export function attachCanvasPanAndMarquee(
 
   function onKeyDown(ev: KeyboardEvent): void {
     if (ev.code !== 'Space' || ev.repeat) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
     if (isEditableElement(ev.target) || isEditableElement(document.activeElement)) return;
+    if (
+      document.body.classList.contains('has-modal') ||
+      document.body.classList.contains('help-open') ||
+      Boolean(document.querySelector('.menu, .search-overlay'))
+    ) {
+      return;
+    }
+    ev.preventDefault();
     spaceDown = true;
     canvasEl.classList.add('is-pan-ready');
   }

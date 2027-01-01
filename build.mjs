@@ -6,6 +6,19 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(__dirname, 'dist');
 
+const requiredInputs = [
+  'src/app.ts',
+  'src/index.html',
+  'src/styles/app.css',
+  'src/styles/print.css',
+];
+for (const rel of requiredInputs) {
+  const abs = path.join(__dirname, rel);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`构建失败：缺少必需源文件 ${rel}`);
+  }
+}
+
 fs.mkdirSync(distDir, { recursive: true });
 
 const result = await esbuild.build({

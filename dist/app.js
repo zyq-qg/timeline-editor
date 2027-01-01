@@ -1407,9 +1407,12 @@ var TimelineApp = (() => {
   };
   var CN_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
   function formatSize(bytes) {
-    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    if (n < 1024) return `${n} B`;
+    const kb = n / 1024;
+    if (kb < 1023.95) return `${kb.toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
   }
   function formatTime(value, withDate = false) {
     if (value === null || value === void 0 || value === "") return "";
@@ -1464,8 +1467,24 @@ var TimelineApp = (() => {
     if (byMime !== "other") return byMime;
     return mediaKind(guessMime(file.name));
   }
+  var RESERVED_WIN_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+  function truncateCodePoints(str, maxUnits) {
+    let out = "";
+    for (const ch of str) {
+      if (out.length + ch.length > maxUnits) break;
+      out += ch;
+    }
+    return out;
+  }
   function safeFileName(name) {
-    return String(name || "未命名").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+|\.+$/g, "").slice(0, 80) || "未命名";
+    let s = String(name || "未命名").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^[ .]+|[ .]+$/g, "");
+    if (!s) s = "未命名";
+    const dotIdx = s.indexOf(".");
+    const stem = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+    if (RESERVED_WIN_NAME.test(stem)) {
+      s = `_${s}`;
+    }
+    return truncateCodePoints(s, 80).replace(/[ .]+$/g, "") || "未命名";
   }
   function setOwn(record, key, value) {
     if (isDraft(record)) {
@@ -2319,7 +2338,7 @@ var TimelineApp = (() => {
   function encodeDestPath(path) {
     return String(path ?? "").split("/").map((seg) => {
       if (seg === "." || seg === "..") return seg;
-      return seg.replace(/%/g, "%25").replace(/[ ()<>#?\[\]`"]/g, (ch) => {
+      return seg.replace(/%/g, "%25").replace(/\\/g, "%5C").replace(/[ ()<>#?\[\]`"]/g, (ch) => {
         return `%${`0${ch.charCodeAt(0).toString(16).toUpperCase()}`.slice(-2)}`;
       });
     }).join("/");
@@ -2683,7 +2702,7 @@ var TimelineApp = (() => {
     }
     if (numVer < VERSION) {
       throw new Error(
-        `该项目为旧版格式（文件版本 ${numVer}），当前 v1.0 仅支持版本 ${VERSION}`
+        `该项目为旧版格式（文件版本 ${numVer}），当前程序仅支持文件格式版本 ${VERSION}`
       );
     }
     if (numVer > VERSION) {
@@ -2712,6 +2731,9 @@ var TimelineApp = (() => {
     if (isPlainObject2(raw.assets)) {
       for (const id of Object.keys(raw.assets)) {
         if (!id) continue;
+        if (id === "__proto__") {
+          throw new Error("非法的素材标识符：__proto__");
+        }
         const item = raw.assets[id];
         if (!isPlainObject2(item)) continue;
         const name = asString(item.name, id) || id;
@@ -3756,6 +3778,11 @@ var TimelineApp = (() => {
         const midX = Math.max(mLeft, a.x, b.x) + 12;
         tryY(b.y + b.height + gapAB, b.y + b.height + gapAB / 2, midX - 10, midX + 10, "gap");
         tryY(a.y - gapAB - mh, a.y - gapAB / 2, midX - 10, midX + 10, "gap");
+        const avail = b.y - (a.y + a.height) - mh;
+        if (avail >= 8) {
+          const centeredY = a.y + a.height + avail / 2;
+          tryY(centeredY, centeredY + mh / 2, midX - 12, midX + 12, "gap");
+        }
       }
     }
     const guides = [];
@@ -4016,10 +4043,10 @@ var TimelineApp = (() => {
     const out = {};
     for (const b of sorted) {
       const rel = packed.offsets[b.id];
-      out[b.id] = {
+      setOwn(out, b.id, {
         x: Math.round(frameX + COMMENT_PAD_X + rel.x),
         y: Math.round(frameY + COMMENT_PAD_TOP + rel.y)
-      };
+      });
     }
     return out;
   }
@@ -4065,7 +4092,7 @@ var TimelineApp = (() => {
     const out = {};
     for (const nid of opts.targetNodeIds) {
       const pos = gathered[`nd:${nid}`];
-      if (pos) out[nid] = pos;
+      if (pos) setOwn(out, nid, pos);
     }
     for (const cid of opts.targetCommentIds) {
       const oldBox = boundsMap.get(cid);
@@ -4076,17 +4103,17 @@ var TimelineApp = (() => {
       for (const leafId of forest.subtreeNodeIds.get(cid) ?? []) {
         const nb = opts.nodeBoxes.get(leafId);
         if (!nb) continue;
-        out[leafId] = {
+        setOwn(out, leafId, {
           x: Math.max(16, Math.round(nb.x + dx)),
           y: Math.max(16, Math.round(nb.y + dy))
-        };
+        });
       }
     }
     return out;
   }
   function computeAutoTidyWithComments(cards, comments, containerWidth, gap = 24, padding = 20) {
     if (comments.length === 0) {
-      return computeAutoTidyPositions(cards, containerWidth, 20, padding);
+      return computeAutoTidyPositions(cards, containerWidth, gap, padding);
     }
     const cardById = /* @__PURE__ */ new Map();
     for (const c of cards) cardById.set(c.id, c);
@@ -4191,16 +4218,16 @@ var TimelineApp = (() => {
     for (const b of topBlocks) {
       const bp = blockPos[b.id];
       if (b.kind === "card") {
-        out[b.refId] = bp;
+        setOwn(out, b.refId, bp);
       } else {
         const pb = packedComments.get(b.refId);
         if (pb) {
           for (const leafId of Object.keys(pb.leafOffsets)) {
             const rel = pb.leafOffsets[leafId];
-            out[leafId] = {
+            setOwn(out, leafId, {
               x: Math.round(bp.x + rel.x),
               y: Math.round(bp.y + rel.y)
-            };
+            });
           }
         }
       }
@@ -4221,7 +4248,7 @@ var TimelineApp = (() => {
         cursorY += rowHeight + gap;
         rowHeight = 0;
       }
-      result[card.id] = { x: cursorX, y: cursorY };
+      setOwn(result, card.id, { x: cursorX, y: cursorY });
       cursorX += w + gap;
       if (h2 > rowHeight) rowHeight = h2;
     }
@@ -5797,18 +5824,53 @@ var TimelineApp = (() => {
             asset: typeof m.asset === "string" ? m.asset : "",
             caption: typeof m.caption === "string" ? m.caption : ""
           })).filter((m) => m.asset) : [],
-          links: Array.isArray(n.links) ? n.links.filter((l) => Boolean(l && typeof l === "object")).map((l) => ({
-            type: l.type === "web" || l.type === "node" || l.type === "axis" || l.type === "file" ? l.type : "web",
-            target: typeof l.target === "string" ? l.target : "",
-            label: typeof l.label === "string" ? l.label : ""
-          })).filter((l) => l.target) : [],
-          children: Array.isArray(n.children) ? n.children.filter((cid) => typeof cid === "string" && Boolean(cid)) : []
+          links: Array.isArray(n.links) ? n.links.filter((l) => Boolean(l && typeof l === "object")).map((l) => {
+            const rawType = l.type === "web" || l.type === "node" || l.type === "axis" || l.type === "file" ? l.type : "web";
+            const rawTarget = typeof l.target === "string" ? l.target : "";
+            const target = rawType === "web" ? sanitizeWebTarget(rawTarget) ?? "" : rawTarget;
+            return {
+              type: rawType,
+              target,
+              label: typeof l.label === "string" ? l.label : ""
+            };
+          }).filter((l) => l.target) : [],
+          children: Array.isArray(n.children) ? Array.from(
+            new Set(
+              n.children.filter((cid) => typeof cid === "string" && Boolean(cid))
+            )
+          ) : []
         });
       }
     }
+    const colorState = /* @__PURE__ */ new Map();
     for (const id of Object.keys(nodes)) {
       const n = nodes[id];
-      n.children = n.children.filter((cid) => cid !== id && hasOwn(nodes, cid));
+      n.children = Array.from(new Set(n.children)).filter((cid) => cid !== id && hasOwn(nodes, cid));
+    }
+    for (const startId of Object.keys(nodes)) {
+      if (colorState.has(startId)) continue;
+      const stack = [{ id: startId, nextIdx: 0 }];
+      colorState.set(startId, 1);
+      while (stack.length > 0) {
+        const top = stack[stack.length - 1];
+        const cur = nodes[top.id];
+        if (!cur || top.nextIdx >= cur.children.length) {
+          colorState.set(top.id, 2);
+          stack.pop();
+          continue;
+        }
+        const cid = cur.children[top.nextIdx];
+        const st = colorState.get(cid);
+        if (st === 1) {
+          cur.children.splice(top.nextIdx, 1);
+          continue;
+        }
+        top.nextIdx++;
+        if (!st && hasOwn(nodes, cid)) {
+          colorState.set(cid, 1);
+          stack.push({ id: cid, nextIdx: 0 });
+        }
+      }
     }
     const assets = {};
     if (obj.assets && typeof obj.assets === "object" && !Array.isArray(obj.assets)) {
@@ -5829,6 +5891,7 @@ var TimelineApp = (() => {
       }
     }
     const categories = [];
+    const claimedRootIds = /* @__PURE__ */ new Set();
     if (Array.isArray(obj.categories)) {
       const seenCat = /* @__PURE__ */ new Set();
       for (const rc of obj.categories) {
@@ -5837,13 +5900,19 @@ var TimelineApp = (() => {
         const cid = typeof c.id === "string" && c.id.trim() ? c.id.trim() : uid("kc");
         if (seenCat.has(cid)) continue;
         seenCat.add(cid);
-        const rootIds = Array.isArray(c.rootIds) ? c.rootIds.filter((rid) => typeof rid === "string" && hasOwn(nodes, rid)) : [];
+        const rawRoots = Array.isArray(c.rootIds) ? c.rootIds.filter((rid) => typeof rid === "string" && hasOwn(nodes, rid)) : [];
+        const rootIds = [];
+        for (const rid of rawRoots) {
+          if (claimedRootIds.has(rid)) continue;
+          claimedRootIds.add(rid);
+          rootIds.push(rid);
+        }
         const positions = {};
         if (c.positions && typeof c.positions === "object" && !Array.isArray(c.positions)) {
           const rp = c.positions;
           for (const rid of rootIds) {
             const p = rp[rid];
-            if (p && typeof p === "object" && typeof p.x === "number" && typeof p.y === "number") {
+            if (p && typeof p === "object" && typeof p.x === "number" && typeof p.y === "number" && Number.isFinite(p.x) && Number.isFinite(p.y)) {
               setOwn(positions, rid, {
                 x: Math.max(0, Math.round(p.x)),
                 y: Math.max(0, Math.round(p.y))
@@ -5865,7 +5934,22 @@ var TimelineApp = (() => {
       }
     }
     if (categories.length === 0) {
-      return createEmptyKnowledgeData();
+      const empty = createEmptyKnowledgeData();
+      const childSet = /* @__PURE__ */ new Set();
+      for (const id of Object.keys(nodes)) {
+        for (const cid of nodes[id].children) childSet.add(cid);
+      }
+      const orphanRoots = Object.keys(nodes).filter((id) => !childSet.has(id));
+      if (orphanRoots.length === 0 && Object.keys(assets).length === 0) {
+        return empty;
+      }
+      empty.categories[0].rootIds = orphanRoots;
+      return {
+        ...empty,
+        updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : empty.updatedAt,
+        nodes,
+        assets
+      };
     }
     const activeCategoryId = typeof obj.activeCategoryId === "string" && categories.some((c) => c.id === obj.activeCategoryId) ? obj.activeCategoryId : categories[0].id;
     return {
@@ -5948,6 +6032,28 @@ var TimelineApp = (() => {
         fn(data, reason);
       }
     }
+    function cleanNodesAndAssets(draft) {
+      const survivingNodes = new Set(Object.keys(draft.nodes));
+      for (const cat of draft.categories) {
+        cat.rootIds = Array.from(new Set(cat.rootIds)).filter((rid) => survivingNodes.has(rid));
+        for (const pid of Object.keys(cat.positions)) {
+          if (!cat.rootIds.includes(pid)) delete cat.positions[pid];
+        }
+        cat.comments = sanitizeCommentsForest(cat.comments, new Set(cat.rootIds));
+      }
+      const usedAssets = /* @__PURE__ */ new Set();
+      for (const id of Object.keys(draft.nodes)) {
+        const n = draft.nodes[id];
+        n.children = Array.from(new Set(n.children)).filter((cid) => cid !== id && survivingNodes.has(cid));
+        n.links = n.links.filter((lk) => lk.type !== "node" || survivingNodes.has(lk.target));
+        for (const m of n.media) {
+          if (m.asset) usedAssets.add(m.asset);
+        }
+      }
+      for (const aid of Object.keys(draft.assets)) {
+        if (!usedAssets.has(aid)) delete draft.assets[aid];
+      }
+    }
     function sanitizeSelection() {
       selectedNodeIds = selectedNodeIds.filter((id) => hasOwn(data.nodes, id));
       if (selectedNodeId && !hasOwn(data.nodes, selectedNodeId)) {
@@ -5961,7 +6067,9 @@ var TimelineApp = (() => {
         for (const cm of c.comments) existingCm.add(cm.id);
       }
       selectedCommentIds = selectedCommentIds.filter((cid) => existingCm.has(cid));
-      selectedCommentId = selectedCommentIds[0] ?? null;
+      if (!selectedCommentId || !selectedCommentIds.includes(selectedCommentId)) {
+        selectedCommentId = selectedCommentIds[0] ?? null;
+      }
     }
     function mutate(recipe) {
       data = produce(data, (draft) => {
@@ -6044,14 +6152,19 @@ var TimelineApp = (() => {
         if (selectedNodeId && dead.has(selectedNodeId)) {
           selectedNodeId = null;
         }
+        cleanNodesAndAssets(draft);
       });
       return true;
     }
     function addNode(categoryId, pos) {
+      if (categoryId && !data.categories.some((c) => c.id === categoryId)) {
+        return "";
+      }
       const targetCatId = categoryId || activeCategory().id;
       const id = uid("kn");
       mutate((draft) => {
-        const cat = draft.categories.find((c) => c.id === targetCatId) ?? draft.categories[0];
+        const cat = draft.categories.find((c) => c.id === targetCatId);
+        if (!cat) return;
         const newNode = {
           id,
           title: "",
@@ -6107,6 +6220,7 @@ var TimelineApp = (() => {
           n.children = n.children.filter((cid) => !dead.has(cid));
         }
         for (const id of dead) delete draft.nodes[id];
+        cleanNodesAndAssets(draft);
       });
       return dead.size;
     }
@@ -6323,6 +6437,7 @@ var TimelineApp = (() => {
         for (const id of Object.keys(positions)) {
           if (!hasOwn(positions, id) || !allowed.has(id)) continue;
           const p = positions[id];
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
           setOwn(cat.positions, id, {
             x: Math.max(0, Math.round(p.x)),
             y: Math.max(0, Math.round(p.y))
@@ -6345,6 +6460,7 @@ var TimelineApp = (() => {
     }
     function importSubtree(sourceNodes, sourceAssets, rootId, categoryId, pos, opts) {
       if (!hasOwn(sourceNodes, rootId)) return null;
+      if (categoryId && !data.categories.some((c) => c.id === categoryId)) return null;
       const targetCatId = categoryId || activeCategory().id;
       const order = [];
       const seen = /* @__PURE__ */ new Set();
@@ -6390,7 +6506,14 @@ var TimelineApp = (() => {
             time: src.time,
             color: src.color,
             media: newMedia,
-            links: src.links.filter((l) => l.type !== "node" && l.type !== "axis").map((l) => ({ ...l })),
+            links: src.links.flatMap((l) => {
+              if (l.type === "node") {
+                const mapped = nodeIdMap.get(l.target);
+                return mapped ? [{ ...l, target: mapped }] : [];
+              }
+              if (l.type === "axis") return [];
+              return [{ ...l }];
+            }),
             children: src.children.map((cid) => nodeIdMap.get(cid)).filter((v) => Boolean(v))
           });
         }
@@ -6791,7 +6914,7 @@ var TimelineApp = (() => {
     for (let i = 0; i < 8; i++) setFunc(8, size - 8 + i, fmtBit(7 - i));
     return modules;
   }
-  function renderQrTerminal(text, margin = 4) {
+  function renderQrTerminal(text, margin = 4, invert = false) {
     const mat = encodeQrMatrix(text);
     const size = mat.length;
     const full = size + margin * 2;
@@ -6805,8 +6928,8 @@ var TimelineApp = (() => {
     for (let r = 0; r < full; r += 2) {
       let line = "";
       for (let c = 0; c < full; c++) {
-        const top = at(r, c);
-        const bottom = r + 1 < full ? at(r + 1, c) : false;
+        const top = invert ? !at(r, c) : at(r, c);
+        const bottom = invert ? !(r + 1 < full ? at(r + 1, c) : false) : r + 1 < full ? at(r + 1, c) : false;
         if (top && bottom) line += " ";
         else if (top && !bottom) line += "▄";
         else if (!top && bottom) line += "▀";
@@ -6868,26 +6991,28 @@ var TimelineApp = (() => {
   }
   function excerpt(text, words) {
     if (!text) return "";
-    let lower = "";
-    const lowerToOrig = [];
-    for (let i = 0; i < text.length; i++) {
-      const part = text[i].toLowerCase();
-      for (let j = 0; j < part.length; j++) {
-        lowerToOrig.push(i);
-      }
-      lower += part;
-    }
+    const wholeLower = text.toLowerCase();
     let lowerAt = -1;
     for (const word of words) {
       if (!word) continue;
-      const found = lower.indexOf(word);
+      const found = wholeLower.indexOf(word);
       if (found >= 0) {
         lowerAt = found;
         break;
       }
     }
     if (lowerAt < 0) return text.slice(0, 60);
-    const at = lowerToOrig[lowerAt] ?? 0;
+    let at = lowerAt;
+    if (wholeLower.length !== text.length) {
+      const lowerToOrig = [];
+      for (let i = 0; i < text.length; i++) {
+        const part = text[i].toLowerCase();
+        for (let j = 0; j < part.length; j++) {
+          lowerToOrig.push(i);
+        }
+      }
+      at = lowerToOrig[lowerAt] ?? 0;
+    }
     const start = Math.max(0, at - 20);
     const piece = text.slice(start, start + 70);
     return (start > 0 ? "…" : "") + piece + (start + 70 < text.length ? "…" : "");
@@ -6918,9 +7043,17 @@ var TimelineApp = (() => {
         const hit = matchNode(content, node, words);
         if (hit) {
           const path = nodePath(content, id);
-          const ancestors = path ? path.split(" › ") : [];
-          ancestors.pop();
-          const whereParts = axis === null ? [page.title, "自由画板", ...ancestors] : [page.title, ...ancestors];
+          const ancestors = [];
+          const seenAnc = /* @__PURE__ */ new Set([id]);
+          let curLoc = locateNode(content, id);
+          while (curLoc && curLoc.parentId && !seenAnc.has(curLoc.parentId)) {
+            seenAnc.add(curLoc.parentId);
+            const ancNode = findNode(content, curLoc.parentId);
+            if (!ancNode) break;
+            ancestors.unshift(ancNode.title || "未命名节点");
+            curLoc = locateNode(content, curLoc.parentId);
+          }
+          const whereParts = axis === null ? [page.title, "自由画板", ...ancestors] : [page.title, ...page.axes.length > 1 ? [axis.title || "未命名时间轴"] : [], ...ancestors];
           found.push({
             nodeId: id,
             node,
@@ -7053,6 +7186,8 @@ var TimelineApp = (() => {
     "less",
     "xml",
     "sql",
+    "html",
+    "htm",
     "exe",
     "dll",
     "bat",
@@ -7178,25 +7313,32 @@ var TimelineApp = (() => {
     if (targetParentId !== null && !store.findNode(targetParentId)) {
       return { rootNodeId: null, createdIds: [], count: 0 };
     }
+    const normalizedItems = items.map((item) => ({
+      title: item.title,
+      depth: Number.isFinite(item.depth) ? Math.max(0, Math.floor(item.depth)) : 0
+    }));
+    const tree = buildOutlineTree(normalizedItems);
     let effectiveRootId = targetParentId;
     const createdIds = [];
-    const stack = [];
     store.batch("粘贴大纲", () => {
       if (effectiveRootId === null) {
         const pageId = store.activePage().id;
         effectiveRootId = store.addUnfiled(pageId);
       }
       if (!effectiveRootId) return;
-      const hostId = effectiveRootId;
-      for (const item of items) {
-        const depth = Math.max(0, Math.floor(item.depth));
-        stack.length = Math.min(stack.length, depth);
-        const parentId = depth === 0 ? hostId : stack[depth - 1] ?? hostId;
+      const stack = [];
+      for (let i = tree.length - 1; i >= 0; i--) {
+        stack.push({ parentId: effectiveRootId, item: tree[i] });
+      }
+      while (stack.length > 0) {
+        const { parentId, item } = stack.pop();
         const id = store.addChild(parentId);
         if (!id) continue;
         store.setField(id, "title", item.title);
         createdIds.push(id);
-        stack[depth] = id;
+        for (let i = item.children.length - 1; i >= 0; i--) {
+          stack.push({ parentId: id, item: item.children[i] });
+        }
       }
     });
     return {
@@ -9004,8 +9146,15 @@ var TimelineApp = (() => {
     const fb = fallback || "未命名";
     let s = String(name ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/[#%\[\](){}`]/g, "_").replace(/\s+/g, " ").replace(/^[ .]+|[ .]+$/g, "");
     if (!s) s = fb;
-    if (RESERVED_WIN.test(s)) s = `_${s}`;
-    return s.slice(0, MAX_SAFE_NAME_LEN).replace(/[ .]+$/g, "") || fb;
+    const dotIdx = s.indexOf(".");
+    const stem = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+    if (RESERVED_WIN.test(stem)) s = `_${s}`;
+    let out = "";
+    for (const ch of s) {
+      if (out.length + ch.length > MAX_SAFE_NAME_LEN) break;
+      out += ch;
+    }
+    return out.replace(/[ .]+$/g, "") || fb;
   }
   function dedupeMdName(base, ext2, used) {
     const isSet2 = used instanceof Set;
@@ -9137,6 +9286,36 @@ var TimelineApp = (() => {
         for (let k = n.children.length - 1; k >= 0; k--) {
           const cid = n.children[k];
           if (cid) uStack.push(cid);
+        }
+      }
+    }
+    if (Array.isArray(project.globalUnfiled)) {
+      const gStack = [];
+      for (let i = project.globalUnfiled.length - 1; i >= 0; i--) {
+        const rid = project.globalUnfiled[i];
+        if (rid) gStack.push(rid);
+      }
+      const gSeen = /* @__PURE__ */ new Set();
+      let gSteps = 0;
+      while (gStack.length > 0 && gSteps++ < MAX_TRAVERSAL_STEPS3) {
+        const id = gStack.pop();
+        if (gSeen.has(id)) continue;
+        gSeen.add(id);
+        if (id === nodeId) {
+          return {
+            title: targetNode.title || "未命名节点",
+            axisTitle: "",
+            pageTitle: "项目全局自由画板",
+            axisId: null,
+            pageId: null,
+            unfiled: true
+          };
+        }
+        const n = hasOwn(project.nodes, id) ? project.nodes[id] : void 0;
+        if (!n) continue;
+        for (let k = n.children.length - 1; k >= 0; k--) {
+          const cid = n.children[k];
+          if (cid) gStack.push(cid);
         }
       }
     }
@@ -9378,7 +9557,7 @@ var TimelineApp = (() => {
       return { invalid: false, markdown: `[${escapedLabel}](${encodeWebDest(url)})` };
     }
     if (link2.type === "file") {
-      const fileDest = isAbsoluteLocalPath(link2.target) ? toFileUrl(link2.target) : encodeDestPath(link2.target);
+      const fileDest = isAbsoluteLocalPath(link2.target) ? toFileUrl(link2.target) : isMarkdownName(link2.target) ? `${encodeDestPath(link2.target)}?tl-file=1` : encodeDestPath(link2.target);
       return { invalid: false, markdown: `[${escapedLabel}](${fileDest})` };
     }
     if (link2.type === "axis") {
@@ -9490,17 +9669,23 @@ var TimelineApp = (() => {
           name: `${pageCtx.assetPrefix}${fname}`,
           bytes
         });
+        const guessed = guessMime(fname);
+        const mimeMeta = asset.mime && asset.mime !== guessed ? `tl-mime=${encodeURIComponent(asset.mime)}` : "";
+        const frag = (extra) => {
+          const parts = [mimeMeta, extra].filter(Boolean);
+          return parts.length > 0 ? `#${parts.join("&")}` : "";
+        };
         const rel = `assets/${encodeDestPath(fname)}`;
-        const kind = mediaKind(asset.mime || guessMime(asset.name));
+        const kind = mediaKind(asset.mime || guessed);
         const escCaption = escapeLinkText(caption);
         if (kind === "image") {
-          out.push(`![${escCaption}](${rel})`);
+          out.push(`![${escCaption}](${rel}${frag("")})`);
         } else if (kind === "video") {
-          out.push(`[${caption ? `视频：${escCaption}` : "视频"}](${rel})`);
+          out.push(`[${caption ? `视频：${escCaption}` : "视频"}](${rel}${frag("")})`);
         } else if (kind === "audio") {
-          out.push(`[${caption ? `音频：${escCaption}` : "音频"}](${rel})`);
+          out.push(`[${caption ? `音频：${escCaption}` : "音频"}](${rel}${frag("")})`);
         } else {
-          out.push(`[${escCaption || escapeLinkText(asset.name)}](${rel})`);
+          out.push(`[${escCaption || escapeLinkText(asset.name)}](${rel}${frag(caption === "" ? "tl-empty-cap=1" : "")})`);
         }
       }
       return out;
@@ -9534,7 +9719,9 @@ var TimelineApp = (() => {
         const downLinks = [];
         for (const link2 of node.links) {
           const r = renderLink(project, link2, axisRef, prepared);
-          downLinks.push(r.invalid ? r.text ?? "" : `- ${r.markdown ?? ""}`);
+          downLinks.push(
+            r.invalid ? escapePlainLine(String(r.text ?? "").replace(/\r?\n/g, " ")) : `- ${r.markdown ?? ""}`
+          );
         }
         if (downLinks.length > 0) {
           parts.push(downLinks.join("\n"));
@@ -9560,8 +9747,11 @@ ${media.join("\n\n")}`);
         const invalidLinks = [];
         for (const link2 of node.links) {
           const r = renderLink(project, link2, axisRef, prepared);
-          if (r.invalid) invalidLinks.push(r.text ?? "");
-          else validLinks.push(`- ${r.markdown ?? ""}`);
+          if (r.invalid) {
+            invalidLinks.push(escapePlainLine(String(r.text ?? "").replace(/\r?\n/g, " ")));
+          } else {
+            validLinks.push(`- ${r.markdown ?? ""}`);
+          }
         }
         if (validLinks.length > 0) {
           pushBlock(`${LINK_LABEL}
@@ -9666,6 +9856,10 @@ ${validLinks.join("\n")}`);
           `页面《${pageRef.title}》有 ${unfiledCount} 个未归类节点，不属于任何时间轴，未导出`
         );
       }
+    }
+    const globalUnfiledCount = Array.isArray(project.globalUnfiled) ? project.globalUnfiled.length : 0;
+    if (globalUnfiledCount > 0) {
+      notes.push(`项目全局自由画板有 ${globalUnfiledCount} 个节点，不属于任何时间轴，未导出`);
     }
     const downgradedCount = prepared.warnings.length;
     if (downgradedCount > 0) {
@@ -11857,7 +12051,7 @@ ${text}</tr>
       if (shouldIgnoreEntry(name)) continue;
       const key = name.toLowerCase();
       if (seenPaths.has(key)) {
-        throw new Error(`压缩包内存在路径冲突的重复文件：${name}`);
+        throw new Error(`所选文件夹或归档内存在路径冲突的重复文件：${name}`);
       }
       seenPaths.add(key);
       list2.push({ name, bytes: entry.bytes });
@@ -12062,6 +12256,9 @@ ${text}</tr>
         const parsedMedia = parseLinkLine(trimmed);
         if (parsedMedia) {
           pendingBlanks.length = 0;
+          const hashIdx = parsedMedia.dest.indexOf("#");
+          const fragParams = hashIdx >= 0 ? new URLSearchParams(parsedMedia.dest.slice(hashIdx + 1)) : null;
+          const emptyCapFlag = fragParams?.get("tl-empty-cap") === "1";
           let kind;
           let caption;
           if (parsedMedia.image) {
@@ -12070,8 +12267,8 @@ ${text}</tr>
           } else {
             kind = mediaKindFromLabel(parsedMedia.label) || mediaKindFromName(parsedMedia.dest);
             const rawLabel = unescapeLinkText(parsedMedia.label);
-            const mm = /^(视频|音频)[：:]?(.*)$/.exec(rawLabel);
-            caption = mm ? mm[2] ?? "" : rawLabel;
+            const mm = /^(视频|音频)(?:[：:](.*))?$/.exec(rawLabel);
+            caption = emptyCapFlag ? "" : mm ? mm[2] ?? "" : rawLabel;
           }
           media.push({
             kind,
@@ -12085,7 +12282,7 @@ ${text}</tr>
             bodyTail.push(...pendingBlanks);
             pendingBlanks.length = 0;
           }
-          bodyTail.push(line);
+          bodyTail.push(unescapePlainLine(line));
         }
         continue;
       }
@@ -12110,7 +12307,7 @@ ${text}</tr>
           bodyTail.push(...pendingBlanks);
           pendingBlanks.length = 0;
         }
-        bodyTail.push(line);
+        bodyTail.push(unescapePlainLine(line));
         continue;
       }
       if (opts.extractBodyMedia) {
@@ -12331,11 +12528,23 @@ ${tail}` : tail;
       name = baseName(decoded);
       keys.push(name.toLowerCase());
     }
+    const hashIdx = dest.indexOf("#");
+    const fragParams = hashIdx >= 0 ? new URLSearchParams(dest.slice(hashIdx + 1)) : null;
+    const mimeHint = fragParams?.get("tl-mime") || "";
+    const resolveMime = (nm) => {
+      if (mimeHint && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeHint)) return mimeHint;
+      const guessed = guessMime(nm);
+      if (guessed !== "application/octet-stream") return guessed;
+      if (ref.kind === "video") return "video/mp4";
+      if (ref.kind === "audio") return "audio/mpeg";
+      if (ref.kind === "image") return "image/png";
+      return guessed;
+    };
     for (const key of keys) {
       const hit = axisAssets.get(key);
       if (hit !== void 0) {
         const nm = name || baseName(key) || "media";
-        return { name: nm, bytes: hit, mime: guessMime(nm) };
+        return { name: nm, bytes: hit, mime: resolveMime(nm) };
       }
     }
     const picked = findInMediaFiles(mediaFiles, name);
@@ -12344,7 +12553,7 @@ ${tail}` : tail;
       return {
         name: nm,
         bytes: picked.bytes,
-        mime: picked.mime || guessMime(nm)
+        mime: picked.mime || resolveMime(nm)
       };
     }
     return null;
@@ -12357,7 +12566,16 @@ ${tail}` : tail;
     }
     if (dest.startsWith("#")) {
       const slug = decodeDestPath(dest.slice(1));
-      const targetId = record.anchors.get(slug);
+      let targetId = record.anchors.get(slug);
+      if (!targetId) {
+        const lower = slug.toLowerCase();
+        for (const [k, v] of record.anchors) {
+          if (k.toLowerCase() === lower) {
+            targetId = v;
+            break;
+          }
+        }
+      }
       if (!targetId) {
         return { ok: false, reason: formatBrokenLinkReason({ kind: "missing-anchor", slug }) };
       }
@@ -12381,14 +12599,35 @@ ${tail}` : tail;
       return { ok: true, link: { type: "web", target: cleaned, label } };
     }
     const hashAt = dest.indexOf("#");
-    const pathPart = hashAt >= 0 ? dest.slice(0, hashAt) : dest;
+    const pathWithQuery = hashAt >= 0 ? dest.slice(0, hashAt) : dest;
     const anchorPart = hashAt >= 0 ? decodeDestPath(dest.slice(hashAt + 1)) : "";
+    const qAt = pathWithQuery.indexOf("?");
+    const pathPart = qAt >= 0 ? pathWithQuery.slice(0, qAt) : pathWithQuery;
+    const queryParams = qAt >= 0 ? new URLSearchParams(pathWithQuery.slice(qAt + 1)) : null;
     const decodedPath = decodeDestPath(pathPart);
-    if (!isMarkdownName(decodedPath)) {
+    if (queryParams?.get("tl-file") === "1" || !isMarkdownName(decodedPath)) {
       return { ok: true, link: { type: "file", target: decodedPath, label } };
     }
+    const lookupAnchor = (anchors, slug) => {
+      const exact = anchors.get(slug);
+      if (exact) return exact;
+      const lower = slug.toLowerCase();
+      for (const [k, v] of anchors) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return void 0;
+    };
     const resolvedPath = resolveRelativePath(record.path, decodedPath);
-    const targetAxis = axisByPath.get(resolvedPath);
+    let targetAxis = axisByPath.get(resolvedPath);
+    if (!targetAxis) {
+      const lower = resolvedPath.toLowerCase();
+      for (const [k, v] of axisByPath) {
+        if (k.toLowerCase() === lower) {
+          targetAxis = v;
+          break;
+        }
+      }
+    }
     if (!targetAxis) {
       return {
         ok: false,
@@ -12398,7 +12637,7 @@ ${tail}` : tail;
     if (!anchorPart) {
       return { ok: true, link: { type: "axis", target: targetAxis.axisId, label } };
     }
-    const tid = targetAxis.anchors.get(anchorPart);
+    const tid = lookupAnchor(targetAxis.anchors, anchorPart);
     if (!tid) {
       return {
         ok: false,
@@ -12698,9 +12937,9 @@ ${annotation}` : annotation;
   var SHORTCUT_ACTIONS = [
     /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
     { id: "project.new", group: "global", label: "新建项目", desc: "新建一个空白项目", defaultKey: "Ctrl+Shift+P" },
-    { id: "project.open", group: "global", label: "打开项目", desc: "选择本地 zip 项目打开", defaultKey: "Ctrl+O" },
-    { id: "project.save", group: "global", label: "保存", desc: "写回当前本地项目文件；没有句柄时另存为", defaultKey: "Ctrl+S" },
-    { id: "project.saveAs", group: "global", label: "另存为", desc: "选择新位置保存 zip 项目包", defaultKey: "Ctrl+Shift+S" },
+    { id: "project.open", group: "global", label: "打开项目", desc: "选择本地项目文件夹打开", defaultKey: "Ctrl+O" },
+    { id: "project.save", group: "global", label: "保存", desc: "写回当前本地项目文件夹；没有句柄时另存为", defaultKey: "Ctrl+S" },
+    { id: "project.saveAs", group: "global", label: "另存为", desc: "选择新位置保存项目文件夹", defaultKey: "Ctrl+Shift+S" },
     { id: "drafts.open", group: "global", label: "草稿列表", desc: "保存当前为草稿、恢复或删除草稿", defaultKey: "Ctrl+Shift+D" },
     { id: "search.open", group: "global", label: "搜索节点", desc: "按标题、正文、时刻、链接文字搜索", defaultKey: "Ctrl+K" },
     { id: "canvas.focus", group: "global", label: "聚焦选中项", desc: "将选中的节点或时间轴居中聚焦到画布中心", defaultKey: "Ctrl+F" },
@@ -12897,7 +13136,7 @@ ${annotation}` : annotation;
       if (bound && normalizeCombo(bound) === c) {
         return action.id;
       }
-      if (action.aliases) {
+      if (bound === action.defaultKey && action.aliases) {
         for (const alias of action.aliases) {
           if (normalizeCombo(alias) === c) {
             return action.id;
@@ -13794,7 +14033,8 @@ ${annotation}` : annotation;
         {
           label: "存入资料库",
           onClick: () => {
-            for (const id of ids) deps.saveNodeToKnowledge?.(id);
+            const tops = store.topmost(ids);
+            for (const id of tops) deps.saveNodeToKnowledge?.(id);
           }
         },
         { separator: true },
@@ -16155,7 +16395,12 @@ ${annotation}` : annotation;
     }
     function onKeyDown(ev) {
       if (ev.code !== "Space" || ev.repeat) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
       if (isEditableElement(ev.target) || isEditableElement(document.activeElement)) return;
+      if (document.body.classList.contains("has-modal") || document.body.classList.contains("help-open") || Boolean(document.querySelector(".menu, .search-overlay"))) {
+        return;
+      }
+      ev.preventDefault();
       spaceDown = true;
       canvasEl.classList.add("is-pan-ready");
     }
@@ -18651,6 +18896,7 @@ ${annotation}` : annotation;
       input.select();
     }
     function render() {
+      const prevScrollLeft = tabsEl.scrollLeft;
       clearDragState();
       clear(tabsEl);
       labelByPageId.clear();
@@ -18750,6 +18996,8 @@ ${annotation}` : annotation;
           } catch {
           }
         }
+      } else if (prevScrollLeft > 0) {
+        tabsEl.scrollLeft = prevScrollLeft;
       }
     }
     function startRename(pageId) {
@@ -23677,6 +23925,7 @@ ${annotation}` : annotation;
   var DB_VERSION = 1;
   var STORE_NAME = "handles";
   var memHandles = /* @__PURE__ */ new Map();
+  var deletedIds = /* @__PURE__ */ new Set();
   var dbPromise = null;
   function hasIndexedDb() {
     try {
@@ -23728,6 +23977,7 @@ ${annotation}` : annotation;
   }
   async function saveAssetHandle(assetId, handle) {
     if (!assetId || !handle) return false;
+    deletedIds.delete(assetId);
     memHandles.set(assetId, handle);
     if (!hasIndexedDb()) return true;
     try {
@@ -23744,7 +23994,7 @@ ${annotation}` : annotation;
     }
   }
   async function getAssetHandle(assetId) {
-    if (!assetId) return null;
+    if (!assetId || deletedIds.has(assetId)) return null;
     const cached = memHandles.get(assetId);
     if (cached) return cached;
     if (!hasIndexedDb()) return null;
@@ -25776,6 +26026,8 @@ ${annotation}` : annotation;
       if (root !== lastRootRef) {
         lastRootRef = root;
         writtenAssets.clear();
+        memJson = null;
+        memMeta = null;
       }
     }
     async function load() {
@@ -25959,6 +26211,32 @@ ${annotation}` : annotation;
   // src/ui/features/collab/collab-modal.ts
   function createCollabModal(opts) {
     const { client, dialog, toast } = opts;
+    const copyText = (text, okMsg) => {
+      const fallback = () => {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          if (document.execCommand("copy")) {
+            toast.show(okMsg);
+          } else {
+            toast.show("复制失败，请手动选中复制", { kind: "warn" });
+          }
+        } catch {
+          toast.show("复制失败，请手动选中复制", { kind: "warn" });
+        } finally {
+          ta.remove();
+        }
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(text).then(() => toast.show(okMsg)).catch(fallback);
+      } else {
+        fallback();
+      }
+    };
     async function open() {
       const info = client.getSessionInfo();
       if (!info) {
@@ -25968,6 +26246,11 @@ ${annotation}` : annotation;
       let activeUrl = info.urls[0] || info.localUrl;
       const qrBox = h("div", { class: "collab-qr-box" });
       const urlRows = [];
+      const statusLine = h(
+        "p",
+        { class: "dialog-text" },
+        `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`
+      );
       const renderQr = (targetUrl) => {
         activeUrl = targetUrl;
         clear(qrBox);
@@ -26013,9 +26296,7 @@ ${annotation}` : annotation;
                   type: "button",
                   onclick: (ev) => {
                     ev.stopPropagation();
-                    void navigator.clipboard?.writeText(url).then(() => {
-                      toast.show("已复制局域网访问链接");
-                    });
+                    copyText(url, "已复制局域网访问链接");
                   }
                 },
                 "复制"
@@ -26027,42 +26308,62 @@ ${annotation}` : annotation;
         })
       );
       renderQr(activeUrl);
-      await dialog.open({
-        title: "局域网远程协作",
-        content: [
-          h("div", { class: "collab-modal-body" }, [
-            qrBox,
-            h("div", { class: "collab-info" }, [
-              h("p", { class: "dialog-text" }, `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`),
-              h("div", { class: "collab-token-row" }, [
-                h("span", { class: "dialog-hint" }, "手输协作口令："),
-                h("code", { class: "collab-token-badge" }, info.token),
-                h(
-                  "button",
-                  {
-                    class: "btn btn-small",
-                    type: "button",
-                    onclick: () => {
-                      void navigator.clipboard?.writeText(info.token).then(() => {
-                        toast.show("已复制协作口令");
-                      });
-                    }
-                  },
-                  "复制口令"
-                )
-              ]),
-              h(
-                "p",
-                { class: "dialog-hint" },
-                info.urls.length > 1 ? "手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。" : "手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。"
-              ),
-              urlList
-            ])
-          ])
-        ],
-        actions: [{ label: "关闭", value: "close", primary: true }],
-        dismissValue: null
+      const reconnectBtn = h(
+        "button",
+        {
+          class: "btn btn-small",
+          type: "button",
+          hidden: client.connected,
+          onclick: () => {
+            client.reconnect();
+            toast.show("正在尝试重新连接局域网服务…");
+          }
+        },
+        "重新连接"
+      );
+      const unsubState = client.onStateChange((st) => {
+        const label = client.connected ? `当前在线设备：${st.peerCount} 台（版本 rev ${st.rev}）` : `当前已断开连接（上次版本 rev ${st.rev}）`;
+        statusLine.textContent = label;
+        reconnectBtn.hidden = client.connected;
       });
+      try {
+        await dialog.open({
+          title: "局域网远程协作",
+          content: [
+            h("div", { class: "collab-modal-body" }, [
+              qrBox,
+              h("div", { class: "collab-info" }, [
+                h("div", { class: "collab-token-row" }, [statusLine, reconnectBtn]),
+                h("div", { class: "collab-token-row" }, [
+                  h("span", { class: "dialog-hint" }, "手输协作口令："),
+                  h("code", { class: "collab-token-badge" }, info.token),
+                  h(
+                    "button",
+                    {
+                      class: "btn btn-small",
+                      type: "button",
+                      onclick: () => {
+                        copyText(info.token, "已复制协作口令");
+                      }
+                    },
+                    "复制口令"
+                  )
+                ]),
+                h(
+                  "p",
+                  { class: "dialog-hint" },
+                  info.urls.length > 1 ? "手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。" : "手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。"
+                ),
+                urlList
+              ])
+            ])
+          ],
+          actions: [{ label: "关闭", value: "close", primary: true }],
+          dismissValue: null
+        });
+      } finally {
+        unsubState();
+      }
     }
     return { open };
   }
@@ -26547,7 +26848,13 @@ ${annotation}` : annotation;
         for (const m of src.media) {
           const assetMeta = bundle.assets[m.asset];
           if (assetMeta) {
-            projectStore.addAsset({ id: m.asset, ...assetMeta }, targetId);
+            const added = projectStore.addAsset({ id: m.asset, ...assetMeta }, targetId);
+            if (added && m.caption) {
+              const targetNode = projectStore.findNode(targetId);
+              if (targetNode && targetNode.media.length > 0) {
+                projectStore.setMediaCaption(targetId, targetNode.media.length - 1, m.caption, "action");
+              }
+            }
           }
         }
         for (const link2 of src.links) {
@@ -26557,18 +26864,33 @@ ${annotation}` : annotation;
         }
       };
       projectStore.batch("从资料库复制到项目", () => {
+        const nodeIdMap = /* @__PURE__ */ new Map();
+        const visited = [];
         const stack = [{ srcId: bundle.rootId, dstId: rootNewId }];
         const seen = /* @__PURE__ */ new Set();
         while (stack.length > 0) {
           const { srcId, dstId } = stack.pop();
           if (seen.has(srcId) || !hasOwn(bundle.nodes, srcId)) continue;
           seen.add(srcId);
+          nodeIdMap.set(srcId, dstId);
+          visited.push({ srcId, dstId });
           const src = bundle.nodes[srcId];
           applyNodeContent(dstId, src);
           for (const cid of src.children) {
             const childDstId = projectStore.addChild(dstId);
             if (childDstId) {
               stack.push({ srcId: cid, dstId: childDstId });
+            }
+          }
+        }
+        for (const { srcId, dstId } of visited) {
+          const src = bundle.nodes[srcId];
+          for (const link2 of src.links) {
+            if (link2.type === "node") {
+              const mappedTarget = nodeIdMap.get(link2.target);
+              if (mappedTarget && mappedTarget !== dstId) {
+                projectStore.addLink(dstId, { ...link2, target: mappedTarget });
+              }
             }
           }
         }
@@ -27989,6 +28311,7 @@ ${annotation}` : annotation;
         req.onerror = () => reject(req.error ?? new Error("读取项目列表缓存失败"));
       });
       const out = [];
+      memEntries.clear();
       for (const raw of list2) {
         const entry = normalizeEntry(raw);
         if (entry) {
@@ -28084,6 +28407,15 @@ ${annotation}` : annotation;
   }
   function createProjectRegistry(opts) {
     const getRootDir = opts?.getRootDir ?? (() => null);
+    let lastRootRef = null;
+    function syncRootCache() {
+      const root = getRootDir();
+      if (root !== lastRootRef) {
+        lastRootRef = root;
+        memEntries.clear();
+        memHandles2.clear();
+      }
+    }
     async function readRootFileDetailed() {
       const root = getRootDir();
       if (!root) return { status: "missing", entries: [] };
@@ -28143,6 +28475,7 @@ ${annotation}` : annotation;
       return sortEntries(Array.from(map.values()));
     }
     async function syncFromRoot() {
+      syncRootCache();
       const cached = await idbGetAllEntries();
       const fromRoot = await readRootFile();
       if (!fromRoot) return sortEntries(cached);
@@ -28150,7 +28483,7 @@ ${annotation}` : annotation;
       for (const entry of merged) {
         await idbPutEntry(entry);
       }
-      if (merged.length !== fromRoot.length) {
+      if (JSON.stringify(merged) !== JSON.stringify(sortEntries(fromRoot))) {
         await writeRootFile(merged);
       }
       return merged;
@@ -28159,9 +28492,11 @@ ${annotation}` : annotation;
       return await syncFromRoot();
     }
     async function getHandle(id) {
+      syncRootCache();
       return await idbGetHandle(id);
     }
     async function upsert(project, dirHandle, upsertOpts) {
+      syncRootCache();
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const folderName = dirHandle.name || project.meta.title || "未命名项目";
       const diskRes = await readRootFileDetailed();
@@ -28230,9 +28565,12 @@ ${annotation}` : annotation;
       return entry;
     }
     async function remove(id) {
+      syncRootCache();
       await idbDeleteEntry(id);
       const remaining = sortEntries(await idbGetAllEntries());
-      await writeRootFile(remaining);
+      if (getRootDir()) {
+        return await writeRootFile(remaining);
+      }
       return true;
     }
     async function findByFolderName(folderName) {
@@ -29553,7 +29891,7 @@ ${annotation}` : annotation;
             h(
               "p",
               { class: "dialog-hint" },
-              "草稿只存了文字和结构，图片 / 视频需要重新关联。"
+              "草稿只存了文字和结构；若原项目文件夹当前无法读取，部分图片 / 视频可能需要重新关联。"
             ),
             others > 0 ? h(
               "p",
@@ -29844,14 +30182,15 @@ ${annotation}` : annotation;
             "p",
             { class: "dialog-hint" },
             joinLines([
-              "导出：单条时间轴导出为一个 md（有媒体时打包成 zip）；整页或多条时间轴导出为文件夹结构的 zip。",
-              "导入：支持 .md 文件和本工具导出的 .zip。"
+              "导出：单条时间轴导出为一个 md（有媒体时输出为含 assets/ 的文件夹）；整页或多条时间轴输出为分层目录结构。",
+              "导入：支持选择 .md 文件，或直接导入本工具导出的 Markdown 文件夹（保留媒体与内部链接）。"
             ])
           )
         ],
         actions: [
           { label: "取消", value: null },
           { label: "导入 Markdown", value: "import" },
+          { label: "导入 Markdown 文件夹", value: "import-dir" },
           { label: "导出 Markdown", value: "export", primary: true }
         ],
         dismissValue: null
@@ -29861,6 +30200,12 @@ ${annotation}` : annotation;
           await openImportFlow();
         } catch (err) {
           await dialog.alert({ title: "导入 Markdown 失败", message: errorMessage2(err) });
+        }
+      } else if (choice === "import-dir") {
+        try {
+          await openImportDirectoryFlow();
+        } catch (err) {
+          await dialog.alert({ title: "导入 Markdown 文件夹失败", message: errorMessage2(err) });
         }
       } else if (choice === "export") {
         try {
@@ -29951,7 +30296,9 @@ ${annotation}` : annotation;
                 explicitSet.delete(page.id);
               }
               const allSelected = page.axes.length > 0 && page.axes.every((a) => axisSet.has(a.id));
-              if (!allSelected) {
+              if (allSelected) {
+                explicitSet.add(page.id);
+              } else {
                 explicitSet.delete(page.id);
               }
               syncPage();
@@ -29993,8 +30340,8 @@ ${annotation}` : annotation;
           "p",
           { class: "dialog-hint" },
           joinLines([
-            "只勾一条时间轴：导出单个 md；这条时间轴有媒体时改为下载 zip（根目录是 md 和 assets/）。",
-            "勾选整页或同页多条时间轴：下载页面文件夹结构的 zip；勾选多个页面：最外层再加一个项目文件夹。"
+            "只勾一条时间轴：导出单个 md；这条时间轴有媒体时改为输出到文件夹（根目录是 md 和 assets/）。",
+            "勾选整页或同页多条时间轴：输出为页面文件夹结构；勾选多个页面：最外层再加一个项目文件夹。"
           ])
         )
       );
@@ -30065,7 +30412,9 @@ ${annotation}` : annotation;
       let selectedAxisIds = [...initial.axisIds];
       const explicitPageIds = [...initial.explicitPageIds];
       let rounds = 0;
-      while (rounds++ <= MAX_PRECHECK_ROUNDS) {
+      let converged = false;
+      while (rounds < MAX_PRECHECK_ROUNDS) {
+        rounds++;
         let precheck;
         try {
           precheck = precheckMarkdownExport(project, selectedAxisIds, { explicitPageIds });
@@ -30074,6 +30423,7 @@ ${annotation}` : annotation;
           return null;
         }
         if (precheck.warnings.length === 0) {
+          converged = true;
           break;
         }
         const currentSet = new Set(selectedAxisIds);
@@ -30086,9 +30436,10 @@ ${annotation}` : annotation;
           selectedAxisIds = [...selectedAxisIds, ...expandable];
           continue;
         }
+        converged = true;
         break;
       }
-      if (rounds > MAX_PRECHECK_ROUNDS) {
+      if (!converged) {
         await dialog.alert({ title: "导出失败", message: "链接关系过于复杂，无法完成预检" });
         return null;
       }
@@ -30113,14 +30464,24 @@ ${annotation}` : annotation;
             for (const entry of result.entries) {
               await writeFileAtRelPath(pickedDir, entry.name, entry.bytes);
             }
-            outputLabel = `已导出到文件夹 ${pickedDir.name}/${result.folderName}`;
-          } else {
-            const mdEntries = result.entries.filter((e) => /\.md$/i.test(e.name));
-            for (const entry of mdEntries) {
-              const base = entry.name.split("/").pop() || entry.name;
-              downloadBytes(entry.bytes, base, "text/markdown;charset=utf-8");
+            if (result.level === "timeline") {
+              const mdEntry = result.entries.find((e) => /\.md$/i.test(e.name));
+              outputLabel = mdEntry ? `已导出到文件夹 ${pickedDir.name}/${mdEntry.name}（含 assets/）` : `已导出到文件夹 ${pickedDir.name}`;
+            } else {
+              outputLabel = `已导出到文件夹 ${pickedDir.name}/${result.folderName}`;
             }
-            outputLabel = `当前浏览器不支持文件夹导出，已逐个下载 ${mdEntries.length} 个 .md 文件`;
+          } else {
+            let mdCount = 0;
+            let mediaCount = 0;
+            for (const entry of result.entries) {
+              const base = entry.name.split("/").pop() || entry.name;
+              const isMd = /\.md$/i.test(entry.name);
+              const mime = isMd ? "text/markdown;charset=utf-8" : guessMime(base);
+              downloadBytes(entry.bytes, base, mime);
+              if (isMd) mdCount++;
+              else mediaCount++;
+            }
+            outputLabel = mediaCount > 0 ? `当前浏览器不支持文件夹导出，已逐个下载 ${mdCount} 个 .md 文件及 ${mediaCount} 个媒体文件（请将媒体文件放入同级 assets/ 目录）` : `当前浏览器不支持文件夹导出，已逐个下载 ${mdCount} 个 .md 文件`;
           }
         } else {
           const mdBytes = new TextEncoder().encode(result.text);
@@ -33311,7 +33672,7 @@ ${annotation}` : annotation;
           const entry = req.result;
           result = entry ? entry.value : null;
         };
-        tx.oncomplete = () => resolve(result);
+        tx.oncomplete = () => resolve(result ?? (memWorkspace.has(key) ? memWorkspace.get(key) : null));
         tx.onerror = () => reject(tx.error ?? new Error("读取工作空间缓存失败"));
       });
     } catch {
@@ -33319,6 +33680,8 @@ ${annotation}` : annotation;
     }
   }
   async function kvSet(key, value) {
+    const prevExists = memWorkspace.has(key);
+    const prevValue = memWorkspace.get(key);
     memWorkspace.set(key, value);
     try {
       const db = await openWorkspaceDb();
@@ -33337,6 +33700,8 @@ ${annotation}` : annotation;
         tx.onabort = () => reject(tx.error ?? new Error("写入工作空间缓存被中断"));
       });
     } catch {
+      if (prevExists) memWorkspace.set(key, prevValue);
+      else memWorkspace.delete(key);
       return false;
     }
   }
@@ -35475,9 +35840,10 @@ ${annotation}` : annotation;
       setShortcutStatus(`正在录制「${SHORTCUT_BY_ID[actionId].label}」：请按下新的快捷键，Esc 取消。`);
       renderShortcutRows();
       captureHandler = (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         ev.preventDefault();
         ev.stopImmediatePropagation();
-        if (ev.key === "Escape") {
+        if (ev.key === "Escape" && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
           stopCapture();
           renderShortcutRows();
           setShortcutStatus("已取消录制");
@@ -35540,7 +35906,7 @@ ${annotation}` : annotation;
         {
           id: "global",
           title: `全局命令（${SHORTCUT_ACTIONS.filter((a) => a.group === "global").length} 项）`,
-          hint: "带 Ctrl 或 Alt，在输入框里也能用；Ctrl+N / Ctrl+R 可能被浏览器占用。"
+          hint: "12 项非编辑命令在输入框内可用；6 项编辑命令让位原生文本编辑；Ctrl+N / Ctrl+R 可能被浏览器占用。"
         },
         {
           id: "canvas",
@@ -36424,7 +36790,9 @@ ${annotation}` : annotation;
         { class: "general-hint" },
         "按阈值分流时：小于阈值的文件自动复制到项目 assets/（防丢图），大于等于阈值的大文件自动仅引用原文件（省磁盘空间、秒导入）。"
       );
+      let prefSaveSeq = 0;
       assetPolicySelect.addEventListener("change", () => {
+        const seq = ++prefSaveSeq;
         const nextPolicy = assetPolicySelect.value;
         thresholdInput.disabled = nextPolicy !== "threshold";
         void savePreferenceChange(
@@ -36433,7 +36801,7 @@ ${annotation}` : annotation;
           },
           "已保存媒体素材存储方式"
         ).then((ok) => {
-          if (!ok) {
+          if (!ok && seq === prefSaveSeq) {
             const cur = workspace.getSettings().preferences.assetStoragePolicy;
             assetPolicySelect.value = cur;
             thresholdInput.disabled = cur !== "threshold";
@@ -36441,8 +36809,15 @@ ${annotation}` : annotation;
         });
       });
       thresholdInput.addEventListener("change", () => {
-        const raw = Math.round(Number(thresholdInput.value));
-        const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(2048, raw)) : 50;
+        const text = thresholdInput.value.trim();
+        const num = Number(text);
+        if (!text || !Number.isFinite(num)) {
+          thresholdInput.value = String(workspace.getSettings().preferences.assetThresholdMb);
+          setGeneralStatus("分流阈值请输入 1~2048 的数字，已恢复当前值", "warn");
+          return;
+        }
+        const seq = ++prefSaveSeq;
+        const clamped = Math.max(1, Math.min(2048, Math.round(num)));
         thresholdInput.value = String(clamped);
         void savePreferenceChange(
           (p) => {
@@ -36450,7 +36825,7 @@ ${annotation}` : annotation;
           },
           `已保存分流阈值：${clamped} MB`
         ).then((ok) => {
-          if (!ok) {
+          if (!ok && seq === prefSaveSeq) {
             thresholdInput.value = String(workspace.getSettings().preferences.assetThresholdMb);
           }
         });
@@ -36797,7 +37172,7 @@ ${annotation}` : annotation;
             h(
               "div",
               { class: "help-map-topbtns" },
-              "文件（新建 / 打开 / 另存为 / 草稿 / Markdown / 打印视图）· 保存 · 撤销 / 重做 · 视图（方向 / 连接线 / 主题）· 缩放 · 收藏 · 搜索 · 设置 · 帮助"
+              "文件（新建 / 打开 / 另存为 / 自动保存 / 草稿 / Markdown / 打印视图）· 保存 · 撤销 / 重做 · 视图（方向 / 连接线 / 主题）· 缩放 / 适应窗口 · 收藏 · 搜索 · 协作 · 设置 · 帮助"
             )
           ]),
           h("div", { class: "help-map-tabs" }, [badge(2), "页面标签：页面一　页面二　＋"]),
@@ -36850,7 +37225,7 @@ ${annotation}` : annotation;
         {
           n: 3,
           title: "画布",
-          text: "每条时间轴是一条主轴，支持三种视图：纵向（自上而下，支持 4 种连接线）、横向（自左向右上下交替展开，支持圆角/直角折线）与鱼骨图（60° 斜向分支上下交替展开，固定鱼骨斜折线）。可以拖拽排序 / 变成子节点，按 Ctrl+F 居中聚焦当前选中节点或时间轴，Alt+悬停出现新增加号，空白处右键有画布菜单。"
+          text: `每条时间轴是一条主轴，支持三种视图：纵向（自上而下，支持 4 种连接线）、横向（自左向右上下交替展开，支持圆角/直角折线）与鱼骨图（60° 斜向分支上下交替展开，固定鱼骨斜折线）。可以拖拽排序 / 变成子节点，按 ${kbdOf("canvas.focus")} 居中聚焦当前选中节点或时间轴，Alt+悬停出现新增加号，空白处右键有画布菜单。`
         },
         {
           n: 4,
@@ -36890,7 +37265,7 @@ ${annotation}` : annotation;
           stepCard(
             1,
             "新建或打开项目",
-            "点顶栏「新建」开始空白项目，或点「打开」选择本地 zip 项目包。当前有未保存修改时会先询问是否放弃。"
+            "点顶栏「文件 → 新建项目」开始空白项目，或点「文件 → 打开本地项目…」选择项目文件夹（timeline.json + assets/）。当前有未保存修改时会先询问是否放弃。"
           ),
           stepCard(
             2,
@@ -36910,12 +37285,12 @@ ${annotation}` : annotation;
           stepCard(
             5,
             "保存或存草稿",
-            `顶栏「保存」写回本地 zip（${kbdOf("project.save")}），「另存为」换位置（${kbdOf("project.saveAs")}）；「草稿」把当前内容存进浏览器本地（${kbdOf("drafts.open")}），不打包、不下载。`
+            `顶栏「保存」写回当前项目文件夹（${kbdOf("project.save")}），「另存为」换新目录（${kbdOf("project.saveAs")}）；「文件 → 草稿」把当前内容存为草稿（${kbdOf("drafts.open")}）。`
           ),
           stepCard(
             6,
             "打印 / PNG / Markdown",
-            `点「打印视图」（${kbdOf("print.open")}）预览并打印 / 存为 PDF / 导出 PNG；点「Markdown」可导入导出 Markdown 或带媒体的 zip。`
+            `点「文件 → 打印视图 / 导出…」（${kbdOf("print.open")}）预览并打印 / 存为 PDF / 导出 PNG；点「文件 → Markdown 导入 / 导出…」可导入导出 .md 文件或含 assets/ 的 Markdown 文件夹。`
           )
         ]),
         h("div", { class: "help-tip" }, [
@@ -36930,29 +37305,29 @@ ${annotation}` : annotation;
         h(
           "p",
           { class: "help-pane-lead" },
-          "草稿是浏览器本地的临时工作副本；zip 才是可以移动、分享的项目文件。"
+          "草稿是临时工作副本（离线绑定目录时同时落盘 drafts/ 与浏览器 IndexedDB；未绑定目录或局域网模式下仅存当前浏览器）；项目文件夹（timeline.json + assets/）才是可移动、分享的完整项目。"
         ),
         h("div", { class: "help-cards" }, [
           infoCard(
             "双态草稿记录了什么",
-            "草稿区分「已保存 / 未保存修改」两种状态，只保存文字与结构（不含图片 / 视频 / 音频字节）。如果当前项目已经保存过本地 zip，还会记下本地文件句柄、文件名和当时的内容基准。"
+            "草稿区分「已保存 / 未保存修改」两种状态，只保存文字与结构（不含图片 / 视频 / 音频字节）。如果当前项目已经保存过本地项目文件夹，还会记下目录句柄、文件夹名和当时的内容基准。"
           ),
           infoCard(
             "本地句柄三方比较",
-            "打开带本地位置的草稿时，应用会读取本地 zip，与草稿、基准快照做三方比较：只有一边改过的字段和节点自动合并；两边改成不同值、一边删除一边修改、两边移到不同位置或排出不同顺序时，列出全部冲突。"
+            "打开带本地位置的草稿时，应用会读取本地 timeline.json，与草稿、基准快照做三方比较：只有一边改过的字段和节点自动合并；两边改成不同值、一边删除一边修改、两边移到不同位置或排出不同顺序时，列出全部冲突。"
           ),
           infoCard(
             "冲突逐项选择与覆盖",
-            "每项冲突都可以选择「本地」或「草稿」，也支持批量选择。你可以「合并并写回本地」，或二次确认后「用草稿完全覆盖本地」，也可「取消」保持不变。写回时会保留本地包中同 ID 的嵌入素材字节。"
+            "每项冲突都可以选择「本地」或「草稿」，也支持批量选择。你可以「合并并写回本地」，或二次确认后「用草稿完全覆盖本地」，也可「取消」保持不变。写回时会保留本地项目文件夹中同 ID 的嵌入素材字节。"
           ),
           infoCard(
             "写回前备份与一键撤销",
-            "每次写回前自动保留一份原本地 zip 与草稿状态（只留最新一份）。写回后的提示条可点「撤销写回」，草稿列表底部也有「恢复备份」入口；本地文件被移动、删除或损坏时，可重新选择或仅恢复草稿内容。"
+            "每次写回前自动保留一份原本地项目与草稿状态。写回后的提示条可点「撤销写回」，草稿列表底部也有「恢复备份」入口；本地文件夹被移动、删除或损坏时，可重新选择或仅恢复草稿内容。"
           )
         ]),
         h("div", { class: "help-tip" }, [
           h("strong", null, "注意："),
-          "草稿存在当前浏览器里，不会跨设备同步；换电脑或清理浏览器数据前，请先保存 zip 项目包。"
+          "未绑定数据目录或局域网服务端模式下，草稿仅存在当前浏览器里；换电脑或清理浏览器数据前，请先保存项目文件夹。"
         ])
       ]);
     }
@@ -36962,29 +37337,29 @@ ${annotation}` : annotation;
         h(
           "p",
           { class: "help-pane-lead" },
-          "字体库与排版设置属于整个应用，所有项目共用，保存在应用根目录。"
+          "支持「共享字体库」（随数据目录共享）与「本机私有字体」（仅当前浏览器可用）两种模式。"
         ),
         h("div", { class: "help-cards" }, [
           infoCard(
-            "全局字体库",
-            "到「设置 → 字体」上传 woff2 / woff / ttf / otf 字体文件，二进制保存在应用根目录 fonts/，清单与 SHA-256 哈希写入 settings.json。可修改显示名称或删除；相同内容的字体自动去重，损坏或不支持的文件不会被加入。"
+            "共享字体库",
+            "到「设置 → 字体」上传 woff2 / woff / ttf / otf 字体文件，二进制保存在数据目录 fonts/，清单与 SHA-256 哈希写入 settings.json（局域网协作下所有设备共享）。相同内容自动去重。"
+          ),
+          infoCard(
+            "本机私有字体",
+            "点击「选择本机字体」可将字体仅缓存在当前浏览器（IndexedDB + localStorage），无需绑定数据目录、也不会上传到服务端或写入主机 settings.json，适合临时设备或个人阅读偏好。"
           ),
           infoCard(
             "四角色独立排版",
-            "界面：顶栏、页面标签、属性面板、弹窗、菜单等；标题：节点标题、时间轴标题、打印标题；正文：节点正文；时刻：节点上的时刻标签。每个角色都能独立设置字体、字号、字重、行高，修改后立即生效。"
-          ),
-          infoCard(
-            "打印与 PNG 同步生效",
-            "内容角色同时作用于画布、打印 / PDF 和 PNG 导出。字体加载完成后卡片与连接线会自动重新测量；PNG 导出会直接使用对应角色字体并将自定义字体内嵌进图片，避免导出后字体走样。"
+            "界面、标题、正文、时刻四个角色都能独立设置字体、字号、字重、行高，修改后立即生效，并在画布、打印 / PDF 和 PNG 导出中同步应用。"
           ),
           infoCard(
             "换机安全回退",
-            "字体不写进项目 zip，换电脑或把项目分享给别人时，缺少或校验不符的字体会提示并安全回退到默认系统字体。删除正在使用的字体时，仅将该角色的字体族回退默认，字号、字重、行高完整保留。"
+            "字体不写进项目文件夹，换电脑或把项目分享给别人时，缺少或校验不符的字体会提示并安全回退到默认系统字体。删除使用中字体仅回退该角色字体族，保留字号、字重、行高。"
           )
         ]),
         h("div", { class: "help-tip" }, [
           h("strong", null, "提示："),
-          "字体上传需要先绑定应用根目录并获得写入权限；请只上传你有权使用的字体文件。"
+          "上传共享字体需要先绑定数据目录并获得写入权限；本机私有字体免根目录权限。请只使用你有权使用的字体文件。"
         ])
       ]);
     }
@@ -36992,7 +37367,11 @@ ${annotation}` : annotation;
       const wrap2 = h("div", { class: "help-shortcuts" });
       const bindings = currentBindings();
       const groups = [
-        { id: "global", title: "全局命令", hint: "带 Ctrl / Alt，在输入框里也能用" },
+        {
+          id: "global",
+          title: "全局命令",
+          hint: "12 项非编辑命令在输入框内也可用；6 项编辑命令让位原生文本编辑；弹窗/菜单打开时不响应"
+        },
         { id: "canvas", title: "画布编辑命令", hint: "在画布上或选中节点时生效" }
       ];
       for (const group of groups) {
@@ -37129,6 +37508,9 @@ ${annotation}` : annotation;
       if (shortcutBox) {
         clear(shortcutBox);
         shortcutBox.appendChild(buildShortcutBox());
+      }
+      if (activeTab === "start" || activeTab === "layout") {
+        selectTab(activeTab);
       }
     }
     function markSeen() {
@@ -38150,6 +38532,13 @@ ${annotation}` : annotation;
       void workspace.setAutoSaveQuick(nextOn).then((ok) => {
         if (!ok) return;
         controller.topbarStatus.render();
+        if (!workspace.isServerManaged && workspace.status !== "ready") {
+          toast.show(
+            nextOn ? "已临时开启自动保存（未授权数据目录，仅本次会话有效）" : "已临时关闭自动保存（未授权数据目录，仅本次会话有效）",
+            { kind: "warn" }
+          );
+          return;
+        }
         if (nextOn && !fsio.hasHandle && !fsio.fileName) {
           toast.show("已开启自动保存：未保存为项目文件夹前，修改将自动存入「草稿列表」");
         } else if (!nextOn) {

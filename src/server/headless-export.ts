@@ -6,6 +6,7 @@ import {
   PROJECT_FILE_NAME,
   inspectMarkdownFolderEntries,
   prepareMarkdownImport,
+  safeFileName,
   toProjectFromMarkdownImport,
   type MarkdownFileEntry,
   type Project,
@@ -120,7 +121,7 @@ interface MiniCdpSession {
   close(): Promise<void>;
 }
 
-async function openHeadlessPage(url: string): Promise<MiniCdpSession> {
+export async function openHeadlessPage(url: string): Promise<MiniCdpSession> {
   const chromePath = findChromeExecutable();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-cli-chrome-'));
   const args = [
@@ -333,7 +334,7 @@ async function openHeadlessPage(url: string): Promise<MiniCdpSession> {
   }
 }
 
-async function prepareSessionWithInput(
+export async function prepareSessionWithInput(
   input: LoadedExportInput,
   rootDir: string,
   pageIndex?: number
@@ -362,11 +363,14 @@ async function prepareSessionWithInput(
             name: payload.name,
             mime: payload.mime,
           });
-          await fetch(`http://127.0.0.1:${server.port}/api/assets?${q.toString()}`, {
+          const upRes = await fetch(`http://127.0.0.1:${server.port}/api/assets?${q.toString()}`, {
             method: 'POST',
             headers: { 'content-type': payload.mime || 'application/octet-stream' },
             body: new Uint8Array(payload.bytes),
           });
+          if (!upRes.ok) {
+            throw new Error(`无头导出上传素材「${payload.name}」失败（HTTP ${upRes.status}）`);
+          }
         }
       }
       await page.evaluate(`
@@ -378,8 +382,11 @@ async function prepareSessionWithInput(
 
     const targetPageId = await page.evaluate<string>(`
       const pages = TL.store.project.pages;
-      const idx = ${Math.max(0, (pageIndex ?? 1) - 1)};
-      const chosen = pages[Math.min(idx, pages.length - 1)] ?? pages[0];
+      const requested = ${Math.max(1, pageIndex ?? 1)};
+      if (requested > pages.length) {
+        throw new Error('页码超出范围：请求第 ' + requested + ' 页，但项目共 ' + pages.length + ' 页');
+      }
+      const chosen = pages[requested - 1];
       if (chosen) TL.store.setActivePage(chosen.id);
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
       return chosen ? chosen.id : '';
@@ -410,9 +417,15 @@ export async function exportInputToPng(opts: {
 }): Promise<{ outputPath: string; width: number; height: number; warnings: string[] }> {
   const input = loadExportInput(opts.inputPath);
   const scale = typeof opts.scale === 'number' && Number.isFinite(opts.scale) ? opts.scale : 2;
-  const resolvedOut = path.resolve(
-    opts.outputPath || path.join(path.dirname(path.resolve(opts.inputPath)), `${input.title}.png`)
-  );
+  const inputDir = path.dirname(path.resolve(opts.inputPath));
+  const defaultOut = path.join(inputDir, `${safeFileName(input.title)}.png`);
+  const resolvedOut = path.resolve(opts.outputPath || defaultOut);
+  if (!opts.outputPath) {
+    const rel = path.relative(inputDir, resolvedOut);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('默认输出路径越界，请使用 -o 显式指定输出路径');
+    }
+  }
 
   const { page, targetPageId, cleanup } = await prepareSessionWithInput(
     input,
@@ -458,9 +471,15 @@ export async function exportInputToPdf(opts: {
   rootDir: string;
 }): Promise<{ outputPath: string; bytes: number; warnings: string[] }> {
   const input = loadExportInput(opts.inputPath);
-  const resolvedOut = path.resolve(
-    opts.outputPath || path.join(path.dirname(path.resolve(opts.inputPath)), `${input.title}.pdf`)
-  );
+  const inputDir = path.dirname(path.resolve(opts.inputPath));
+  const defaultOut = path.join(inputDir, `${safeFileName(input.title)}.pdf`);
+  const resolvedOut = path.resolve(opts.outputPath || defaultOut);
+  if (!opts.outputPath) {
+    const rel = path.relative(inputDir, resolvedOut);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('默认输出路径越界，请使用 -o 显式指定输出路径');
+    }
+  }
 
   const { page, targetPageId, cleanup } = await prepareSessionWithInput(
     input,

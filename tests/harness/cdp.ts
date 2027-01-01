@@ -1,4 +1,4 @@
-/* 极简强类型 Chrome DevTools Protocol 客户端：仅使用 Node 24 内置 WebSocket 与标准模块，不依赖 puppeteer。 */
+/* 极简强类型 Chrome DevTools Protocol 客户端：仅使用 Node 22.18+ 内置 WebSocket 与标准模块，不依赖 puppeteer。 */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';

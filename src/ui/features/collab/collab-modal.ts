@@ -15,6 +15,33 @@ export function createCollabModal(opts: {
 }): CollabModalApi {
   const { client, dialog, toast } = opts;
 
+  const copyText = (text: string, okMsg: string): void => {
+    const fallback = (): void => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (document.execCommand('copy')) {
+          toast.show(okMsg);
+        } else {
+          toast.show('复制失败，请手动选中复制', { kind: 'warn' });
+        }
+      } catch {
+        toast.show('复制失败，请手动选中复制', { kind: 'warn' });
+      } finally {
+        ta.remove();
+      }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(() => toast.show(okMsg)).catch(fallback);
+    } else {
+      fallback();
+    }
+  };
+
   async function open(): Promise<void> {
     const info = client.getSessionInfo();
     if (!info) {
@@ -25,6 +52,11 @@ export function createCollabModal(opts: {
     let activeUrl = info.urls[0] || info.localUrl;
     const qrBox = h('div', { class: 'collab-qr-box' });
     const urlRows: HTMLElement[] = [];
+    const statusLine = h(
+      'p',
+      { class: 'dialog-text' },
+      `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`
+    );
 
     const renderQr = (targetUrl: string): void => {
       activeUrl = targetUrl;
@@ -72,9 +104,7 @@ export function createCollabModal(opts: {
                 type: 'button',
                 onclick: (ev: MouseEvent) => {
                   ev.stopPropagation();
-                  void navigator.clipboard?.writeText(url).then(() => {
-                    toast.show('已复制局域网访问链接');
-                  });
+                  copyText(url, '已复制局域网访问链接');
                 },
               },
               '复制'
@@ -88,44 +118,68 @@ export function createCollabModal(opts: {
 
     renderQr(activeUrl);
 
-    await dialog.open<'close' | null>({
-      title: '局域网远程协作',
-      content: [
-        h('div', { class: 'collab-modal-body' }, [
-          qrBox,
-          h('div', { class: 'collab-info' }, [
-            h('p', { class: 'dialog-text' }, `当前在线设备：${info.peerCount} 台（版本 rev ${info.rev}）`),
-            h('div', { class: 'collab-token-row' }, [
-              h('span', { class: 'dialog-hint' }, '手输协作口令：'),
-              h('code', { class: 'collab-token-badge' }, info.token),
-              h(
-                'button',
-                {
-                  class: 'btn btn-small',
-                  type: 'button',
-                  onclick: () => {
-                    void navigator.clipboard?.writeText(info.token).then(() => {
-                      toast.show('已复制协作口令');
-                    });
-                  },
-                },
-                '复制口令'
-              ),
-            ]),
-            h(
-              'p',
-              { class: 'dialog-hint' },
-              info.urls.length > 1
-                ? '手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。'
-                : '手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。'
-            ),
-            urlList,
-          ]),
-        ]),
-      ],
-      actions: [{ label: '关闭', value: 'close', primary: true }],
-      dismissValue: null,
+    const reconnectBtn = h(
+      'button',
+      {
+        class: 'btn btn-small',
+        type: 'button',
+        hidden: client.connected,
+        onclick: () => {
+          client.reconnect();
+          toast.show('正在尝试重新连接局域网服务…');
+        },
+      },
+      '重新连接'
+    ) as HTMLButtonElement;
+
+    const unsubState = client.onStateChange((st) => {
+      const label = client.connected
+        ? `当前在线设备：${st.peerCount} 台（版本 rev ${st.rev}）`
+        : `当前已断开连接（上次版本 rev ${st.rev}）`;
+      statusLine.textContent = label;
+      reconnectBtn.hidden = client.connected;
     });
+
+    try {
+      await dialog.open<'close' | null>({
+        title: '局域网远程协作',
+        content: [
+          h('div', { class: 'collab-modal-body' }, [
+            qrBox,
+            h('div', { class: 'collab-info' }, [
+              h('div', { class: 'collab-token-row' }, [statusLine, reconnectBtn]),
+              h('div', { class: 'collab-token-row' }, [
+                h('span', { class: 'dialog-hint' }, '手输协作口令：'),
+                h('code', { class: 'collab-token-badge' }, info.token),
+                h(
+                  'button',
+                  {
+                    class: 'btn btn-small',
+                    type: 'button',
+                    onclick: () => {
+                      copyText(info.token, '已复制协作口令');
+                    },
+                  },
+                  '复制口令'
+                ),
+              ]),
+              h(
+                'p',
+                { class: 'dialog-hint' },
+                info.urls.length > 1
+                  ? '手机或平板连接同一 Wi-Fi 后扫码即可加入；点击下方任意局域网地址可切换二维码。'
+                  : '手机或平板连接同一 Wi-Fi 或热点后，用相机扫描左侧二维码即可实时协作编辑。各设备的视图方向、缩放与折叠态相互独立。'
+              ),
+              urlList,
+            ]),
+          ]),
+        ],
+        actions: [{ label: '关闭', value: 'close', primary: true }],
+        dismissValue: null,
+      });
+    } finally {
+      unsubState();
+    }
   }
 
   return { open };

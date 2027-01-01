@@ -253,9 +253,10 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     renderShortcutRows();
 
     captureHandler = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
         stopCapture();
         renderShortcutRows();
         setShortcutStatus('已取消录制');
@@ -330,7 +331,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       {
         id: 'global',
         title: `全局命令（${SHORTCUT_ACTIONS.filter((a) => a.group === 'global').length} 项）`,
-        hint: '带 Ctrl 或 Alt，在输入框里也能用；Ctrl+N / Ctrl+R 可能被浏览器占用。',
+        hint: '12 项非编辑命令在输入框内可用；6 项编辑命令让位原生文本编辑；Ctrl+N / Ctrl+R 可能被浏览器占用。',
       },
       {
         id: 'canvas',
@@ -1315,7 +1316,9 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       '按阈值分流时：小于阈值的文件自动复制到项目 assets/（防丢图），大于等于阈值的大文件自动仅引用原文件（省磁盘空间、秒导入）。'
     );
 
+    let prefSaveSeq = 0;
     assetPolicySelect.addEventListener('change', () => {
+      const seq = ++prefSaveSeq;
       const nextPolicy = assetPolicySelect.value as AssetStoragePolicy;
       thresholdInput.disabled = nextPolicy !== 'threshold';
       void savePreferenceChange(
@@ -1324,7 +1327,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         },
         '已保存媒体素材存储方式'
       ).then((ok) => {
-        if (!ok) {
+        if (!ok && seq === prefSaveSeq) {
           const cur = workspace.getSettings().preferences.assetStoragePolicy;
           assetPolicySelect.value = cur;
           thresholdInput.disabled = cur !== 'threshold';
@@ -1333,8 +1336,15 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     });
 
     thresholdInput.addEventListener('change', () => {
-      const raw = Math.round(Number(thresholdInput.value));
-      const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(2048, raw)) : 50;
+      const text = thresholdInput.value.trim();
+      const num = Number(text);
+      if (!text || !Number.isFinite(num)) {
+        thresholdInput.value = String(workspace.getSettings().preferences.assetThresholdMb);
+        setGeneralStatus('分流阈值请输入 1~2048 的数字，已恢复当前值', 'warn');
+        return;
+      }
+      const seq = ++prefSaveSeq;
+      const clamped = Math.max(1, Math.min(2048, Math.round(num)));
       thresholdInput.value = String(clamped);
       void savePreferenceChange(
         (p) => {
@@ -1342,7 +1352,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         },
         `已保存分流阈值：${clamped} MB`
       ).then((ok) => {
-        if (!ok) {
+        if (!ok && seq === prefSaveSeq) {
           thresholdInput.value = String(workspace.getSettings().preferences.assetThresholdMb);
         }
       });

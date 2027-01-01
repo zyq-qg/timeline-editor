@@ -1,5 +1,5 @@
 import type { Axis, Page, ProjectContent, TimelineNode } from '../model/types.ts';
-import { buildDocOrderMap, findNode, findPage } from '../model/tree.ts';
+import { buildDocOrderMap, findNode, findPage, locateNode } from '../model/tree.ts';
 import { describeLink, nodePath } from '../ops/links-assets.ts';
 import { hasOwn } from '../utils/format.ts';
 
@@ -105,27 +105,30 @@ export function matchNode(
  */
 export function excerpt(text: string, words: readonly string[]): string {
   if (!text) return '';
-  let lower = '';
-  const lowerToOrig: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const part = text[i]!.toLowerCase();
-    for (let j = 0; j < part.length; j++) {
-      lowerToOrig.push(i);
-    }
-    lower += part;
-  }
-
+  const wholeLower = text.toLowerCase();
   let lowerAt = -1;
   for (const word of words) {
     if (!word) continue;
-    const found = lower.indexOf(word);
+    const found = wholeLower.indexOf(word);
     if (found >= 0) {
       lowerAt = found;
       break;
     }
   }
   if (lowerAt < 0) return text.slice(0, 60);
-  const at = lowerToOrig[lowerAt] ?? 0;
+
+  // 若整串小写与原串等长（包含希腊词尾 Σ->ς 等场景），索引直接一一对应；否则逐字符映射
+  let at = lowerAt;
+  if (wholeLower.length !== text.length) {
+    const lowerToOrig: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const part = text[i]!.toLowerCase();
+      for (let j = 0; j < part.length; j++) {
+        lowerToOrig.push(i);
+      }
+    }
+    at = lowerToOrig[lowerAt] ?? 0;
+  }
   const start = Math.max(0, at - 20);
   const piece = text.slice(start, start + 70);
   return (start > 0 ? '…' : '') + piece + (start + 70 < text.length ? '…' : '');
@@ -175,12 +178,20 @@ export function searchNodes(
       const hit = matchNode(content, node, words);
       if (hit) {
         const path = nodePath(content, id);
-        const ancestors = path ? path.split(' › ') : [];
-        ancestors.pop();
+        const ancestors: string[] = [];
+        const seenAnc = new Set<string>([id]);
+        let curLoc = locateNode(content, id);
+        while (curLoc && curLoc.parentId && !seenAnc.has(curLoc.parentId)) {
+          seenAnc.add(curLoc.parentId);
+          const ancNode = findNode(content, curLoc.parentId);
+          if (!ancNode) break;
+          ancestors.unshift(ancNode.title || '未命名节点');
+          curLoc = locateNode(content, curLoc.parentId);
+        }
         const whereParts =
           axis === null
             ? [page.title, '自由画板', ...ancestors]
-            : [page.title, ...ancestors];
+            : [page.title, ...(page.axes.length > 1 ? [axis.title || '未命名时间轴'] : []), ...ancestors];
 
         found.push({
           nodeId: id,

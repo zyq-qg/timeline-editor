@@ -144,6 +144,7 @@ async function idbGetAllEntries(): Promise<ProjectRegistryEntry[]> {
       req.onerror = () => reject(req.error ?? new Error('读取项目列表缓存失败'));
     });
     const out: ProjectRegistryEntry[] = [];
+    memEntries.clear();
     for (const raw of list) {
       const entry = normalizeEntry(raw);
       if (entry) {
@@ -256,6 +257,16 @@ export function createProjectRegistry(opts?: {
   getRootDir?: () => DirectoryHandleLike | null;
 }): ProjectRegistryApi {
   const getRootDir = opts?.getRootDir ?? (() => null);
+  let lastRootRef: DirectoryHandleLike | null = null;
+
+  function syncRootCache(): void {
+    const root = getRootDir();
+    if (root !== lastRootRef) {
+      lastRootRef = root;
+      memEntries.clear();
+      memHandles.clear();
+    }
+  }
 
   async function readRootFileDetailed(): Promise<{
     status: 'missing' | 'ok' | 'corrupt';
@@ -326,6 +337,7 @@ export function createProjectRegistry(opts?: {
   }
 
   async function syncFromRoot(): Promise<ProjectRegistryEntry[]> {
+    syncRootCache();
     const cached = await idbGetAllEntries();
     const fromRoot = await readRootFile();
     if (!fromRoot) return sortEntries(cached);
@@ -333,7 +345,7 @@ export function createProjectRegistry(opts?: {
     for (const entry of merged) {
       await idbPutEntry(entry);
     }
-    if (merged.length !== fromRoot.length) {
+    if (JSON.stringify(merged) !== JSON.stringify(sortEntries(fromRoot))) {
       await writeRootFile(merged);
     }
     return merged;
@@ -344,6 +356,7 @@ export function createProjectRegistry(opts?: {
   }
 
   async function getHandle(id: string): Promise<DirectoryHandleLike | null> {
+    syncRootCache();
     return await idbGetHandle(id);
   }
 
@@ -352,6 +365,7 @@ export function createProjectRegistry(opts?: {
     dirHandle: DirectoryHandleLike,
     upsertOpts?: { id?: string; diskPath?: string; lastOpenedAt?: string }
   ): Promise<ProjectRegistryEntry> {
+    syncRootCache();
     const now = new Date().toISOString();
     const folderName = dirHandle.name || project.meta.title || '未命名项目';
     const diskRes = await readRootFileDetailed();
@@ -432,9 +446,12 @@ export function createProjectRegistry(opts?: {
   }
 
   async function remove(id: string): Promise<boolean> {
+    syncRootCache();
     await idbDeleteEntry(id);
     const remaining = sortEntries(await idbGetAllEntries());
-    await writeRootFile(remaining);
+    if (getRootDir()) {
+      return await writeRootFile(remaining);
+    }
     return true;
   }
 

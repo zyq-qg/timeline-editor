@@ -2,7 +2,7 @@
  *
  *   node tests/run-all.ts                              # 运行所有常规套件（单元 + E2E，不含 stress）
  *   node tests/run-all.ts --list                       # 列出注册表内所有套件
- *   node tests/run-all.ts --only=unit-core,unit-zip    # 仅运行指定套件
+ *   node tests/run-all.ts --only=unit-core,unit-markdown # 仅运行指定套件
  *   node tests/run-all.ts --only=e2e-canvas --section=zoom,connectors
  *   node tests/run-all.ts --stress                     # 额外包含低频压力套件 stress
  *   node tests/run-all.ts --log                        # 显式落盘日志到 tests/logs/run-all-<时间戳>.log
@@ -44,7 +44,7 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'unit-core',
     kind: 'unit',
     label: '核心层单元测试（纯 Node）',
-    coverage: '模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 三方合并 / 设置与快捷键',
+    coverage: '模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 6 轴对齐 / 知识库 / QR 与 WS 编解码 / 三方合并 / 设置与快捷键',
     files: [
       'tests/unit/unit-core-store.test.ts',
       'tests/unit/unit-core-features.test.ts',
@@ -65,7 +65,7 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'e2e-canvas',
     kind: 'e2e',
     label: '画布渲染与视口交互 E2E',
-    coverage: '纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与未归类区',
+    coverage: '纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与游离节点工作区',
     files: ['tests/e2e/e2e-canvas.ts'],
   },
   {
@@ -79,7 +79,7 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'e2e-dnd',
     kind: 'e2e',
     label: '拖拽重排与自动滚动画布 E2E',
-    coverage: '节点与时间轴拖拽排序、防环与边缘自动滚动',
+    coverage: '节点与时间轴拖拽排序、触屏长按拖拽、防环与边缘自动滚动',
     files: ['tests/e2e/e2e-dnd.ts'],
   },
   {
@@ -107,7 +107,7 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'e2e-io',
     kind: 'e2e',
     label: '文件句柄与项目读写 E2E',
-    coverage: '项目打开/保存/另存为、句柄读写、拖放与安全边界',
+    coverage: '文件夹项目打开/保存/另存为、注册表列表与安全边界',
     files: ['tests/e2e/e2e-io.ts'],
   },
   {
@@ -135,14 +135,14 @@ const SUITES: readonly SuiteDefinition[] = [
     id: 'e2e-settings-help',
     kind: 'e2e',
     label: '设置、自定义快捷键与帮助弹窗 E2E',
-    coverage: '工作空间绑定、通用偏好、28 项快捷键、字体库与帮助页',
+    coverage: '工作空间绑定、通用偏好、四档素材策略、28 项快捷键、字体库与帮助页',
     files: ['tests/e2e/e2e-settings-help.ts'],
   },
   {
     id: 'e2e-lan-collab',
     kind: 'e2e',
     label: 'Node 局域网协作服务端与双端实时同步 E2E',
-    coverage: 'Token 鉴权、Range 206 流式媒体、双端实时同步且视图独立、二维码弹窗与服务端保存',
+    coverage: 'Token 鉴权与免口令、Range 206 流式媒体、双端实时同步、二维码弹窗、服务端保存与 CLI md2png/md2pdf 导出',
     files: ['tests/e2e/e2e-lan-collab.ts'],
   },
   {

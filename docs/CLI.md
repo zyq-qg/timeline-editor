@@ -1,7 +1,7 @@
 # `timeline` 命令行工具（CLI）使用与扩展手册
 
 > 入口脚本：[timeline.cmd](../timeline.cmd)（转发至 [src/server/cli.ts](../src/server/cli.ts)）
-> 运行环境要求：**Node.js 22.18+ / 24+**（零额外第三方 CLI 依赖）
+> 运行环境要求：**Node.js 22.18+ / 24+**（无额外第三方 CLI/服务端框架，源码运行前须先执行 `npm install` 安装项目依赖）
 
 ---
 
@@ -38,14 +38,14 @@
 ## 3. 各子命令详解与示例
 
 ### 3.1 `timeline` / `timeline serve`
-启动零外部依赖的 Node.js HTTP + WebSocket 局域网协作伴生服务端：
+启动 Node.js HTTP + WebSocket 局域网协作伴生服务端（无需额外服务端框架）：
 - 自动过滤 Clash / Mihomo / Sing-box（`198.18.x.x`）、WSL、Hyper-V、Docker、VMware 等虚拟网卡，优先选用真实 Wi-Fi `192.168.x.x` 地址生成标准 ISO 4 静区终端二维码；
 - 本机访问 `http://127.0.0.1:<port>/` 免口令自动种 Cookie，无需重复绑定根目录；
 - 手机 / 平板连接同一 Wi-Fi 或热点后扫码（或手输终端显示的 8 位口令）即可实时协同编辑。
 
 **可用参数**：
 - `--port=<端口>` / `--port <端口>`：指定监听端口（默认 `3210`）
-- `--host=<地址>`：指定监听地址（默认 `0.0.0.0`）
+- `--host=<地址>` / `--host <地址>`：指定监听地址（默认 `0.0.0.0`）
 - `--root=<目录>`：临时覆盖应用根目录（默认程序所在根目录）
 - `--open` / `--no-open`：控制启动后是否自动在默认浏览器中打开本机页面
 - `--strict-local-token`：安全加固选项，强制本机回环也必须携带口令
@@ -90,7 +90,7 @@ timeline list --json
 - 已保存的时间轴项目文件夹（含 `timeline.json` 与 `assets/`）。
 
 **可用参数**：
-- `-o, --out, --output <路径>`：指定输出文件路径（默认输出到输入文件同级目录的 `<标题>.png` 或 `<标题>.pdf>`）
+- `-o, --out, --output <路径>`：指定输出文件路径（默认输出到输入文件同级目录的 `<标题>.png` 或 `<标题>.pdf`）
 - `--scale=<倍率>`（仅 `md2png`）：清晰度倍率，默认 `2`（超大图会自动受单边 `16000px` / 总像素 `6000 万` 安全保护）
 - `--page=<页码>`：当项目包含多个页面时指定导出第几页（从 `1` 开始，默认 `1`）
 
@@ -104,7 +104,13 @@ timeline md2pdf "D:\MyTimelines\季度规划" --page=2 -o .\q2.pdf
 
 ---
 
-## 4. 常见问题排查
+## 4. 环境变量与常见问题排查
+
+| 环境变量 | 作用 |
+|---|---|
+| `PATH` | 将本仓库根目录加入 `PATH` 后可在任意终端目录直接调用 `timeline` |
+| `CHROME_PATH` | 手动指定用于 `md2png` / `md2pdf` 与 E2E 测试的 Chrome / Edge 可执行文件路径 |
+| `TL_CHROME_SINGLE_PROCESS` | 设为 `1` 时以单进程模式启动无头 Chrome（受限账户排查管道错误用） |
 
 1. **提示「找不到本机 Chrome 或 Edge 浏览器」**：
    设置环境变量 `CHROME_PATH` 指向浏览器可执行文件（例如 `C:\Program Files\Google\Chrome\Application\chrome.exe`），再重跑 `md2png` / `md2pdf`。
