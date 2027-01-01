@@ -269,6 +269,8 @@ export function cloneKnowledgeSubtree(
   };
 }
 
+export type KnowledgeChangeReason = 'mutate' | 'load' | 'select';
+
 /** 跨项目灵感 / 资料库内存状态机（含分类 CRUD、独立 2D 坐标、多选、蓝图备注组与跨库子树克隆） */
 export function createKnowledgeStore(initial?: KnowledgeData) {
   let data: KnowledgeData = initial ? normalizeKnowledgeData(initial) : createEmptyKnowledgeData();
@@ -276,11 +278,11 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
   let selectedNodeIds: string[] = [];
   let selectedCommentId: string | null = null;
   let selectedCommentIds: string[] = [];
-  const listeners = new Set<(next: KnowledgeData) => void>();
+  const listeners = new Set<(next: KnowledgeData, reason: KnowledgeChangeReason) => void>();
 
-  function emit(): void {
+  function emit(reason: KnowledgeChangeReason): void {
     for (const fn of Array.from(listeners)) {
-      fn(data);
+      fn(data, reason);
     }
   }
 
@@ -306,7 +308,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       draft.updatedAt = nowIso();
     });
     sanitizeSelection();
-    emit();
+    emit('mutate');
   }
 
   function activeCategory(): KnowledgeCategory {
@@ -320,15 +322,24 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
   function load(raw: unknown): void {
     data = normalizeKnowledgeData(raw);
     sanitizeSelection();
-    emit();
+    emit('load');
   }
 
   function setActiveCategory(categoryId: string): boolean {
     if (!data.categories.some((c) => c.id === categoryId)) return false;
+    const hadSel =
+      selectedNodeId !== null ||
+      selectedNodeIds.length > 0 ||
+      selectedCommentId !== null ||
+      selectedCommentIds.length > 0;
     selectedNodeId = null;
     selectedNodeIds = [];
     selectedCommentId = null;
     selectedCommentIds = [];
+    if (data.activeCategoryId === categoryId) {
+      if (hadSel) emit('select');
+      return true;
+    }
     mutate((draft) => {
       draft.activeCategoryId = categoryId;
     });
@@ -534,7 +545,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       selectedCommentId = commentId;
       selectedNodeId = null;
       selectedNodeIds = [];
-      emit();
+      emit('select');
     }
     return created ? commentId : null;
   }
@@ -721,7 +732,8 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     sourceAssets: Readonly<Record<string, Asset>>,
     rootId: string,
     categoryId?: string,
-    pos?: FreeformPos
+    pos?: FreeformPos,
+    opts?: { forceEmbedAssetIds?: ReadonlySet<string> }
   ): { rootId: string; assetIdMap: Record<string, string> } | null {
     if (!hasOwn(sourceNodes, rootId)) return null;
     const targetCatId = categoryId || activeCategory().id;
@@ -753,12 +765,14 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
           let newAid = hasOwn(assetIdMap, m.asset) ? assetIdMap[m.asset] : undefined;
           if (!newAid && hasOwn(sourceAssets, m.asset)) {
             const orig = sourceAssets[m.asset]!;
+            const asEmbed =
+              orig.mode === 'embed' || Boolean(opts?.forceEmbedAssetIds?.has(m.asset));
             newAid = uid('ka');
             setOwn(assetIdMap, m.asset, newAid);
             setOwn(draft.assets, newAid, {
               ...orig,
-              mode: orig.mode === 'embed' ? 'embed' : 'path',
-              file: orig.mode === 'embed' ? `assets/${newAid}.${ext(orig.name) || 'bin'}` : '',
+              mode: asEmbed ? 'embed' : 'path',
+              file: asEmbed ? `assets/${newAid}.${ext(orig.name) || 'bin'}` : '',
             });
           }
           return { asset: newAid ?? m.asset, caption: m.caption };
@@ -824,7 +838,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
           selectedCommentId = null;
           selectedCommentIds = [];
         }
-        emit();
+        emit('select');
         return;
       }
       if (opts?.additive) {
@@ -852,7 +866,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
         selectedNodeId = nodeId;
         selectedNodeIds = [nodeId];
       }
-      emit();
+      emit('select');
     },
     selectNodes(
       ids: readonly string[],
@@ -867,13 +881,13 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
       selectedNodeIds = valid;
       selectedNodeId =
         primaryId && valid.includes(primaryId) ? primaryId : (valid[0] ?? null);
-      emit();
+      emit('select');
     },
     selectComment(commentId: string | null, opts?: { additive?: boolean }): void {
       if (!commentId) {
         selectedCommentId = null;
         selectedCommentIds = [];
-        emit();
+        emit('select');
         return;
       }
       const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === commentId));
@@ -891,7 +905,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
         selectedNodeId = null;
         selectedNodeIds = [];
       }
-      emit();
+      emit('select');
     },
     selectComments(ids: readonly string[], opts?: { keepNodes?: boolean }): void {
       const existing = new Set<string>();
@@ -904,7 +918,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
         selectedNodeId = null;
         selectedNodeIds = [];
       }
-      emit();
+      emit('select');
     },
     activeCategory,
     totalRootCount,
@@ -929,7 +943,7 @@ export function createKnowledgeStore(initial?: KnowledgeData) {
     addAsset,
     importSubtree,
     cloneSubtreeToProject: (rootId: string) => cloneKnowledgeSubtree(data.nodes, data.assets, rootId),
-    subscribe(listener: (next: KnowledgeData) => void): () => void {
+    subscribe(listener: (next: KnowledgeData, reason: KnowledgeChangeReason) => void): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },

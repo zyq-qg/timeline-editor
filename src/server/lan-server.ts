@@ -615,25 +615,28 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   function saveProjectToDisk(targetDir: string): void {
     fs.mkdirSync(targetDir, { recursive: true });
     const proj = store.project;
-    // 把暂存在临时目录的素材归档到目标项目 assets/
+    // 把暂存在临时目录或更新后的素材归档/覆盖到目标项目 assets/
     for (const aid of Object.keys(proj.assets)) {
       if (!hasOwn(proj.assets, aid)) continue;
       const asset = proj.assets[aid]!;
       if (asset.mode !== 'embed' || !asset.file) continue;
       const dst = path.resolve(targetDir, asset.file);
       if (!isPathInsideDir(targetDir, dst)) continue;
-      if (fs.existsSync(dst)) {
+      const mapped = assetDiskMap.get(aid);
+      if (mapped && fs.existsSync(mapped.filePath)) {
+        if (normalizeDiskPathKey(mapped.filePath) !== normalizeDiskPathKey(dst)) {
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.copyFileSync(mapped.filePath, dst);
+        }
         assetDiskMap.set(aid, { filePath: dst, mime: asset.mime });
         continue;
       }
-      const mapped = assetDiskMap.get(aid);
-      if (mapped && fs.existsSync(mapped.filePath)) {
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(mapped.filePath, dst);
+      if (fs.existsSync(dst)) {
         assetDiskMap.set(aid, { filePath: dst, mime: asset.mime });
       }
     }
     atomicWriteFileSync(path.join(targetDir, PROJECT_FILE_NAME), store.serialize());
+    store.markSaved('file', undefined, store.rev);
     currentProjectPath = targetDir;
     upsertRegistry(targetDir, proj);
   }
@@ -647,8 +650,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       if (currentProjectPath) {
         try {
           saveProjectToDisk(currentProjectPath);
-        } catch {
-          /* 忽略后台落盘瞬态错误 */
+        } catch (err) {
+          console.error('[lan-server] 自动保存失败:', err);
+          wsHub.broadcast(
+            JSON.stringify({
+              type: 'save-error',
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
         }
       }
     }, 1000);
@@ -746,18 +755,62 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       } else if (msg.type === 'replace') {
         try {
           const incoming = normalizeProject(msg.project).project;
-          const baseRev = typeof msg.baseRev === 'number' ? msg.baseRev : serverRev;
+          const baseRev = msg.baseRev;
+          if (
+            typeof baseRev !== 'number' ||
+            !Number.isInteger(baseRev) ||
+            baseRev < 0 ||
+            baseRev > serverRev
+          ) {
+            client.sendText(
+              JSON.stringify({
+                type: 'sync-required',
+                rev: serverRev,
+                project: store.project,
+                reason: 'invalid-base-rev',
+              })
+            );
+            return;
+          }
           const didMerge = baseRev < serverRev;
-          const nextProject = didMerge
-            ? mergeProjects(revSnapshots.get(baseRev) ?? null, store.project, incoming, {}).project
-            : incoming;
+          let nextProject: Project;
+          if (didMerge) {
+            const baseSnap = revSnapshots.get(baseRev);
+            if (!baseSnap) {
+              client.sendText(
+                JSON.stringify({
+                  type: 'sync-required',
+                  rev: serverRev,
+                  project: store.project,
+                  reason: 'stale-base-rev',
+                })
+              );
+              return;
+            }
+            const merged = mergeProjects(baseSnap, store.project, incoming, {});
+            if (merged.conflicts.length > 0) {
+              client.sendText(
+                JSON.stringify({
+                  type: 'sync-required',
+                  rev: serverRev,
+                  project: store.project,
+                  reason: 'merge-conflict',
+                  conflictCount: merged.conflicts.length,
+                })
+              );
+              return;
+            }
+            nextProject = merged.project;
+          } else {
+            nextProject = incoming;
+          }
           store.load(nextProject, { unsaved: true });
           serverRev++;
           recordRevSnapshot(serverRev, store.project);
           scheduleAutoSave();
           client.sendText(JSON.stringify({ type: 'ack', rev: serverRev, clientSeq: msg.clientSeq }));
           const broadcastPayload = JSON.stringify({
-            type: 'project-switched',
+            type: 'project-updated',
             rev: serverRev,
             projectPath: currentProjectPath,
             project: store.project,
@@ -1053,19 +1106,55 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       }
 
       if (pathname === '/api/projects/new' && req.method === 'POST') {
-        if (!hasValidJsonContentType(req)) {
+        const rawCt = req.headers['content-type'];
+        const rawLen = req.headers['content-length'];
+        const isEmptyBody = rawLen === undefined || rawLen === '0';
+        if (rawCt !== undefined ? !hasValidJsonContentType(req) : !isEmptyBody) {
           sendJson(res, 415, { error: '请使用 application/json 请求类型' });
           return;
         }
+        const excludePeerId =
+          typeof req.headers['x-tl-peer-id'] === 'string' && req.headers['x-tl-peer-id'].trim()
+            ? req.headers['x-tl-peer-id'].trim()
+            : undefined;
         store.reset();
         currentProjectPath = null;
         assetDiskMap.clear();
         serverRev++;
         recordRevSnapshot(serverRev, store.project);
         wsHub.broadcast(
-          JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: null, project: store.project })
+          JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: null, project: store.project }),
+          excludePeerId
         );
         sendJson(res, 200, { rev: serverRev, projectPath: null, project: store.project });
+        return;
+      }
+
+      if (pathname === '/api/projects/replace' && req.method === 'POST') {
+        if (!hasValidJsonContentType(req)) {
+          sendJson(res, 415, { error: '请使用 application/json 请求类型' });
+          return;
+        }
+        const body = await readJsonBody<{ project?: unknown }>(req, DEFAULT_JSON_MAX_BYTES);
+        const checked = normalizeProject(body.project);
+        const excludePeerId =
+          typeof req.headers['x-tl-peer-id'] === 'string' && req.headers['x-tl-peer-id'].trim()
+            ? req.headers['x-tl-peer-id'].trim()
+            : undefined;
+        store.load(checked.project, { unsaved: true });
+        currentProjectPath = null;
+        serverRev++;
+        recordRevSnapshot(serverRev, store.project);
+        wsHub.broadcast(
+          JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: null, project: store.project }),
+          excludePeerId
+        );
+        sendJson(res, 200, {
+          rev: serverRev,
+          projectPath: null,
+          project: store.project,
+          warnings: checked.warnings,
+        });
         return;
       }
 
@@ -1081,12 +1170,17 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           sendJson(res, 400, { error: `所选目录中不存在 ${PROJECT_FILE_NAME}` });
           return;
         }
+        const excludePeerId =
+          typeof req.headers['x-tl-peer-id'] === 'string' && req.headers['x-tl-peer-id'].trim()
+            ? req.headers['x-tl-peer-id'].trim()
+            : undefined;
         const { warnings } = loadProjectFromDisk(dirPath);
         upsertRegistry(dirPath, store.project);
         serverRev++;
         recordRevSnapshot(serverRev, store.project);
         wsHub.broadcast(
-          JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: dirPath, project: store.project })
+          JSON.stringify({ type: 'project-switched', rev: serverRev, projectPath: dirPath, project: store.project }),
+          excludePeerId
         );
         sendJson(res, 200, { rev: serverRev, projectPath: dirPath, project: store.project, warnings });
         return;
@@ -1114,7 +1208,17 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           sendJson(res, 400, { error: '尚未指定项目保存文件夹路径' });
           return;
         }
+        const excludePeerId =
+          typeof req.headers['x-tl-peer-id'] === 'string' && req.headers['x-tl-peer-id'].trim()
+            ? req.headers['x-tl-peer-id'].trim()
+            : undefined;
         saveProjectToDisk(target);
+        serverRev++;
+        recordRevSnapshot(serverRev, store.project);
+        wsHub.broadcast(
+          JSON.stringify({ type: 'project-saved', rev: serverRev, projectPath: currentProjectPath }),
+          excludePeerId
+        );
         sendJson(res, 200, { ok: true, projectPath: currentProjectPath, rev: serverRev });
         return;
       }
@@ -1200,8 +1304,27 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           }
           const body = await readJsonBody(req, DEFAULT_JSON_MAX_BYTES);
           const norm = normalizeKnowledgeData(body);
+          if (
+            fs.existsSync(knowledgeFile) &&
+            detail.data.updatedAt &&
+            norm.updatedAt &&
+            norm.updatedAt < detail.data.updatedAt
+          ) {
+            sendJson(res, 409, {
+              code: 'STALE_KNOWLEDGE',
+              error: '知识库存在更新版本，已拒绝旧快照覆盖',
+            });
+            return;
+          }
+          const excludePeerId =
+            typeof req.headers['x-tl-peer-id'] === 'string' && req.headers['x-tl-peer-id'].trim()
+              ? req.headers['x-tl-peer-id'].trim()
+              : undefined;
           atomicWriteFileSync(knowledgeFile, JSON.stringify(norm, null, 2));
-          wsHub.broadcast(JSON.stringify({ type: 'knowledge-updated' }));
+          wsHub.broadcast(
+            JSON.stringify({ type: 'knowledge-updated', updatedAt: norm.updatedAt }),
+            excludePeerId
+          );
           sendJson(res, 200, norm);
           return;
         }
@@ -1294,6 +1417,13 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       if (saveTimer !== null) {
         clearTimeout(saveTimer);
         saveTimer = null;
+        if (currentProjectPath) {
+          try {
+            saveProjectToDisk(currentProjectPath);
+          } catch (err) {
+            console.error('[lan-server] 关闭前自动保存失败:', err);
+          }
+        }
       }
       wsHub.closeAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));

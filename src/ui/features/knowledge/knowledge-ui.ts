@@ -73,6 +73,8 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   } = opts;
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let hasPendingSave = false;
+  let lastSavedErrorAt = 0;
   let suppressTrailingClick = false;
   let activeDragCleanup: (() => void) | null = null;
 
@@ -83,15 +85,47 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     }, 0);
   }
 
+  async function flushSave(): Promise<boolean> {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    hasPendingSave = false;
+    const ok = await knowledgeFs.save(knowledgeStore.data);
+    if (!ok) {
+      const now = Date.now();
+      if (now - lastSavedErrorAt > 3000) {
+        lastSavedErrorAt = now;
+        toast.show('保存资料库失败，改动已暂存浏览器缓存', { kind: 'warn' });
+      }
+    }
+    return ok;
+  }
+
   function scheduleSave(): void {
+    hasPendingSave = true;
     if (saveTimer !== null) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      void knowledgeFs.save(knowledgeStore.data);
+      void flushSave();
     }, 500);
   }
 
-  const unsub = knowledgeStore.subscribe(() => {
+  const onPageExit = (): void => {
+    if (hasPendingSave) {
+      void flushSave();
+    }
+  };
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden' && hasPendingSave) {
+      void flushSave();
+    }
+  };
+  window.addEventListener('pagehide', onPageExit);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  const unsub = knowledgeStore.subscribe((_next, reason) => {
+    if (reason !== 'mutate') return;
     scheduleSave();
   });
 
@@ -122,12 +156,19 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   function saveNodeToKnowledge(nodeId: string, categoryId?: string, pos?: FreeformPos): boolean {
     const node = projectStore.findNode(nodeId);
     if (!node) return false;
+    const loadedAssetIds = new Set<string>();
+    for (const aid of Object.keys(projectStore.content.assets)) {
+      if (hasOwn(projectStore.content.assets, aid) && projectAssets.bytesOf(aid)) {
+        loadedAssetIds.add(aid);
+      }
+    }
     const res = knowledgeStore.importSubtree(
       projectStore.content.nodes,
       projectStore.content.assets,
       nodeId,
       categoryId,
-      pos
+      pos,
+      { forceEmbedAssetIds: loadedAssetIds }
     );
     if (!res) return false;
 
@@ -1586,9 +1627,10 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
   function destroy(): void {
     activeDragCleanup?.();
     activeDragCleanup = null;
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
+    window.removeEventListener('pagehide', onPageExit);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (hasPendingSave || saveTimer !== null) {
+      void flushSave();
     }
     unsub();
   }

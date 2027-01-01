@@ -5789,9 +5789,9 @@ var TimelineApp = (() => {
     let selectedCommentId = null;
     let selectedCommentIds = [];
     const listeners = /* @__PURE__ */ new Set();
-    function emit() {
+    function emit(reason) {
       for (const fn of Array.from(listeners)) {
-        fn(data);
+        fn(data, reason);
       }
     }
     function sanitizeSelection() {
@@ -5815,7 +5815,7 @@ var TimelineApp = (() => {
         draft.updatedAt = nowIso();
       });
       sanitizeSelection();
-      emit();
+      emit("mutate");
     }
     function activeCategory() {
       return data.categories.find((c) => c.id === data.activeCategoryId) ?? data.categories[0];
@@ -5826,14 +5826,19 @@ var TimelineApp = (() => {
     function load(raw) {
       data = normalizeKnowledgeData(raw);
       sanitizeSelection();
-      emit();
+      emit("load");
     }
     function setActiveCategory(categoryId) {
       if (!data.categories.some((c) => c.id === categoryId)) return false;
+      const hadSel = selectedNodeId !== null || selectedNodeIds.length > 0 || selectedCommentId !== null || selectedCommentIds.length > 0;
       selectedNodeId = null;
       selectedNodeIds = [];
       selectedCommentId = null;
       selectedCommentIds = [];
+      if (data.activeCategoryId === categoryId) {
+        if (hadSel) emit("select");
+        return true;
+      }
       mutate((draft) => {
         draft.activeCategoryId = categoryId;
       });
@@ -6021,7 +6026,7 @@ var TimelineApp = (() => {
         selectedCommentId = commentId;
         selectedNodeId = null;
         selectedNodeIds = [];
-        emit();
+        emit("select");
       }
       return created ? commentId : null;
     }
@@ -6184,7 +6189,7 @@ var TimelineApp = (() => {
       });
       return true;
     }
-    function importSubtree(sourceNodes, sourceAssets, rootId, categoryId, pos) {
+    function importSubtree(sourceNodes, sourceAssets, rootId, categoryId, pos, opts) {
       if (!hasOwn(sourceNodes, rootId)) return null;
       const targetCatId = categoryId || activeCategory().id;
       const order = [];
@@ -6213,12 +6218,13 @@ var TimelineApp = (() => {
             let newAid = hasOwn(assetIdMap, m.asset) ? assetIdMap[m.asset] : void 0;
             if (!newAid && hasOwn(sourceAssets, m.asset)) {
               const orig = sourceAssets[m.asset];
+              const asEmbed = orig.mode === "embed" || Boolean(opts?.forceEmbedAssetIds?.has(m.asset));
               newAid = uid("ka");
               setOwn(assetIdMap, m.asset, newAid);
               setOwn(draft.assets, newAid, {
                 ...orig,
-                mode: orig.mode === "embed" ? "embed" : "path",
-                file: orig.mode === "embed" ? `assets/${newAid}.${ext(orig.name) || "bin"}` : ""
+                mode: asEmbed ? "embed" : "path",
+                file: asEmbed ? `assets/${newAid}.${ext(orig.name) || "bin"}` : ""
               });
             }
             return { asset: newAid ?? m.asset, caption: m.caption };
@@ -6279,7 +6285,7 @@ var TimelineApp = (() => {
             selectedCommentId = null;
             selectedCommentIds = [];
           }
-          emit();
+          emit("select");
           return;
         }
         if (opts?.additive) {
@@ -6307,7 +6313,7 @@ var TimelineApp = (() => {
           selectedNodeId = nodeId;
           selectedNodeIds = [nodeId];
         }
-        emit();
+        emit("select");
       },
       selectNodes(ids, primaryId, opts) {
         if (!opts?.keepComments) {
@@ -6317,13 +6323,13 @@ var TimelineApp = (() => {
         const valid = Array.from(new Set(ids)).filter((id) => hasOwn(data.nodes, id));
         selectedNodeIds = valid;
         selectedNodeId = primaryId && valid.includes(primaryId) ? primaryId : valid[0] ?? null;
-        emit();
+        emit("select");
       },
       selectComment(commentId, opts) {
         if (!commentId) {
           selectedCommentId = null;
           selectedCommentIds = [];
-          emit();
+          emit("select");
           return;
         }
         const exists = data.categories.some((c) => c.comments.some((cm) => cm.id === commentId));
@@ -6341,7 +6347,7 @@ var TimelineApp = (() => {
           selectedNodeId = null;
           selectedNodeIds = [];
         }
-        emit();
+        emit("select");
       },
       selectComments(ids, opts) {
         const existing = /* @__PURE__ */ new Set();
@@ -6354,7 +6360,7 @@ var TimelineApp = (() => {
           selectedNodeId = null;
           selectedNodeIds = [];
         }
-        emit();
+        emit("select");
       },
       activeCategory,
       totalRootCount,
@@ -24150,21 +24156,41 @@ ${annotation}` : annotation;
       onAuthRequired,
       onSettingsUpdated,
       onKnowledgeUpdated,
-      onProjectSwitched
+      onProjectSwitched,
+      onSyncConflict,
+      onRemoteProjectSwitchWhileDirty,
+      onServerSaveError
     } = opts;
     let ws = null;
     let connected = false;
     let destroyed = false;
     let authRequiredNotified = false;
     let reconnectTimer = null;
+    let peerId = null;
     let serverRev = 0;
+    let sessionGen = 0;
     let lastSyncedContent = structuredClone(store.content);
     let lastSyncedProject = structuredClone(store.project);
     let offlineDirty = false;
     let applyingRemote = false;
     let clientSeq = 0;
+    let syncPushQueued = false;
+    const sentSnapshots = /* @__PURE__ */ new Map();
+    let ackWaiters = [];
     let sessionInfo = null;
     const listeners = /* @__PURE__ */ new Set();
+    function hasPendingLocalChanges() {
+      return syncPushQueued || sentSnapshots.size > 0;
+    }
+    function peerHeaders() {
+      return peerId ? { "x-tl-peer-id": peerId } : {};
+    }
+    function notifyAckWaiters() {
+      if (sentSnapshots.size > 0 || ackWaiters.length === 0) return;
+      const list2 = ackWaiters;
+      ackWaiters = [];
+      for (const done of list2) done();
+    }
     function emitInfo() {
       if (!sessionInfo) return;
       for (const fn of Array.from(listeners)) {
@@ -24172,7 +24198,8 @@ ${annotation}` : annotation;
       }
       onPeerCount?.(sessionInfo.peerCount);
     }
-    function applyRemoteContent(remoteProject, nextRev) {
+    function applyRemoteContent(remoteProject, nextRev, applyOpts) {
+      if (!applyOpts?.force && nextRev < serverRev) return;
       applyingRemote = true;
       try {
         const localView = structuredClone(store.viewState);
@@ -24180,15 +24207,39 @@ ${annotation}` : annotation;
           ...remoteProject,
           viewState: localView
         };
-        store.load(merged, { unsaved: false });
+        store.load(merged, { unsaved: applyOpts?.unsaved === true });
         serverRev = nextRev;
-        lastSyncedContent = structuredClone(store.content);
-        lastSyncedProject = structuredClone(store.project);
-        offlineDirty = false;
+        if (applyOpts?.updateBaseline !== false) {
+          lastSyncedContent = structuredClone(store.content);
+          lastSyncedProject = structuredClone(store.project);
+          if (!hasPendingLocalChanges()) {
+            offlineDirty = false;
+          }
+        }
         onRemoteProject?.();
       } finally {
         applyingRemote = false;
       }
+    }
+    function pushReplaceSnapshot(project, baseRev) {
+      const seq = ++clientSeq;
+      const snap = {
+        content: structuredClone(store.content),
+        project: structuredClone(project)
+      };
+      sentSnapshots.set(seq, snap);
+      const ok = sendJson({
+        type: "replace",
+        baseRev,
+        clientSeq: seq,
+        project
+      });
+      if (!ok) {
+        sentSnapshots.delete(seq);
+        offlineDirty = true;
+        return false;
+      }
+      return true;
     }
     async function fetchSession() {
       try {
@@ -24222,6 +24273,38 @@ ${annotation}` : annotation;
       ws.send(JSON.stringify(payload));
       return true;
     }
+    function handleSyncMerge(remoteProj, remoteRev) {
+      const merged = mergeProjects(lastSyncedProject, store.project, remoteProj, {});
+      if (merged.conflicts.length === 0) {
+        serverRev = Math.max(serverRev, remoteRev);
+        lastSyncedProject = structuredClone(remoteProj);
+        applyRemoteContent(merged.project, serverRev, {
+          force: true,
+          unsaved: true,
+          updateBaseline: false
+        });
+        pushReplaceSnapshot(merged.project, remoteRev);
+        return;
+      }
+      serverRev = Math.max(serverRev, remoteRev);
+      onSyncConflict?.({
+        local: structuredClone(store.project),
+        remote: structuredClone(remoteProj),
+        base: structuredClone(lastSyncedProject),
+        remoteRev,
+        conflictCount: merged.conflicts.length,
+        resolveWithLocal: () => {
+          pushReplaceSnapshot(store.project, remoteRev);
+        },
+        resolveWithRemote: () => {
+          sentSnapshots.clear();
+          syncPushQueued = false;
+          offlineDirty = false;
+          applyRemoteContent(remoteProj, remoteRev, { force: true });
+          notifyAckWaiters();
+        }
+      });
+    }
     function connect() {
       if (destroyed) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -24239,21 +24322,20 @@ ${annotation}` : annotation;
           return;
         }
         if (msg.type === "welcome" || msg.type === "sync-required") {
+          if (msg.type === "welcome" && typeof msg.peerId === "string") {
+            peerId = msg.peerId;
+          }
           const remoteProj = normalizeProject(msg.project).project;
           const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
-          if (offlineDirty) {
-            const merged = mergeProjects(lastSyncedProject, remoteProj, store.project, {});
-            applyRemoteContent(merged.project, remoteRev);
-            if (merged.conflicts.length === 0) {
-              sendJson({ type: "replace", project: merged.project });
-            }
+          if (offlineDirty || hasPendingLocalChanges()) {
+            handleSyncMerge(remoteProj, remoteRev);
           } else {
-            applyRemoteContent(remoteProj, remoteRev);
+            applyRemoteContent(remoteProj, remoteRev, { force: true });
           }
           if (sessionInfo) {
             sessionInfo = {
               ...sessionInfo,
-              rev: remoteRev,
+              rev: Math.max(sessionInfo.rev, remoteRev),
               peerCount: typeof msg.peerCount === "number" ? msg.peerCount : sessionInfo.peerCount,
               projectPath: typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo.projectPath
             };
@@ -24262,42 +24344,126 @@ ${annotation}` : annotation;
         } else if (msg.type === "patch") {
           const patches = Array.isArray(msg.patches) ? msg.patches : [];
           const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
-          applyingRemote = true;
-          try {
-            const next = produceWithPatches(store.content, (draft) => {
-              void draft;
-            });
-            void next;
-            void fetch("/api/session", { credentials: "include" }).then((r) => r.ok ? r.json() : null).then((d) => {
-              if (d?.project) applyRemoteContent(normalizeProject(d.project).project, d.rev ?? remoteRev);
-            });
-            void patches;
-          } finally {
-            applyingRemote = false;
+          if (remoteRev <= serverRev) return;
+          if (remoteRev === serverRev + 1 && !hasPendingLocalChanges() && patches.length > 0) {
+            try {
+              const nextContent = applyPatches(store.content, patches);
+              const assembled = normalizeProject({
+                ...store.project,
+                meta: nextContent.meta,
+                assets: nextContent.assets,
+                pages: nextContent.pages,
+                nodes: nextContent.nodes,
+                globalUnfiled: nextContent.globalUnfiled ?? [],
+                globalUnfiledPos: nextContent.globalUnfiledPos ?? {},
+                globalUnfiledComments: nextContent.globalUnfiledComments ?? []
+              }).project;
+              applyRemoteContent(assembled, remoteRev);
+              if (sessionInfo) {
+                sessionInfo = { ...sessionInfo, rev: remoteRev };
+                emitInfo();
+              }
+              return;
+            } catch {
+            }
+          }
+          const gen = sessionGen;
+          void fetch("/api/session", { credentials: "include" }).then((r) => r.ok ? r.json() : null).then((d) => {
+            if (!d?.project || gen !== sessionGen) return;
+            const fetchedRev = typeof d.rev === "number" ? d.rev : remoteRev;
+            if (fetchedRev < serverRev) return;
+            const remoteProj = normalizeProject(d.project).project;
+            if (hasPendingLocalChanges() || offlineDirty) {
+              handleSyncMerge(remoteProj, fetchedRev);
+            } else {
+              applyRemoteContent(remoteProj, fetchedRev);
+            }
+            if (sessionInfo) {
+              sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, fetchedRev) };
+              emitInfo();
+            }
+          }).catch(() => {
+          });
+        } else if (msg.type === "project-updated") {
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
+          if (remoteRev <= serverRev) return;
+          if (hasPendingLocalChanges() || offlineDirty) {
+            handleSyncMerge(remoteProj, remoteRev);
+          } else {
+            applyRemoteContent(remoteProj, remoteRev, { unsaved: true });
+          }
+          if (sessionInfo) {
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
+            emitInfo();
           }
         } else if (msg.type === "project-switched") {
           const remoteProj = normalizeProject(msg.project).project;
           const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
-          onProjectSwitched?.();
-          applyRemoteContent(remoteProj, remoteRev);
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : null;
+          const applySwitch = () => {
+            sessionGen++;
+            sentSnapshots.clear();
+            syncPushQueued = false;
+            offlineDirty = false;
+            onProjectSwitched?.();
+            applyRemoteContent(remoteProj, remoteRev, { force: true });
+            notifyAckWaiters();
+            if (sessionInfo) {
+              sessionInfo = { ...sessionInfo, rev: remoteRev, projectPath: nextPath };
+              emitInfo();
+            }
+          };
+          if (store.isDirty() || offlineDirty || hasPendingLocalChanges()) {
+            onRemoteProjectSwitchWhileDirty?.({
+              remoteProject: remoteProj,
+              remoteRev,
+              projectPath: nextPath,
+              applySwitch
+            });
+            return;
+          }
+          applySwitch();
+        } else if (msg.type === "project-saved") {
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
+          if (remoteRev > serverRev) serverRev = remoteRev;
           if (sessionInfo) {
-            sessionInfo = {
-              ...sessionInfo,
-              rev: remoteRev,
-              projectPath: typeof msg.projectPath === "string" ? msg.projectPath : null
-            };
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
             emitInfo();
           }
+          if (!hasPendingLocalChanges() && !offlineDirty) {
+            store.markSaved("file", void 0, store.rev);
+          }
+        } else if (msg.type === "save-error") {
+          onServerSaveError?.(typeof msg.error === "string" ? msg.error : "服务端自动保存失败");
         } else if (msg.type === "ack") {
           if (typeof msg.rev === "number") {
-            serverRev = msg.rev;
+            serverRev = Math.max(serverRev, msg.rev);
+          }
+          if (typeof msg.clientSeq === "number") {
+            const ackSeq = msg.clientSeq;
+            const snap = sentSnapshots.get(ackSeq);
+            if (snap) {
+              lastSyncedContent = snap.content;
+              lastSyncedProject = snap.project;
+            }
+            for (const k of Array.from(sentSnapshots.keys())) {
+              if (k <= ackSeq) sentSnapshots.delete(k);
+            }
+            if (sentSnapshots.size === 0 && !syncPushQueued) {
+              offlineDirty = false;
+            }
+            notifyAckWaiters();
+          } else if (sentSnapshots.size === 0 && !syncPushQueued) {
             lastSyncedContent = structuredClone(store.content);
             lastSyncedProject = structuredClone(store.project);
             offlineDirty = false;
-            if (sessionInfo) {
-              sessionInfo = { ...sessionInfo, rev: serverRev };
-              emitInfo();
-            }
+          }
+          if (sessionInfo) {
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, serverRev) };
+            emitInfo();
           }
         } else if (msg.type === "peers") {
           if (sessionInfo && typeof msg.peerCount === "number") {
@@ -24313,12 +24479,12 @@ ${annotation}` : annotation;
       ws.addEventListener("close", () => {
         connected = false;
         ws = null;
+        notifyAckWaiters();
         if (!destroyed) {
           reconnectTimer = setTimeout(connect, 1500);
         }
       });
     }
-    let syncPushQueued = false;
     function pushLocalContentNow() {
       syncPushQueued = false;
       if (destroyed || applyingRemote) return;
@@ -24326,15 +24492,24 @@ ${annotation}` : annotation;
         offlineDirty = true;
         return;
       }
-      const ok = sendJson({
-        type: "replace",
-        baseRev: serverRev,
-        clientSeq: ++clientSeq,
-        project: store.project
-      });
-      if (!ok) {
-        offlineDirty = true;
+      pushReplaceSnapshot(store.project, serverRev);
+    }
+    async function waitForPendingAcks(timeoutMs = 1500) {
+      if (syncPushQueued) {
+        pushLocalContentNow();
       }
+      if (sentSnapshots.size === 0 || !connected) return;
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          ackWaiters = ackWaiters.filter((fn) => fn !== done);
+          resolve();
+        }, timeoutMs);
+        ackWaiters.push(done);
+      });
     }
     const unsubStore = store.subscribe((info) => {
       if (applyingRemote || info.transient || info.origin === "select" || info.origin === "view" || info.origin === "io") {
@@ -24405,13 +24580,18 @@ ${annotation}` : annotation;
       const res = await fetch("/api/projects/open", {
         method: "POST",
         credentials: "include",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...peerHeaders() },
         body: JSON.stringify({ diskPath })
       });
       if (!res.ok) return false;
       const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
       onProjectSwitched?.();
-      applyRemoteContent(normalizeProject(data.project).project, data.rev);
+      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
+      notifyAckWaiters();
       if (sessionInfo) {
         sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
         emitInfo();
@@ -24419,17 +24599,21 @@ ${annotation}` : annotation;
       return true;
     }
     async function saveServerProject(target) {
+      await waitForPendingAcks();
       const payload = typeof target === "string" ? { diskPath: target } : target ? { parentDir: target.parentDir, folderName: target.folderName } : {};
       const res = await fetch("/api/projects/save", {
         method: "POST",
         credentials: "include",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...peerHeaders() },
         body: JSON.stringify(payload)
       });
       if (!res.ok) return false;
       const data = await res.json();
+      if (typeof data.rev === "number" && data.rev > serverRev) {
+        serverRev = data.rev;
+      }
       if (sessionInfo) {
-        sessionInfo = { ...sessionInfo, projectPath: data.projectPath, rev: data.rev };
+        sessionInfo = { ...sessionInfo, projectPath: data.projectPath, rev: Math.max(sessionInfo.rev, data.rev) };
         emitInfo();
       }
       return true;
@@ -24438,15 +24622,43 @@ ${annotation}` : annotation;
       const res = await fetch("/api/projects/new", {
         method: "POST",
         credentials: "include",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...peerHeaders() },
         body: "{}"
       });
       if (!res.ok) return false;
       const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
       onProjectSwitched?.();
-      applyRemoteContent(normalizeProject(data.project).project, data.rev);
+      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
+      notifyAckWaiters();
       if (sessionInfo) {
         sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };
+        emitInfo();
+      }
+      return true;
+    }
+    async function replaceServerProject(project) {
+      const res = await fetch("/api/projects/replace", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...peerHeaders() },
+        body: JSON.stringify({ project })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
+      if (typeof data.rev === "number") serverRev = data.rev;
+      lastSyncedContent = structuredClone(store.content);
+      lastSyncedProject = structuredClone(store.project);
+      notifyAckWaiters();
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
         emitInfo();
       }
       return true;
@@ -24467,6 +24679,8 @@ ${annotation}` : annotation;
       destroyed = true;
       unsubStore();
       syncPushQueued = false;
+      sentSnapshots.clear();
+      notifyAckWaiters();
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -24484,6 +24698,9 @@ ${annotation}` : annotation;
       get rev() {
         return serverRev;
       },
+      get peerId() {
+        return peerId;
+      },
       get projectPath() {
         return sessionInfo?.projectPath ?? null;
       },
@@ -24494,6 +24711,7 @@ ${annotation}` : annotation;
       openServerProject,
       saveServerProject,
       newServerProject,
+      replaceServerProject,
       browseServerDirs,
       listServerProjects,
       onStateChange(fn) {
@@ -24510,8 +24728,25 @@ ${annotation}` : annotation;
   var DB_VERSION3 = 1;
   var STORE_KV = "kv";
   var KEY_DATA = "knowledgeJson";
+  var KEY_META = "knowledgeMeta";
   var memJson = null;
+  var memMeta = null;
   var dbPromise2 = null;
+  function hashBytes(bytes) {
+    let h1 = 2166136261;
+    let h2 = 16777619;
+    for (let i = 0; i < bytes.byteLength; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= b ^ i & 255;
+      h2 = Math.imul(h2, 2246822507);
+    }
+    return `${bytes.byteLength}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+  }
+  function stripBom(text) {
+    return text.replace(/^\uFEFF/, "");
+  }
   function hasIndexedDb2() {
     try {
       return typeof globalThis.indexedDB !== "undefined" && globalThis.indexedDB !== null;
@@ -24547,14 +24782,13 @@ ${annotation}` : annotation;
     });
     return dbPromise2;
   }
-  async function idbGetJson() {
-    if (memJson !== null) return memJson;
+  async function idbGetKv(key) {
     if (!hasIndexedDb2()) return null;
     try {
       const db = await openDb2();
       const rec = await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_KV, "readonly");
-        const req = tx.objectStore(STORE_KV).get(KEY_DATA);
+        const req = tx.objectStore(STORE_KV).get(key);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error ?? new Error("读取知识库缓存失败"));
       });
@@ -24563,23 +24797,64 @@ ${annotation}` : annotation;
       return null;
     }
   }
-  async function idbPutJson(json) {
-    memJson = json;
+  async function idbPutKv(key, value) {
     if (!hasIndexedDb2()) return;
     try {
       const db = await openDb2();
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_KV, "readwrite");
-        tx.objectStore(STORE_KV).put({ key: KEY_DATA, value: json });
+        tx.objectStore(STORE_KV).put({ key, value });
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error("写入知识库缓存失败"));
       });
     } catch {
     }
   }
+  async function idbGetJson() {
+    if (memJson !== null) return memJson;
+    const val = await idbGetKv(KEY_DATA);
+    if (val !== null) memJson = val;
+    return val;
+  }
+  async function idbPutJson(json) {
+    memJson = json;
+    await idbPutKv(KEY_DATA, json);
+  }
+  async function idbGetMeta() {
+    if (memMeta !== null) return memMeta;
+    const raw = await idbGetKv(KEY_META);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.dirtyDisk === "boolean" && typeof parsed.updatedAt === "string") {
+        memMeta = {
+          dirtyDisk: parsed.dirtyDisk,
+          updatedAt: parsed.updatedAt,
+          rootName: typeof parsed.rootName === "string" ? parsed.rootName : ""
+        };
+        return memMeta;
+      }
+    } catch {
+    }
+    return null;
+  }
+  async function idbPutMeta(meta) {
+    memMeta = meta;
+    await idbPutKv(KEY_META, JSON.stringify(meta));
+  }
   function createKnowledgeFs(opts) {
-    const { getRootDir, knowledgeAssets } = opts;
+    const { getRootDir, knowledgeAssets, getPeerId } = opts;
     const writtenAssets = /* @__PURE__ */ new Set();
+    let lastRootRef = null;
+    let saving = false;
+    let pendingData = null;
+    let pendingWaiters = [];
+    function syncRootCache(root) {
+      if (root !== lastRootRef) {
+        lastRootRef = root;
+        writtenAssets.clear();
+      }
+    }
     async function load() {
       if (isLanServerMode()) {
         try {
@@ -24587,33 +24862,51 @@ ${annotation}` : annotation;
           if (res.ok) {
             const data = normalizeKnowledgeData(await res.json());
             await idbPutJson(JSON.stringify(data));
+            await idbPutMeta({ dirtyDisk: false, updatedAt: data.updatedAt, rootName: "" });
             return data;
           }
         } catch {
         }
       }
       const root = getRootDir();
+      syncRootCache(root);
       if (root) {
         const readable = await ensureDirPermission(root, "read");
         if (readable) {
           try {
             const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: false });
             const bytes = await readFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME);
-            const jsonText = new TextDecoder("utf-8").decode(bytes);
-            const data = normalizeKnowledgeData(JSON.parse(jsonText));
-            await idbPutJson(JSON.stringify(data));
-            for (const aid of Object.keys(data.assets)) {
-              if (!hasOwn(data.assets, aid)) continue;
-              const asset = data.assets[aid];
+            const jsonText = stripBom(new TextDecoder("utf-8").decode(bytes));
+            const diskData = normalizeKnowledgeData(JSON.parse(jsonText));
+            const meta = await idbGetMeta();
+            const cachedRaw = meta?.dirtyDisk ? await idbGetJson() : null;
+            if (meta?.dirtyDisk && meta.rootName === (root.name || "") && cachedRaw) {
+              try {
+                const cachedData = normalizeKnowledgeData(JSON.parse(cachedRaw));
+                if (cachedData.updatedAt > diskData.updatedAt) {
+                  return cachedData;
+                }
+              } catch {
+              }
+            }
+            await idbPutJson(JSON.stringify(diskData));
+            await idbPutMeta({
+              dirtyDisk: false,
+              updatedAt: diskData.updatedAt,
+              rootName: root.name || ""
+            });
+            for (const aid of Object.keys(diskData.assets)) {
+              if (!hasOwn(diskData.assets, aid)) continue;
+              const asset = diskData.assets[aid];
               if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
               try {
                 const ab = await readFileAtRelPath(kDir, asset.file);
                 knowledgeAssets.adopt(aid, ab, asset.mime);
-                writtenAssets.add(`${aid}\0${asset.file}\0${ab.byteLength}`);
+                writtenAssets.add(`${aid}\0${asset.file}\0${hashBytes(ab)}`);
               } catch {
               }
             }
-            return data;
+            return diskData;
           } catch {
           }
         }
@@ -24628,8 +24921,10 @@ ${annotation}` : annotation;
         return normalizeKnowledgeData(null);
       }
     }
-    async function save(data) {
+    async function performSave(data) {
       const jsonText = JSON.stringify(data, null, 2);
+      const root = getRootDir();
+      const rootName = root?.name || "";
       await idbPutJson(jsonText);
       if (isLanServerMode()) {
         try {
@@ -24639,7 +24934,7 @@ ${annotation}` : annotation;
             if (asset.mode !== "embed" || !asset.file) continue;
             const bytes = knowledgeAssets.bytesOf(aid);
             if (!bytes) continue;
-            const sig = `lan\0${aid}\0${asset.file}\0${bytes.byteLength}`;
+            const sig = `lan\0${aid}\0${asset.file}\0${hashBytes(bytes)}`;
             if (writtenAssets.has(sig)) continue;
             const q = new URLSearchParams({
               scope: "knowledge",
@@ -24653,23 +24948,38 @@ ${annotation}` : annotation;
               headers: { "content-type": asset.mime || "application/octet-stream" },
               body: bytes
             });
-            if (up.ok) writtenAssets.add(sig);
+            if (!up.ok) {
+              await idbPutMeta({ dirtyDisk: true, updatedAt: data.updatedAt, rootName: "" });
+              return false;
+            }
+            writtenAssets.add(sig);
           }
+          const peerId = getPeerId?.();
+          const headers = { "content-type": "application/json" };
+          if (peerId) headers["x-tl-peer-id"] = peerId;
           const res = await fetch("/api/knowledge", {
             method: "PUT",
             credentials: "include",
-            headers: { "content-type": "application/json" },
+            headers,
             body: jsonText
           });
+          await idbPutMeta({ dirtyDisk: !res.ok, updatedAt: data.updatedAt, rootName: "" });
           return res.ok;
         } catch {
+          await idbPutMeta({ dirtyDisk: true, updatedAt: data.updatedAt, rootName: "" });
           return false;
         }
       }
-      const root = getRootDir();
-      if (!root) return true;
+      syncRootCache(root);
+      if (!root) {
+        await idbPutMeta({ dirtyDisk: false, updatedAt: data.updatedAt, rootName: "" });
+        return true;
+      }
       const writable = await ensureDirPermission(root, "readwrite");
-      if (!writable) return false;
+      if (!writable) {
+        await idbPutMeta({ dirtyDisk: true, updatedAt: data.updatedAt, rootName });
+        return false;
+      }
       try {
         const kDir = await root.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: true });
         for (const aid of Object.keys(data.assets)) {
@@ -24678,16 +24988,47 @@ ${annotation}` : annotation;
           if (asset.mode !== "embed" || !asset.file || !isSafeRelativePath(asset.file)) continue;
           const bytes = knowledgeAssets.bytesOf(aid);
           if (!bytes) continue;
-          const sig = `${aid}\0${asset.file}\0${bytes.byteLength}`;
+          const sig = `${aid}\0${asset.file}\0${hashBytes(bytes)}`;
           if (writtenAssets.has(sig)) continue;
           await writeFileAtRelPath(kDir, asset.file, bytes);
           writtenAssets.add(sig);
         }
         await writeFileAtRelPath(kDir, KNOWLEDGE_FILE_NAME, new TextEncoder().encode(jsonText));
+        await idbPutMeta({ dirtyDisk: false, updatedAt: data.updatedAt, rootName });
         return true;
       } catch {
+        await idbPutMeta({ dirtyDisk: true, updatedAt: data.updatedAt, rootName });
         return false;
       }
+    }
+    function save(data) {
+      return new Promise((resolve) => {
+        pendingData = data;
+        pendingWaiters.push(resolve);
+        if (saving) return;
+        saving = true;
+        void (async () => {
+          try {
+            while (pendingData !== null) {
+              const snap = pendingData;
+              const waiters = pendingWaiters;
+              pendingData = null;
+              pendingWaiters = [];
+              let ok = false;
+              try {
+                ok = await performSave(snap);
+              } catch {
+                ok = false;
+              }
+              for (const done of waiters) {
+                done(ok);
+              }
+            }
+          } finally {
+            saving = false;
+          }
+        })();
+      });
     }
     return { load, save };
   }
@@ -25153,6 +25494,8 @@ ${annotation}` : annotation;
       onRefreshWorkbench
     } = opts;
     let saveTimer = null;
+    let hasPendingSave = false;
+    let lastSavedErrorAt = 0;
     let suppressTrailingClick = false;
     let activeDragCleanup = null;
     function armTrailingClickSuppression() {
@@ -25161,14 +25504,44 @@ ${annotation}` : annotation;
         suppressTrailingClick = false;
       }, 0);
     }
+    async function flushSave() {
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      hasPendingSave = false;
+      const ok = await knowledgeFs.save(knowledgeStore.data);
+      if (!ok) {
+        const now = Date.now();
+        if (now - lastSavedErrorAt > 3e3) {
+          lastSavedErrorAt = now;
+          toast.show("保存资料库失败，改动已暂存浏览器缓存", { kind: "warn" });
+        }
+      }
+      return ok;
+    }
     function scheduleSave() {
+      hasPendingSave = true;
       if (saveTimer !== null) clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
         saveTimer = null;
-        void knowledgeFs.save(knowledgeStore.data);
+        void flushSave();
       }, 500);
     }
-    const unsub = knowledgeStore.subscribe(() => {
+    const onPageExit = () => {
+      if (hasPendingSave) {
+        void flushSave();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden" && hasPendingSave) {
+        void flushSave();
+      }
+    };
+    window.addEventListener("pagehide", onPageExit);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const unsub = knowledgeStore.subscribe((_next, reason) => {
+      if (reason !== "mutate") return;
       scheduleSave();
     });
     function patchCardDom(nodeId) {
@@ -25197,12 +25570,19 @@ ${annotation}` : annotation;
     function saveNodeToKnowledge(nodeId, categoryId, pos) {
       const node = projectStore.findNode(nodeId);
       if (!node) return false;
+      const loadedAssetIds = /* @__PURE__ */ new Set();
+      for (const aid of Object.keys(projectStore.content.assets)) {
+        if (hasOwn(projectStore.content.assets, aid) && projectAssets.bytesOf(aid)) {
+          loadedAssetIds.add(aid);
+        }
+      }
       const res = knowledgeStore.importSubtree(
         projectStore.content.nodes,
         projectStore.content.assets,
         nodeId,
         categoryId,
-        pos
+        pos,
+        { forceEmbedAssetIds: loadedAssetIds }
       );
       if (!res) return false;
       for (const oldAid of Object.keys(res.assetIdMap)) {
@@ -26498,9 +26878,10 @@ ${annotation}` : annotation;
     function destroy() {
       activeDragCleanup?.();
       activeDragCleanup = null;
-      if (saveTimer !== null) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
+      window.removeEventListener("pagehide", onPageExit);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (hasPendingSave || saveTimer !== null) {
+        void flushSave();
       }
       unsub();
     }
@@ -28961,7 +29342,7 @@ ${annotation}` : annotation;
             mode: "replace",
             projectTitle: source.title
           });
-          onProjectReplaced?.();
+          await onProjectReplaced?.(prepared3.embeddedAssets);
           return reportImport(prepared3, `已打开项目《${source.title}》`, applied.warnings.slice(prepared3.warnings.length));
         }
         const prepared2 = prepareMarkdownImport(source, {});
@@ -35914,9 +36295,14 @@ ${annotation}` : annotation;
       })
     });
     const projectRegistry = createProjectRegistry({ getRootDir });
+    let lanClient = null;
     const knowledgeStore = createKnowledgeStore();
     const knowledgeAssets = createAssetRuntime();
-    const knowledgeFs = createKnowledgeFs({ getRootDir, knowledgeAssets });
+    const knowledgeFs = createKnowledgeFs({
+      getRootDir,
+      knowledgeAssets,
+      getPeerId: () => lanClient?.peerId ?? null
+    });
     const knowledgeFeature = createKnowledgeFeature({
       knowledgeStore,
       knowledgeFs,
@@ -35938,7 +36324,6 @@ ${annotation}` : annotation;
       }
     });
     controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
-    let lanClient = null;
     const collabBtn = document.getElementById("btn-collab");
     let onCollabClick = null;
     if (isLanServerMode()) {
@@ -35982,6 +36367,32 @@ ${annotation}` : annotation;
         onProjectSwitched: () => {
           fsio.adoptFileName("");
           void drafts.abandonCurrent();
+        },
+        onSyncConflict: (info) => {
+          void dialog.confirm({
+            title: "检测到协作冲突",
+            message: `你的离线编辑与远端版本（rev ${info.remoteRev}）存在 ${info.conflictCount} 处冲突。
+确定保留本机修改并覆盖远端，或取消并采用远端版本？`,
+            okLabel: "保留本机修改",
+            cancelLabel: "采用远端版本"
+          }).then((keepLocal) => {
+            if (keepLocal) info.resolveWithLocal();
+            else info.resolveWithRemote();
+          });
+        },
+        onRemoteProjectSwitchWhileDirty: (info) => {
+          void dialog.confirm({
+            title: "其他协作者切换了项目",
+            message: "当前页面仍有尚未保存的修改。切换到新项目会放弃这些未保存修改，是否继续？（点击取消可先保存或导出草稿）",
+            okLabel: "放弃修改并切换",
+            cancelLabel: "留在当前项目",
+            danger: true
+          }).then((ok) => {
+            if (ok) info.applySwitch();
+          });
+        },
+        onServerSaveError: (msg) => {
+          toast.show(`服务端自动保存失败：${msg}`, { kind: "error", duration: 5e3 });
         }
       });
       const collabModal = createCollabModal({ client: lanClient, dialog, toast });
@@ -36276,9 +36687,22 @@ ${annotation}` : annotation;
       dialog,
       toast,
       confirmDiscard: (what) => controller.actions.confirmDiscard(what),
-      onProjectReplaced: () => {
+      onProjectReplaced: async (embeddedAssets) => {
+        if (lanClient) {
+          try {
+            for (const [aid, payload] of embeddedAssets.entries()) {
+              await lanClient.uploadAsset("project", aid, payload.bytes, payload.name, payload.mime);
+            }
+            const ok = await lanClient.replaceServerProject(store.project);
+            if (!ok) {
+              toast.show("同步导入的项目到服务端失败", { kind: "warn" });
+            }
+          } catch (err) {
+            toast.show(`上传导入媒体失败：${errorMessage3(err)}`, { kind: "warn" });
+          }
+        }
         fsio.adoptFileName("");
-        void drafts.abandonCurrent();
+        await drafts.abandonCurrent();
         controller.actions.refresh();
       }
     });

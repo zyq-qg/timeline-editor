@@ -294,9 +294,14 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   const projectRegistry = createProjectRegistry({ getRootDir });
 
   // 跨项目灵感 / 知识库（切换或新建项目全程常驻不清空）
+  let lanClient: LanClientApi | null = null;
   const knowledgeStore = createKnowledgeStore();
   const knowledgeAssets = createAssetRuntime();
-  const knowledgeFs = createKnowledgeFs({ getRootDir, knowledgeAssets });
+  const knowledgeFs = createKnowledgeFs({
+    getRootDir,
+    knowledgeAssets,
+    getPeerId: () => lanClient?.peerId ?? null,
+  });
   const knowledgeFeature = createKnowledgeFeature({
     knowledgeStore,
     knowledgeFs,
@@ -320,7 +325,6 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   controller.unfiledWorkbench?.setKnowledgeAdapter(knowledgeFeature.adapter);
 
   // 局域网协作客户端（仅在 Node 伴生服务端模式下激活，file:// 零网络请求）
-  let lanClient: LanClientApi | null = null;
   const collabBtn = document.getElementById('btn-collab') as HTMLButtonElement | null;
   let onCollabClick: (() => void) | null = null;
   if (isLanServerMode()) {
@@ -365,6 +369,35 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       onProjectSwitched: () => {
         fsio.adoptFileName('');
         void drafts.abandonCurrent();
+      },
+      onSyncConflict: (info) => {
+        void dialog
+          .confirm({
+            title: '检测到协作冲突',
+            message: `你的离线编辑与远端版本（rev ${info.remoteRev}）存在 ${info.conflictCount} 处冲突。\n确定保留本机修改并覆盖远端，或取消并采用远端版本？`,
+            okLabel: '保留本机修改',
+            cancelLabel: '采用远端版本',
+          })
+          .then((keepLocal) => {
+            if (keepLocal) info.resolveWithLocal();
+            else info.resolveWithRemote();
+          });
+      },
+      onRemoteProjectSwitchWhileDirty: (info) => {
+        void dialog
+          .confirm({
+            title: '其他协作者切换了项目',
+            message: '当前页面仍有尚未保存的修改。切换到新项目会放弃这些未保存修改，是否继续？（点击取消可先保存或导出草稿）',
+            okLabel: '放弃修改并切换',
+            cancelLabel: '留在当前项目',
+            danger: true,
+          })
+          .then((ok) => {
+            if (ok) info.applySwitch();
+          });
+      },
+      onServerSaveError: (msg) => {
+        toast.show(`服务端自动保存失败：${msg}`, { kind: 'error', duration: 5000 });
       },
     });
     const collabModal = createCollabModal({ client: lanClient, dialog, toast });
@@ -686,9 +719,22 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     dialog,
     toast,
     confirmDiscard: (what) => controller.actions.confirmDiscard(what),
-    onProjectReplaced: () => {
+    onProjectReplaced: async (embeddedAssets) => {
+      if (lanClient) {
+        try {
+          for (const [aid, payload] of embeddedAssets.entries()) {
+            await lanClient.uploadAsset('project', aid, payload.bytes, payload.name, payload.mime);
+          }
+          const ok = await lanClient.replaceServerProject(store.project);
+          if (!ok) {
+            toast.show('同步导入的项目到服务端失败', { kind: 'warn' });
+          }
+        } catch (err) {
+          toast.show(`上传导入媒体失败：${errorMessage(err)}`, { kind: 'warn' });
+        }
+      }
       fsio.adoptFileName('');
-      void drafts.abandonCurrent();
+      await drafts.abandonCurrent();
       controller.actions.refresh();
     },
   });

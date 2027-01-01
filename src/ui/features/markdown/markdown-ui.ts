@@ -50,7 +50,7 @@ export interface MarkdownUiOptions {
   dialog: DialogApi;
   toast: ToastApi;
   confirmDiscard: (what: string) => Promise<boolean>;
-  onProjectReplaced?: () => void;
+  onProjectReplaced?: (embeddedAssets: ReadonlyMap<string, EmbeddedAssetPayload>) => Promise<void> | void;
   /** 可选：自定义导入文件选择器 */
   pickImportFiles?: () => Promise<File[]>;
   /** 可选：自定义本地媒体文件选择器 */
@@ -891,7 +891,7 @@ export function createMarkdownUi(opts: MarkdownUiOptions): MarkdownUiApi {
           mode: 'replace',
           projectTitle: source.title,
         });
-        onProjectReplaced?.();
+        await onProjectReplaced?.(prepared.embeddedAssets);
         return reportImport(prepared, `已打开项目《${source.title}》`, applied.warnings.slice(prepared.warnings.length));
       }
 
