@@ -1,5 +1,5 @@
 import { GLOBAL_UNFILED_ID } from '../constants.ts';
-import { hasOwn, setOwn } from '../utils/format.ts';
+import { ext, hasOwn, setOwn } from '../utils/format.ts';
 import { uid } from '../utils/id.ts';
 import {
   buildDocOrderMap,
@@ -43,9 +43,20 @@ function cloneAsset(asset: Asset): Asset {
   };
 }
 
+function sameAssetMeta(a: Asset, b: Asset): boolean {
+  return (
+    a.name === b.name &&
+    a.mime === b.mime &&
+    a.mode === b.mode &&
+    a.path === b.path &&
+    a.file === b.file
+  );
+}
+
 export function extractClipboardData(
   content: ProjectContent,
-  ids: readonly string[]
+  ids: readonly string[],
+  opts?: { sourceSessionId?: string; getAssetBytes?: (id: string) => Uint8Array | null }
 ): ClipboardData | null {
   const tops = topmost(content, ids);
   if (tops.length === 0) return null;
@@ -59,6 +70,7 @@ export function extractClipboardData(
 
   const nodes: Record<string, TimelineNode> = {};
   const assets: Record<string, Asset> = {};
+  const assetBytes: Record<string, Uint8Array> = {};
 
   for (const rootId of roots) {
     for (const id of subtreeIds(content, rootId)) {
@@ -68,12 +80,22 @@ export function extractClipboardData(
       for (const m of node.media) {
         if (hasOwn(content.assets, m.asset) && !hasOwn(assets, m.asset)) {
           setOwn(assets, m.asset, cloneAsset(content.assets[m.asset]!));
+          const rawBytes = opts?.getAssetBytes?.(m.asset);
+          if (rawBytes) {
+            setOwn(assetBytes, m.asset, new Uint8Array(rawBytes));
+          }
         }
       }
     }
   }
 
-  return { roots, nodes, assets };
+  return {
+    roots,
+    nodes,
+    assets,
+    ...(opts?.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {}),
+    ...(Object.keys(assetBytes).length > 0 ? { assetBytes } : {}),
+  };
 }
 
 export interface PasteTarget {
@@ -89,6 +111,7 @@ export interface PasteResult {
   roots: string[];
   missingAssets: string[];
   targetParentNodeId: string | null;
+  restoredAssetBytes?: Record<string, Uint8Array>;
 }
 
 /**
@@ -96,12 +119,45 @@ export interface PasteResult {
  */
 export function instantiateClipboard(
   content: Pick<ProjectContent, 'pages' | 'nodes' | 'assets'>,
-  clip: ClipboardData
+  clip: ClipboardData,
+  opts?: { currentSessionId?: string }
 ): {
   newRoots: string[];
   newNodes: Record<string, TimelineNode>;
   restoredAssets: Record<string, Asset>;
+  restoredAssetBytes: Record<string, Uint8Array>;
 } {
+  const isCrossProject = Boolean(
+    clip.sourceSessionId &&
+      opts?.currentSessionId &&
+      clip.sourceSessionId !== opts.currentSessionId
+  );
+
+  const assetIdMap = new Map<string, string>();
+  const restoredAssets: Record<string, Asset> = {};
+  const restoredAssetBytes: Record<string, Uint8Array> = {};
+
+  for (const oldAid of Object.keys(clip.assets)) {
+    if (!hasOwn(clip.assets, oldAid)) continue;
+    const srcAsset = clip.assets[oldAid]!;
+    const targetExisting = hasOwn(content.assets, oldAid) ? content.assets[oldAid] : undefined;
+    if (!isCrossProject && targetExisting && sameAssetMeta(targetExisting, srcAsset)) {
+      assetIdMap.set(oldAid, oldAid);
+      continue;
+    }
+    const mustRemapId = Boolean(targetExisting);
+    const newAid = mustRemapId ? uid('as') : oldAid;
+    const nextAsset = cloneAsset(srcAsset);
+    if (mustRemapId && nextAsset.mode === 'embed') {
+      nextAsset.file = `assets/${newAid}.${ext(nextAsset.name) || 'bin'}`;
+    }
+    assetIdMap.set(oldAid, newAid);
+    setOwn(restoredAssets, newAid, nextAsset);
+    if (clip.assetBytes && hasOwn(clip.assetBytes, oldAid)) {
+      setOwn(restoredAssetBytes, newAid, new Uint8Array(clip.assetBytes[oldAid]!));
+    }
+  }
+
   const idMap = new Map<string, string>();
   for (const oldId of Object.keys(clip.nodes)) {
     idMap.set(oldId, uid('nd'));
@@ -128,31 +184,28 @@ export function instantiateClipboard(
       body: src.body,
       time: src.time,
       color: src.color,
-      media: src.media.map((m) => ({ asset: m.asset, caption: m.caption })),
+      media: src.media.map((m) => ({
+        asset: assetIdMap.get(m.asset) ?? m.asset,
+        caption: m.caption,
+      })),
       links: mappedLinks,
       children: mappedChildren,
     });
-  }
-
-  const restoredAssets: Record<string, Asset> = {};
-  for (const assetId of Object.keys(clip.assets)) {
-    if (!hasOwn(content.assets, assetId)) {
-      setOwn(restoredAssets, assetId, cloneAsset(clip.assets[assetId]!));
-    }
   }
 
   const newRoots = clip.roots
     .map((rid) => idMap.get(rid))
     .filter((rid): rid is string => Boolean(rid));
 
-  return { newRoots, newNodes, restoredAssets };
+  return { newRoots, newNodes, restoredAssets, restoredAssetBytes };
 }
 
 export function applyPasteToDraft(
   draft: ProjectContent,
   activePageId: string,
   clip: ClipboardData,
-  target: PasteTarget
+  target: PasteTarget,
+  opts?: { currentSessionId?: string }
 ): PasteResult | null {
   if (!clip.roots.length) return null;
 
@@ -201,7 +254,11 @@ export function applyPasteToDraft(
 
   if (!list) return null;
 
-  const { newRoots, newNodes, restoredAssets } = instantiateClipboard(draft, clip);
+  const { newRoots, newNodes, restoredAssets, restoredAssetBytes } = instantiateClipboard(
+    draft,
+    clip,
+    opts
+  );
   if (newRoots.length === 0) return null;
 
   const missingAssets = Object.keys(restoredAssets);
@@ -248,6 +305,7 @@ export function applyPasteToDraft(
     roots: newRoots,
     missingAssets,
     targetParentNodeId,
+    ...(Object.keys(restoredAssetBytes).length > 0 ? { restoredAssetBytes } : {}),
   };
 }
 

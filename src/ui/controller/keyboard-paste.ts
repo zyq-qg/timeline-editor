@@ -4,6 +4,7 @@ import {
   classifyPasteText,
   matchShortcutAction,
   mediaKindOfFile,
+  type PasteResult,
   type ShortcutBindings,
   type TimelineStore,
 } from '../../core/index.ts';
@@ -45,6 +46,7 @@ export interface KeyboardPasteDeps {
     removeSelected(): void;
     importMediaFiles(nodeId: string, files: File[]): Promise<string | void> | string | void;
     hasMediaImporter(): boolean;
+    onPasteResult?(result: PasteResult): void;
   };
 }
 
@@ -308,6 +310,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
       const before = node.children.length;
       const result = store.paste({ nodeId: targetId, asChild: true });
       if (!result) return '没有可以粘贴的位置';
+      deps.onAction.onPasteResult?.(result);
       const after = store.findNode(targetId)?.children.length ?? before;
       if (after <= before) return '没有粘进来';
       return `已粘贴 ${after - before} 个节点作为子节点`;

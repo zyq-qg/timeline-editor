@@ -134,6 +134,8 @@ export interface ClipboardData {
   roots: string[];
   nodes: Record<string, TimelineNode>;
   assets: Record<string, Asset>;
+  sourceSessionId?: string;
+  assetBytes?: Record<string, Uint8Array>;
 }
 
 export type EditableNodeField = 'title' | 'body' | 'time' | 'color';

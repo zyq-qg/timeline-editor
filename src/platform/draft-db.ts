@@ -333,8 +333,8 @@ export function createDraftDb(opts?: DraftDbOptions): DraftDbApi {
         baseJson: record.baseJson,
         baseAt: record.baseAt,
       };
-      await writeFileAtRelPath(subDir, DRAFT_META_FILE, enc.encode(JSON.stringify(meta, null, 2)));
       await writeFileAtRelPath(subDir, PROJECT_FILE_NAME, enc.encode(record.json));
+      await writeFileAtRelPath(subDir, DRAFT_META_FILE, enc.encode(JSON.stringify(meta, null, 2)));
       return true;
     } catch {
       return false;
@@ -353,13 +353,16 @@ export function createDraftDb(opts?: DraftDbOptions): DraftDbApi {
     }
   }
 
-  async function removeDraftFromFs(key: string): Promise<void> {
+  async function removeDraftFromFs(key: string): Promise<boolean> {
+    if (!getRootDir()) return true;
     const draftsRoot = await getWritableDraftsRoot();
-    if (!draftsRoot || typeof draftsRoot.removeEntry !== 'function') return;
+    if (!draftsRoot || typeof draftsRoot.removeEntry !== 'function') return false;
     try {
       await draftsRoot.removeEntry(safeDraftFolder(key), { recursive: true });
-    } catch {
-      /* 不存在时忽略 */
+      return true;
+    } catch (err) {
+      const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+      return name === 'NotFoundError';
     }
   }
 
@@ -472,48 +475,61 @@ export function createDraftDb(opts?: DraftDbOptions): DraftDbApi {
   async function remove(key: string): Promise<boolean> {
     if (!key) return false;
     memDrafts.delete(key);
-    let ok = false;
+    let idbOk = false;
     if (isIndexedDbAvailable()) {
       try {
         const db = await getDraftDb();
         await db.delete(DRAFT_STORE, key);
-        ok = true;
+        idbOk = true;
       } catch (err) {
         warnOnce(err);
       }
     }
-    await removeDraftFromFs(key);
-    return ok || getRootDir() !== null;
+    if (getRootDir() !== null) {
+      const fsOk = await removeDraftFromFs(key);
+      if (!fsOk) return false;
+      return true;
+    }
+    return isIndexedDbAvailable() ? idbOk : true;
   }
 
   async function clearAll(): Promise<boolean> {
     memDrafts.clear();
-    let ok = false;
+    let idbOk = false;
     if (isIndexedDbAvailable()) {
       try {
         const db = await getDraftDb();
         await db.clear(DRAFT_STORE);
-        ok = true;
+        idbOk = true;
       } catch (err) {
         warnOnce(err);
       }
     }
-    const draftsRoot = await getWritableDraftsRoot();
-    if (draftsRoot && typeof draftsRoot.entries === 'function' && typeof draftsRoot.removeEntry === 'function') {
+    if (getRootDir() !== null) {
+      const draftsRoot = await getWritableDraftsRoot();
+      if (!draftsRoot || typeof draftsRoot.entries !== 'function' || typeof draftsRoot.removeEntry !== 'function') {
+        return false;
+      }
+      let fsOk = true;
       try {
         const names: string[] = [];
         for await (const [name] of draftsRoot.entries()) {
           if (name !== BACKUP_DIR_NAME) names.push(name);
         }
         for (const name of names) {
-          await draftsRoot.removeEntry(name, { recursive: true }).catch(() => {});
+          try {
+            await draftsRoot.removeEntry(name, { recursive: true });
+          } catch (err) {
+            const errName = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+            if (errName !== 'NotFoundError') fsOk = false;
+          }
         }
-        ok = true;
       } catch {
-        /* 忽略 */
+        fsOk = false;
       }
+      return fsOk;
     }
-    return ok;
+    return isIndexedDbAvailable() ? idbOk : true;
   }
 
   async function readBackupFromFsDir(
@@ -755,11 +771,21 @@ export function createDraftDb(opts?: DraftDbOptions): DraftDbApi {
     try {
       const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(key), { create: false });
       const assetsDir = await subDir.getDirectoryHandle('assets', { create: false });
-      if (typeof assetsDir.entries !== 'function') return out;
-      for await (const [name, entry] of assetsDir.entries()) {
-        if (typeof (entry as { getFile?: unknown }).getFile !== 'function') continue;
-        const file = await (entry as { getFile(): Promise<File> }).getFile();
-        out[`assets/${name}`] = new Uint8Array(await file.arrayBuffer());
+      const stack: Array<{ dir: DirectoryHandleLike; prefix: string }> = [
+        { dir: assetsDir, prefix: 'assets' },
+      ];
+      while (stack.length > 0) {
+        const { dir, prefix } = stack.pop()!;
+        if (typeof dir.entries !== 'function') continue;
+        for await (const [name, entry] of dir.entries()) {
+          const rel = `${prefix}/${name}`;
+          if (typeof (entry as { getFile?: unknown }).getFile === 'function') {
+            const file = await (entry as { getFile(): Promise<File> }).getFile();
+            out[rel] = new Uint8Array(await file.arrayBuffer());
+          } else if (typeof (entry as DirectoryHandleLike).entries === 'function') {
+            stack.push({ dir: entry as DirectoryHandleLike, prefix: rel });
+          }
+        }
       }
     } catch {
       /* 无 assets 目录 */

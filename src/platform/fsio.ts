@@ -6,6 +6,7 @@ import {
   hasOwn,
   normalizeProject,
   safeFileName,
+  setOwn,
   type Project,
   type TimelineStore,
 } from '../core/index.ts';
@@ -126,6 +127,7 @@ export interface ProjectFsio {
   ): void;
   adoptFileName(name?: string): void;
   adoptProjectId?(id: string): void;
+  restorePathAssetsFromHandles(project: Project): Promise<number>;
   setBase(json?: string): void;
   invalidateWrittenAssets(): void;
   downloadBytes(bytes: Uint8Array, name: string, mime?: string): void;
@@ -151,7 +153,9 @@ function toBlobPart(bytes: Uint8Array): BlobPart {
   return bytes.slice();
 }
 
-/** 校验相对项目目录路径安全性（拦截 ../、绝对路径、盘符、控制字符与反斜杠） */
+const RESERVED_WIN_STEM_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/** 校验相对项目目录路径安全性（拦截 ../、绝对路径、盘符、控制字符、反斜杠与 Windows 保留/非法名） */
 export function isSafeRelativePath(relPath: string): boolean {
   if (typeof relPath !== 'string' || !relPath) return false;
   if (/[\x00-\x1f]/.test(relPath) || relPath.includes('\\')) return false;
@@ -159,8 +163,26 @@ export function isSafeRelativePath(relPath: string): boolean {
   const parts = relPath.split('/');
   for (const seg of parts) {
     if (!seg || seg === '.' || seg === '..') return false;
+    if (/[:<>"|?*]/.test(seg)) return false;
+    if (/[ .]$/.test(seg)) return false;
+    const dotIdx = seg.indexOf('.');
+    const stem = dotIdx >= 0 ? seg.slice(0, dotIdx) : seg;
+    if (RESERVED_WIN_STEM_RE.test(stem)) return false;
   }
   return true;
+}
+
+function hashAssetBytes(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    const b = bytes[i]!;
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${bytes.byteLength}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
 }
 
 function parseProjectJson(text: string): unknown {
@@ -356,8 +378,8 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     return typeof win.showDirectoryPicker === 'function';
   }
 
-  function assetSignature(id: string, file: string, byteLength: number): string {
-    return `${id}\0${file}\0${byteLength}`;
+  function assetSignature(id: string, file: string, bytes: Uint8Array): string {
+    return `${id}\0${file}\0${hashAssetBytes(bytes)}`;
   }
 
   async function readDirectory(
@@ -392,7 +414,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
       if (!asset || asset.mode !== 'embed' || !asset.file) continue;
       if (!isSafeRelativePath(asset.file)) continue;
       try {
-        assetBytes[id] = await readFileAtRelPath(target, asset.file);
+        setOwn(assetBytes, id, await readFileAtRelPath(target, asset.file));
       } catch {
         // 单个素材缺失不阻断项目打开，打开后会提示重新关联
       }
@@ -408,7 +430,8 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     };
   }
 
-  async function restorePathAssetsFromHandles(project: Project): Promise<void> {
+  async function restorePathAssetsFromHandles(project: Project): Promise<number> {
+    let restoredCount = 0;
     const ids = Object.keys(project.assets);
     for (const id of ids) {
       if (!hasOwn(project.assets, id)) continue;
@@ -430,10 +453,12 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
         const file = await fh.getFile();
         const bytes = new Uint8Array(await file.arrayBuffer());
         assets.adopt(id, bytes, file.type || asset.mime || guessMime(asset.name));
+        restoredCount++;
       } catch {
         // 原文件已移动或删除，留给用户手动重新关联
       }
     }
+    return restoredCount;
   }
 
   async function openDirectory(target: DirectoryHandleLike): Promise<LoadProjectResult> {
@@ -476,7 +501,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
       if (asset.mode === 'embed' && bytes) {
         assets.adopt(id, bytes, asset.mime);
         const fileRel = asset.file || `assets/${id}.${ext(asset.name) || 'bin'}`;
-        writtenAssets.add(assetSignature(id, fileRel, bytes.byteLength));
+        writtenAssets.add(assetSignature(id, fileRel, bytes));
         restored++;
       } else if (asset.mode === 'path') {
         const old = previous.get(id);
@@ -560,7 +585,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
         skipped++;
         continue;
       }
-      const sig = assetSignature(id, relPath, bytes.byteLength);
+      const sig = assetSignature(id, relPath, bytes);
       if (useIncrementalCache && writtenAssets.has(sig)) {
         continue;
       }
@@ -639,6 +664,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     const useIncCache =
       mySessionEpoch === sessionEpoch && samePrevDir && !saveOpts?.forceAllAssets;
 
+    store.breakCoalesce();
     const rev = store.rev;
     const jsonText = store.serialize();
     const project = JSON.parse(jsonText) as Project;
@@ -889,6 +915,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     adoptDirectory,
     adoptFileName,
     adoptProjectId,
+    restorePathAssetsFromHandles,
     setBase,
     invalidateWrittenAssets,
     downloadBytes,

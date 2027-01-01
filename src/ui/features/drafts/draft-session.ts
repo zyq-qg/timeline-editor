@@ -84,8 +84,34 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     cancelPending();
     const parsed = JSON.parse(record.json);
     if (applyOpts?.restoreAssets && applyOpts.assetBytes) {
+      // 保留当前会话中已加载字节的 path 素材（匹配 name 与 path），避免 clear() 误清
+      const previousPath = new Map<string, { name: string; path: string; bytes: Uint8Array; mime: string }>();
+      for (const id of Object.keys(store.project.assets)) {
+        const prevAsset = store.project.assets[id];
+        const prevBytes = assets.bytesOf(id);
+        if (prevAsset && prevAsset.mode === 'path' && prevBytes) {
+          previousPath.set(id, {
+            name: prevAsset.name,
+            path: prevAsset.path,
+            bytes: prevBytes,
+            mime: prevAsset.mime,
+          });
+        }
+      }
       assets.clear();
       restoreEmbeddedAssets(assets, parsed, applyOpts.assetBytes);
+      const parsedAssets = (parsed as { assets?: Record<string, { mode?: string; name?: string; path?: string; mime?: string }> }).assets ?? {};
+      for (const [id, old] of previousPath) {
+        const nextAsset = parsedAssets[id];
+        if (
+          nextAsset &&
+          nextAsset.mode === 'path' &&
+          nextAsset.name === old.name &&
+          nextAsset.path === old.path
+        ) {
+          assets.adopt(id, old.bytes, nextAsset.mime || old.mime);
+        }
+      }
     }
     store.load(parsed, {
       unsaved: applyOpts?.clean ? false : record.dirty === true || !record.manual,
@@ -101,6 +127,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     } else {
       fsio.adoptFileName(record.fileName || '');
     }
+    void fsio.restorePathAssetsFromHandles?.(parsed);
     currentKey = record.key;
     suppressAuto = false;
   }
@@ -163,6 +190,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
     manual?: boolean;
   }): Promise<{ record: DraftRecord | null; snapRev: number }> {
     const manual = writeOpts?.manual === true;
+    store.breakCoalesce();
     const snapRev = store.rev;
     const snapshot = {
       title: store.project.meta.title || '未命名项目',

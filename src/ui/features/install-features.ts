@@ -127,7 +127,10 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err ?? '未知错误');
 }
 
-function createDraftFsioBridge(fsio: ProjectFsio): DraftFsioBridge {
+function createDraftFsioBridge(
+  fsio: ProjectFsio,
+  onPathAssetsRestored?: () => void
+): DraftFsioBridge {
   return {
     get fileName(): string {
       return fsio.fileName;
@@ -143,6 +146,11 @@ function createDraftFsioBridge(fsio: ProjectFsio): DraftFsioBridge {
       fsio.writeProjectToDirectory(handle, project, extraBytes),
     adoptDirectory: (handle, name, baseJson) => fsio.adoptDirectory(handle, name, baseJson),
     adoptFileName: (name) => fsio.adoptFileName(name),
+    restorePathAssetsFromHandles: async (project) => {
+      const n = await fsio.restorePathAssetsFromHandles(project);
+      if (n > 0) onPathAssetsRestored?.();
+      return n;
+    },
     setBase: (json) => fsio.setBase(json),
     downloadBytes: (bytes, name, mime) => fsio.downloadBytes(bytes, name, mime),
     pickProjectDirectory: () => fsio.pickProjectDirectory(),
@@ -160,9 +168,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
   let helpCloseObserver: MutationObserver | null = null;
   let autoSaveFileTimer: ReturnType<typeof setTimeout> | null = null;
   let autoSavingFile = false;
+  let autoSaveFailCount = 0;
+  let autoSavePermNotified = false;
   let pendingDraftToastReminder = false;
 
   const AUTO_SAVE_FILE_DEBOUNCE_MS = 1500;
+  const MAX_AUTO_SAVE_RETRIES = 3;
 
   function cancelAutoSaveFileTimer(): void {
     if (autoSaveFileTimer !== null) {
@@ -179,13 +190,14 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     return isAutoSaveOn() && fsio.hasHandle;
   }
 
-  function scheduleAutoSaveFile(): void {
+  function scheduleAutoSaveFile(delayMs = AUTO_SAVE_FILE_DEBOUNCE_MS): void {
     cancelAutoSaveFileTimer();
     if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+    if (autoSaveFailCount > MAX_AUTO_SAVE_RETRIES) return;
     autoSaveFileTimer = setTimeout(() => {
       autoSaveFileTimer = null;
       void runAutoSaveFile();
-    }, AUTO_SAVE_FILE_DEBOUNCE_MS);
+    }, delayMs);
   }
 
   async function runAutoSaveFile(): Promise<void> {
@@ -202,31 +214,55 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }
     if (!granted) {
       drafts.schedule();
+      if (!autoSavePermNotified) {
+        autoSavePermNotified = true;
+        toast.show('项目文件夹写入权限已失效，改动已暂存草稿（按 Ctrl+S 可重新授权保存）', {
+          kind: 'warn',
+          duration: 4500,
+        });
+      }
       return;
     }
     autoSavingFile = true;
     try {
       const res = await fsio.save();
+      autoSaveFailCount = 0;
+      autoSavePermNotified = false;
       store.markSaved('file', undefined, res.savedRev);
-      const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
-        id: fsio.projectId || undefined,
-      });
-      if (entry.id && entry.id !== fsio.projectId) {
-        fsio.adoptProjectId?.(entry.id);
+      try {
+        const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
+          id: fsio.projectId || undefined,
+        });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
+      } catch (regErr) {
+        console.warn('[auto-save] 更新项目注册表失败:', regErr);
       }
       await drafts.afterFileSave(res.savedRev);
-    } catch {
+    } catch (err) {
+      autoSaveFailCount++;
       drafts.schedule();
+      if (autoSaveFailCount === 1) {
+        toast.show(`自动保存到本地文件夹失败：${errorMessage(err)}（改动已暂存草稿）`, {
+          kind: 'warn',
+          duration: 4500,
+        });
+      }
     } finally {
       autoSavingFile = false;
-      if (canAutoSaveToHandle() && store.isDirty()) {
-        scheduleAutoSaveFile();
+      if (canAutoSaveToHandle() && store.isDirty() && autoSaveFailCount <= MAX_AUTO_SAVE_RETRIES) {
+        scheduleAutoSaveFile(AUTO_SAVE_FILE_DEBOUNCE_MS * Math.pow(2, autoSaveFailCount));
       }
     }
   }
 
+  function hasSavedTarget(): boolean {
+    return fsio.hasHandle || Boolean(fsio.fileName) || Boolean(lanClient?.projectPath);
+  }
+
   function maybeShowUnsavedDraftReminder(force = false): void {
-    if (!isAutoSaveOn() || fsio.fileName || fsio.hasHandle) return;
+    if (!isAutoSaveOn() || hasSavedTarget()) return;
     if (!force && !pendingDraftToastReminder) return;
     const toastEl = document.getElementById('toast');
     const toastBusy = Boolean(toastEl?.classList.contains('is-visible'));
@@ -423,7 +459,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   // 2. 草稿存储（同步落盘到 <应用根目录>/drafts/，无根目录时回退 IndexedDB）
   const draftDb = createDraftDb({ getRootDir });
-  const draftFsio = createDraftFsioBridge(fsio);
+  const draftFsio = createDraftFsioBridge(fsio, () => {
+    controller.actions.refresh();
+  });
 
   let drafts!: DraftSession;
   const draftMerge = createDraftMergeModal({
@@ -463,6 +501,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   unsubStoreAutoSave = store.subscribe((info) => {
     if (info.transient || info.origin === 'io' || info.origin === 'select') return;
+    autoSaveFailCount = 0;
+    autoSavePermNotified = false;
     if (!store.isDirty()) {
       cancelAutoSaveFileTimer();
       return;
@@ -577,6 +617,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
           const ok = await lanClient.saveServerProject();
           if (ok) {
             store.markSaved('file', undefined, store.rev);
+            await drafts.afterFileSave(store.rev);
             toast.show('已保存到服务端项目文件夹');
           } else {
             toast.show('保存到服务端失败', { kind: 'error' });
@@ -592,6 +633,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         const ok = await lanClient.saveServerProject(picked);
         if (ok) {
           store.markSaved('file', undefined, store.rev);
+          await drafts.afterFileSave(store.rev);
           toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
         } else {
           toast.show('保存到服务端失败', { kind: 'error' });
@@ -603,6 +645,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }
     try {
       const result = await fsio.save();
+      autoSaveFailCount = 0;
+      autoSavePermNotified = false;
       store.markSaved('file', undefined, result.savedRev);
       const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
         id: fsio.projectId || undefined,
@@ -633,6 +677,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         const ok = await lanClient.saveServerProject(picked);
         if (ok) {
           store.markSaved('file', undefined, store.rev);
+          await drafts.afterFileSave(store.rev);
           toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
         } else {
           toast.show('另存为到服务端失败', { kind: 'error' });
@@ -735,6 +780,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       }
       fsio.adoptFileName('');
       await drafts.abandonCurrent();
+      if (!lanClient && isAutoSaveOn()) {
+        drafts.schedule();
+      }
       controller.actions.refresh();
     },
   });
@@ -957,6 +1005,11 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     openMediaPreview: (assetId, nodeId) => {
       player.open(assetId, nodeId);
     },
+    onAssetBytesAdopted: (aid, bytes, name, mime) => {
+      if (lanClient) {
+        void lanClient.uploadAsset('project', aid, bytes, name, mime).catch(() => {});
+      }
+    },
     getFileName: () => {
       if (lanClient?.projectPath) {
         return lanClient.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? '';
@@ -964,12 +1017,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       return fsio.fileName;
     },
     getDraftSavedHint: () =>
-      isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft
+      isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft
         ? '草稿含自动保存项目'
         : '',
     getAutoSaveEnabled: () => isAutoSaveOn(),
     getHasAutoDraft: () =>
-      isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft,
+      isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft,
     getShortcuts: () => workspace.getSettings().shortcuts,
     isOverlayOpen: () => player.isOpen || helpModal.isOpen,
     isPrintOpen: () => print.isOpen,

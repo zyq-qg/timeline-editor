@@ -51,6 +51,7 @@ export interface DraftFsioBridge {
   ): Promise<DraftWriteResult>;
   adoptDirectory(handle: DirectoryHandleLike, name?: string, baseJson?: string): void;
   adoptFileName(name: string): void;
+  restorePathAssetsFromHandles?(project: Project): Promise<number>;
   setBase(json: string): void;
   downloadBytes(bytes: Uint8Array, name: string, mime?: string): void;
   pickProjectDirectory?(): Promise<DirectoryHandleLike | null>;
@@ -603,9 +604,9 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
         json: JSON.stringify(localProject, null, 2),
         title: localProject.meta.title || record.title,
         dirty: false,
-        manual: true,
-        savedKind: 'file',
-        savedAt: record.savedAt || now,
+        manual: record.manual,
+        savedKind: record.manual ? 'file' : '',
+        savedAt: record.manual ? record.savedAt || now : '',
       };
       await db.put(same);
       return {

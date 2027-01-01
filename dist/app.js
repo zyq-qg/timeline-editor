@@ -3421,7 +3421,10 @@ var TimelineApp = (() => {
       file: asset.file
     };
   }
-  function extractClipboardData(content, ids) {
+  function sameAssetMeta(a, b) {
+    return a.name === b.name && a.mime === b.mime && a.mode === b.mode && a.path === b.path && a.file === b.file;
+  }
+  function extractClipboardData(content, ids, opts) {
     const tops = topmost(content, ids);
     if (tops.length === 0) return null;
     const orderMap = buildDocOrderMap(content);
@@ -3430,6 +3433,7 @@ var TimelineApp = (() => {
     );
     const nodes = {};
     const assets = {};
+    const assetBytes = {};
     for (const rootId of roots) {
       for (const id of subtreeIds(content, rootId)) {
         const node = findNode(content, id);
@@ -3438,13 +3442,49 @@ var TimelineApp = (() => {
         for (const m of node.media) {
           if (hasOwn(content.assets, m.asset) && !hasOwn(assets, m.asset)) {
             setOwn(assets, m.asset, cloneAsset(content.assets[m.asset]));
+            const rawBytes = opts?.getAssetBytes?.(m.asset);
+            if (rawBytes) {
+              setOwn(assetBytes, m.asset, new Uint8Array(rawBytes));
+            }
           }
         }
       }
     }
-    return { roots, nodes, assets };
+    return {
+      roots,
+      nodes,
+      assets,
+      ...opts?.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {},
+      ...Object.keys(assetBytes).length > 0 ? { assetBytes } : {}
+    };
   }
-  function instantiateClipboard(content, clip) {
+  function instantiateClipboard(content, clip, opts) {
+    const isCrossProject = Boolean(
+      clip.sourceSessionId && opts?.currentSessionId && clip.sourceSessionId !== opts.currentSessionId
+    );
+    const assetIdMap = /* @__PURE__ */ new Map();
+    const restoredAssets = {};
+    const restoredAssetBytes = {};
+    for (const oldAid of Object.keys(clip.assets)) {
+      if (!hasOwn(clip.assets, oldAid)) continue;
+      const srcAsset = clip.assets[oldAid];
+      const targetExisting = hasOwn(content.assets, oldAid) ? content.assets[oldAid] : void 0;
+      if (!isCrossProject && targetExisting && sameAssetMeta(targetExisting, srcAsset)) {
+        assetIdMap.set(oldAid, oldAid);
+        continue;
+      }
+      const mustRemapId = Boolean(targetExisting);
+      const newAid = mustRemapId ? uid("as") : oldAid;
+      const nextAsset = cloneAsset(srcAsset);
+      if (mustRemapId && nextAsset.mode === "embed") {
+        nextAsset.file = `assets/${newAid}.${ext(nextAsset.name) || "bin"}`;
+      }
+      assetIdMap.set(oldAid, newAid);
+      setOwn(restoredAssets, newAid, nextAsset);
+      if (clip.assetBytes && hasOwn(clip.assetBytes, oldAid)) {
+        setOwn(restoredAssetBytes, newAid, new Uint8Array(clip.assetBytes[oldAid]));
+      }
+    }
     const idMap = /* @__PURE__ */ new Map();
     for (const oldId of Object.keys(clip.nodes)) {
       idMap.set(oldId, uid("nd"));
@@ -3466,21 +3506,18 @@ var TimelineApp = (() => {
         body: src.body,
         time: src.time,
         color: src.color,
-        media: src.media.map((m) => ({ asset: m.asset, caption: m.caption })),
+        media: src.media.map((m) => ({
+          asset: assetIdMap.get(m.asset) ?? m.asset,
+          caption: m.caption
+        })),
         links: mappedLinks,
         children: mappedChildren
       });
     }
-    const restoredAssets = {};
-    for (const assetId of Object.keys(clip.assets)) {
-      if (!hasOwn(content.assets, assetId)) {
-        setOwn(restoredAssets, assetId, cloneAsset(clip.assets[assetId]));
-      }
-    }
     const newRoots = clip.roots.map((rid) => idMap.get(rid)).filter((rid) => Boolean(rid));
-    return { newRoots, newNodes, restoredAssets };
+    return { newRoots, newNodes, restoredAssets, restoredAssetBytes };
   }
-  function applyPasteToDraft(draft, activePageId, clip, target) {
+  function applyPasteToDraft(draft, activePageId, clip, target, opts) {
     if (!clip.roots.length) return null;
     let list2 = null;
     let insertAt = 0;
@@ -3523,7 +3560,11 @@ var TimelineApp = (() => {
       }
     }
     if (!list2) return null;
-    const { newRoots, newNodes, restoredAssets } = instantiateClipboard(draft, clip);
+    const { newRoots, newNodes, restoredAssets, restoredAssetBytes } = instantiateClipboard(
+      draft,
+      clip,
+      opts
+    );
     if (newRoots.length === 0) return null;
     const missingAssets = Object.keys(restoredAssets);
     for (const aid of missingAssets) {
@@ -3563,7 +3604,8 @@ var TimelineApp = (() => {
     return {
       roots: newRoots,
       missingAssets,
-      targetParentNodeId
+      targetParentNodeId,
+      ...Object.keys(restoredAssetBytes).length > 0 ? { restoredAssetBytes } : {}
     };
   }
   function applyDuplicateDraft(draft, ids) {
@@ -4247,6 +4289,7 @@ var TimelineApp = (() => {
     let savedRev = 0;
     let lastCoalesceKey = null;
     let lastCoalesceTime = 0;
+    let projectSessionId = uid("ps");
     let lastSavedAt = "";
     let lastSavedKind = "";
     let batchDepth = 0;
@@ -4380,8 +4423,18 @@ var TimelineApp = (() => {
         top.inversePatches = [...fullInverse, ...top.inversePatches];
         top.afterRev = currentRev;
         top.afterSelection = cloneSelection(selection);
+        if (top.subSteps) {
+          top.subSteps.push({
+            patches: fullPatches,
+            inversePatches: fullInverse,
+            beforeRev,
+            afterRev: currentRev,
+            beforeSelection: beforeSel,
+            afterSelection: cloneSelection(selection)
+          });
+        }
       } else {
-        pushUndoEntry({
+        const entry = {
           label,
           patches: fullPatches,
           inversePatches: fullInverse,
@@ -4389,7 +4442,20 @@ var TimelineApp = (() => {
           afterRev: currentRev,
           beforeSelection: beforeSel,
           afterSelection: cloneSelection(selection)
-        });
+        };
+        if (coalesce !== null) {
+          entry.subSteps = [
+            {
+              patches: fullPatches,
+              inversePatches: fullInverse,
+              beforeRev,
+              afterRev: currentRev,
+              beforeSelection: beforeSel,
+              afterSelection: cloneSelection(selection)
+            }
+          ];
+        }
+        pushUndoEntry(entry);
       }
       lastCoalesceKey = coalesce;
       lastCoalesceTime = now;
@@ -5322,16 +5388,22 @@ var TimelineApp = (() => {
       emit({ label: "", origin: "select", transient: true });
       return [...all];
     }
-    function copyNodes(ids) {
+    function copyNodes(ids, opts) {
       const targets = ids ?? selection.nodeIds;
-      const extracted = extractClipboardData(content, targets);
+      const extracted = extractClipboardData(content, targets, {
+        sourceSessionId: projectSessionId,
+        getAssetBytes: opts?.getAssetBytes
+      });
       if (!extracted) return [];
       clipboard = extracted;
       return [...extracted.roots];
     }
-    function cutNodes(ids) {
+    function cutNodes(ids, opts) {
       const targets = ids ?? selection.nodeIds;
-      const extracted = extractClipboardData(content, targets);
+      const extracted = extractClipboardData(content, targets, {
+        sourceSessionId: projectSessionId,
+        getAssetBytes: opts?.getAssetBytes
+      });
       if (!extracted) return [];
       clipboard = extracted;
       deleteNodes(extracted.roots);
@@ -5342,7 +5414,9 @@ var TimelineApp = (() => {
       const clip = clipboard;
       let outcome = null;
       commit("粘贴节点", (draft) => {
-        outcome = applyPasteToDraft(draft, activePage().id, clip, target ?? {});
+        outcome = applyPasteToDraft(draft, activePage().id, clip, target ?? {}, {
+          currentSessionId: projectSessionId
+        });
         if (outcome && outcome.roots.length > 0) {
           expandNodeInView(outcome.targetParentNodeId);
           selection = {
@@ -5432,6 +5506,7 @@ var TimelineApp = (() => {
       undoStack.length = 0;
       redoStack.length = 0;
       lastCoalesceKey = null;
+      projectSessionId = uid("ps");
       currentRev = nextRev++;
       savedRev = opts?.unsaved ? -1 : currentRev;
       lastSavedAt = opts?.savedAt ?? "";
@@ -5448,14 +5523,51 @@ var TimelineApp = (() => {
       undoStack.length = 0;
       redoStack.length = 0;
       lastCoalesceKey = null;
+      projectSessionId = uid("ps");
       currentRev = nextRev++;
       savedRev = currentRev;
       lastSavedAt = "";
       lastSavedKind = "";
       emit({ label: "新建项目", origin: "io" });
     }
+    function breakCoalesce() {
+      lastCoalesceKey = null;
+    }
     function markSaved(kind = "file", whenIso, savedAtRev) {
-      savedRev = typeof savedAtRev === "number" ? savedAtRev : currentRev;
+      const targetRev = typeof savedAtRev === "number" ? savedAtRev : currentRev;
+      for (let i = 0; i < undoStack.length; i++) {
+        const entry = undoStack[i];
+        if (entry.beforeRev < targetRev && targetRev < entry.afterRev && entry.subSteps && entry.subSteps.length >= 2) {
+          const splitIdx = entry.subSteps.findIndex((st) => st.afterRev === targetRev);
+          if (splitIdx >= 0 && splitIdx < entry.subSteps.length - 1) {
+            const leftSteps = entry.subSteps.slice(0, splitIdx + 1);
+            const rightSteps = entry.subSteps.slice(splitIdx + 1);
+            const first = {
+              label: entry.label,
+              patches: leftSteps.flatMap((s) => s.patches),
+              inversePatches: [...leftSteps].reverse().flatMap((s) => s.inversePatches),
+              beforeRev: leftSteps[0].beforeRev,
+              afterRev: leftSteps[leftSteps.length - 1].afterRev,
+              beforeSelection: leftSteps[0].beforeSelection,
+              afterSelection: leftSteps[leftSteps.length - 1].afterSelection,
+              subSteps: leftSteps
+            };
+            const second = {
+              label: entry.label,
+              patches: rightSteps.flatMap((s) => s.patches),
+              inversePatches: [...rightSteps].reverse().flatMap((s) => s.inversePatches),
+              beforeRev: rightSteps[0].beforeRev,
+              afterRev: rightSteps[rightSteps.length - 1].afterRev,
+              beforeSelection: rightSteps[0].beforeSelection,
+              afterSelection: rightSteps[rightSteps.length - 1].afterSelection,
+              subSteps: rightSteps
+            };
+            undoStack.splice(i, 1, first, second);
+            break;
+          }
+        }
+      }
+      savedRev = targetRev;
       lastSavedAt = whenIso || (/* @__PURE__ */ new Date()).toISOString();
       lastSavedKind = kind;
       lastCoalesceKey = null;
@@ -5589,6 +5701,7 @@ var TimelineApp = (() => {
       serialize,
       load,
       reset,
+      breakCoalesce,
       markSaved,
       markUnsaved,
       subscribe
@@ -7320,7 +7433,9 @@ var TimelineApp = (() => {
     mime: "类型",
     mode: "保存方式",
     path: "路径",
-    file: "包内文件"
+    file: "包内文件",
+    unfiledPos: "自由画板位置",
+    unfiledComments: "备注组"
   };
   var NODE_FIELDS = ["title", "body", "time", "color", "media", "links"];
   var ASSET_FIELDS = ["name", "mime", "mode", "path", "file"];
@@ -7398,27 +7513,290 @@ var TimelineApp = (() => {
     }
     return true;
   }
-  function mergeCommentsList(localComments, draftComments, validRoots) {
-    const byId = /* @__PURE__ */ new Map();
+  function posEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.x === b.x && a.y === b.y;
+  }
+  function equalPosMap(a, b) {
+    const keysA = a ? Object.keys(a).filter((k) => hasOwn(a, k)) : [];
+    const keysB = b ? Object.keys(b).filter((k) => hasOwn(b, k)) : [];
+    if (keysA.length !== keysB.length) return false;
+    for (const k of keysA) {
+      if (!b || !hasOwn(b, k)) return false;
+      if (!posEqual(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  function formatPosLabel(p) {
+    return p ? `(${p.x}, ${p.y})` : "（未定位）";
+  }
+  function commentEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.id === b.id && a.title === b.title && a.color === b.color && equalStringArray(a.nodeIds, b.nodeIds) && equalStringArray(a.childCommentIds ?? [], b.childCommentIds ?? []);
+  }
+  function cloneComment(cm) {
+    return {
+      id: cm.id,
+      title: cm.title,
+      color: cm.color,
+      nodeIds: [...cm.nodeIds],
+      ...cm.childCommentIds && cm.childCommentIds.length > 0 ? { childCommentIds: [...cm.childCommentIds] } : {}
+    };
+  }
+  function mergePosMap3Way(basePos, localPos, draftPos, validIds, containerKey, nodesMap, hasBase, conflicts, choices) {
+    const out = {};
+    const seen = /* @__PURE__ */ new Set();
+    for (const nid of validIds) {
+      if (seen.has(nid)) continue;
+      seen.add(nid);
+      const bp = hasBase && basePos && hasOwn(basePos, nid) ? basePos[nid] : void 0;
+      const lp = localPos && hasOwn(localPos, nid) ? localPos[nid] : void 0;
+      const dp = draftPos && hasOwn(draftPos, nid) ? draftPos[nid] : void 0;
+      let chosen;
+      if (posEqual(lp, dp)) {
+        chosen = lp;
+      } else if (hasBase) {
+        const lChanged = !posEqual(lp, bp);
+        const dChanged = !posEqual(dp, bp);
+        if (lChanged && !dChanged) {
+          chosen = lp;
+        } else if (!lChanged && dChanged) {
+          chosen = dp;
+        } else {
+          const conflictId = `node:${nid}:unfiledPos:${containerKey}`;
+          const nodeTitle = nodesMap[nid]?.title || "（无标题）";
+          conflicts.push({
+            id: conflictId,
+            kind: "field",
+            entityType: "node",
+            entityId: nid,
+            field: "unfiledPos",
+            label: `节点「${nodeTitle}」的自由画板位置`,
+            base: formatPosLabel(bp),
+            local: formatPosLabel(lp),
+            draft: formatPosLabel(dp)
+          });
+          chosen = choiceOf(choices, conflictId) === "draft" ? dp : lp;
+        }
+      } else if (lp && dp) {
+        const conflictId = `node:${nid}:unfiledPos:${containerKey}`;
+        const nodeTitle = nodesMap[nid]?.title || "（无标题）";
+        conflicts.push({
+          id: conflictId,
+          kind: "field",
+          entityType: "node",
+          entityId: nid,
+          field: "unfiledPos",
+          label: `节点「${nodeTitle}」的自由画板位置`,
+          base: formatPosLabel(void 0),
+          local: formatPosLabel(lp),
+          draft: formatPosLabel(dp)
+        });
+        chosen = choiceOf(choices, conflictId) === "draft" ? dp : lp;
+      } else {
+        chosen = lp ?? dp;
+      }
+      if (chosen) {
+        setOwn(out, nid, { x: chosen.x, y: chosen.y });
+      }
+    }
+    return out;
+  }
+  function mergeComments3Way(baseComments, localComments, draftComments, validRoots, containerKey, hasBase, conflicts, choices) {
+    const baseMap = /* @__PURE__ */ new Map();
+    const localMap = /* @__PURE__ */ new Map();
+    const draftMap = /* @__PURE__ */ new Map();
+    const order = [];
+    const seen = /* @__PURE__ */ new Set();
+    if (hasBase) {
+      for (const cm of baseComments ?? []) {
+        if (!baseMap.has(cm.id)) baseMap.set(cm.id, cm);
+      }
+    }
     for (const cm of localComments ?? []) {
-      byId.set(cm.id, {
-        id: cm.id,
-        title: cm.title,
-        color: cm.color,
-        nodeIds: [...cm.nodeIds],
-        ...cm.childCommentIds && cm.childCommentIds.length > 0 ? { childCommentIds: [...cm.childCommentIds] } : {}
-      });
+      if (!localMap.has(cm.id)) localMap.set(cm.id, cm);
+      if (!seen.has(cm.id)) {
+        seen.add(cm.id);
+        order.push(cm.id);
+      }
     }
     for (const cm of draftComments ?? []) {
-      byId.set(cm.id, {
-        id: cm.id,
-        title: cm.title,
-        color: cm.color,
-        nodeIds: [...cm.nodeIds],
-        ...cm.childCommentIds && cm.childCommentIds.length > 0 ? { childCommentIds: [...cm.childCommentIds] } : {}
-      });
+      if (!draftMap.has(cm.id)) draftMap.set(cm.id, cm);
+      if (!seen.has(cm.id)) {
+        seen.add(cm.id);
+        order.push(cm.id);
+      }
     }
-    return sanitizeCommentsForest(Array.from(byId.values()), new Set(validRoots));
+    const out = [];
+    for (const cid of order) {
+      const b = hasBase ? baseMap.get(cid) : void 0;
+      const l = localMap.get(cid);
+      const d = draftMap.get(cid);
+      if (l && d) {
+        if (commentEqual(l, d)) {
+          out.push(cloneComment(l));
+          continue;
+        }
+        if (b) {
+          const lChanged = !commentEqual(l, b);
+          const dChanged = !commentEqual(d, b);
+          if (lChanged && !dChanged) {
+            out.push(cloneComment(l));
+            continue;
+          }
+          if (!lChanged && dChanged) {
+            out.push(cloneComment(d));
+            continue;
+          }
+          const merged = cloneComment(l);
+          const titleConflictId = `project:${containerKey}:comment:${cid}:title`;
+          if (l.title !== d.title) {
+            if (l.title !== b.title && d.title === b.title) merged.title = l.title;
+            else if (d.title !== b.title && l.title === b.title) merged.title = d.title;
+            else {
+              conflicts.push({
+                id: titleConflictId,
+                kind: "field",
+                entityType: "project",
+                entityId: cid,
+                field: "unfiledComments",
+                label: `备注组「${l.title || d.title || cid}」标题`,
+                base: b.title,
+                local: l.title,
+                draft: d.title
+              });
+              merged.title = choiceOf(choices, titleConflictId) === "draft" ? d.title : l.title;
+            }
+          }
+          if (l.color !== d.color) {
+            if (l.color !== b.color && d.color === b.color) merged.color = l.color;
+            else if (d.color !== b.color && l.color === b.color) merged.color = d.color;
+            else {
+              const colorConflictId = `project:${containerKey}:comment:${cid}:color`;
+              conflicts.push({
+                id: colorConflictId,
+                kind: "field",
+                entityType: "project",
+                entityId: cid,
+                field: "unfiledComments",
+                label: `备注组「${merged.title || cid}」颜色`,
+                base: b.color,
+                local: l.color,
+                draft: d.color
+              });
+              merged.color = choiceOf(choices, colorConflictId) === "draft" ? d.color : l.color;
+            }
+          }
+          if (!equalStringArray(l.nodeIds, d.nodeIds)) {
+            if (!equalStringArray(l.nodeIds, b.nodeIds) && equalStringArray(d.nodeIds, b.nodeIds)) {
+              merged.nodeIds = [...l.nodeIds];
+            } else if (!equalStringArray(d.nodeIds, b.nodeIds) && equalStringArray(l.nodeIds, b.nodeIds)) {
+              merged.nodeIds = [...d.nodeIds];
+            } else {
+              const membersConflictId = `project:${containerKey}:comment:${cid}:nodeIds`;
+              conflicts.push({
+                id: membersConflictId,
+                kind: "field",
+                entityType: "project",
+                entityId: cid,
+                field: "unfiledComments",
+                label: `备注组「${merged.title || cid}」成员`,
+                base: b.nodeIds,
+                local: l.nodeIds,
+                draft: d.nodeIds
+              });
+              merged.nodeIds = choiceOf(choices, membersConflictId) === "draft" ? [...d.nodeIds] : [...l.nodeIds];
+            }
+          }
+          const bChildren = b.childCommentIds ?? [];
+          const lChildren = l.childCommentIds ?? [];
+          const dChildren = d.childCommentIds ?? [];
+          if (!equalStringArray(lChildren, dChildren)) {
+            if (!equalStringArray(lChildren, bChildren) && equalStringArray(dChildren, bChildren)) {
+              if (lChildren.length > 0) merged.childCommentIds = [...lChildren];
+              else delete merged.childCommentIds;
+            } else if (!equalStringArray(dChildren, bChildren) && equalStringArray(lChildren, bChildren)) {
+              if (dChildren.length > 0) merged.childCommentIds = [...dChildren];
+              else delete merged.childCommentIds;
+            } else {
+              const childConflictId = `project:${containerKey}:comment:${cid}:childCommentIds`;
+              conflicts.push({
+                id: childConflictId,
+                kind: "field",
+                entityType: "project",
+                entityId: cid,
+                field: "unfiledComments",
+                label: `备注组「${merged.title || cid}」子组`,
+                base: bChildren,
+                local: lChildren,
+                draft: dChildren
+              });
+              const picked = choiceOf(choices, childConflictId) === "draft" ? dChildren : lChildren;
+              if (picked.length > 0) merged.childCommentIds = [...picked];
+              else delete merged.childCommentIds;
+            }
+          }
+          out.push(merged);
+        } else {
+          const conflictId = `project:${containerKey}:comment:${cid}`;
+          conflicts.push({
+            id: conflictId,
+            kind: "field",
+            entityType: "project",
+            entityId: cid,
+            field: "unfiledComments",
+            label: `备注组「${l.title || d.title || cid}」`,
+            base: null,
+            local: l.title,
+            draft: d.title
+          });
+          out.push(cloneComment(choiceOf(choices, conflictId) === "draft" ? d : l));
+        }
+      } else if (l && !d) {
+        if (!b) {
+          out.push(cloneComment(l));
+        } else if (!commentEqual(l, b)) {
+          const conflictId = `project:${containerKey}:comment:${cid}:delete`;
+          conflicts.push({
+            id: conflictId,
+            kind: "field",
+            entityType: "project",
+            entityId: cid,
+            field: "unfiledComments",
+            label: `备注组「${l.title || cid}」删改`,
+            base: b.title,
+            local: l.title,
+            draft: "（已解散）"
+          });
+          if (choiceOf(choices, conflictId) !== "draft") {
+            out.push(cloneComment(l));
+          }
+        }
+      } else if (!l && d) {
+        if (!b) {
+          out.push(cloneComment(d));
+        } else if (!commentEqual(d, b)) {
+          const conflictId = `project:${containerKey}:comment:${cid}:delete`;
+          conflicts.push({
+            id: conflictId,
+            kind: "field",
+            entityType: "project",
+            entityId: cid,
+            field: "unfiledComments",
+            label: `备注组「${d.title || cid}」删改`,
+            base: b.title,
+            local: "（已解散）",
+            draft: d.title
+          });
+          if (choiceOf(choices, conflictId) === "draft") {
+            out.push(cloneComment(d));
+          }
+        }
+      }
+    }
+    return sanitizeCommentsForest(out, new Set(validRoots));
   }
   function eqProject(a, b) {
     if (a === b) return true;
@@ -7437,6 +7815,7 @@ var TimelineApp = (() => {
       }
     }
     if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
+    if (!equalPosMap(a.globalUnfiledPos, b.globalUnfiledPos)) return false;
     if (!equalCommentArray(a.globalUnfiledComments, b.globalUnfiledComments)) return false;
     if (a.pages.length !== b.pages.length) return false;
     for (let pi = 0; pi < a.pages.length; pi++) {
@@ -7445,6 +7824,7 @@ var TimelineApp = (() => {
       if (!pa || !pb) return false;
       if (pa.id !== pb.id || pa.title !== pb.title) return false;
       if (!equalStringArray(pa.unfiled, pb.unfiled)) return false;
+      if (!equalPosMap(pa.unfiledPos, pb.unfiledPos)) return false;
       if (!equalCommentArray(pa.unfiledComments, pb.unfiledComments)) return false;
       if (pa.axes.length !== pb.axes.length) return false;
       for (let ai = 0; ai < pa.axes.length; ai++) {
@@ -7640,11 +8020,14 @@ var TimelineApp = (() => {
     if (type === "page") {
       if (!hasOwn(idx.pages, id)) return "";
       const page = idx.pages[id];
+      const posEntries = page.unfiledPos ? Object.keys(page.unfiledPos).filter((k) => hasOwn(page.unfiledPos, k)).sort().map((k) => [k, page.unfiledPos[k].x, page.unfiledPos[k].y]) : [];
       return hashDigest(
         JSON.stringify({
           title: page.title,
           axes: page.axes.map((ax) => axisSignature(idx, ax.id)),
-          unfiled: page.unfiled.map((nid) => idx.subtreeSig.get(nid) ?? null)
+          unfiled: page.unfiled.map((nid) => idx.subtreeSig.get(nid) ?? null),
+          unfiledPos: posEntries,
+          unfiledComments: page.unfiledComments ?? []
         })
       );
     }
@@ -8388,26 +8771,54 @@ var TimelineApp = (() => {
     }
     const globalUnfiled = (hasOwn(mergedLists, "globalUnfiled") ? mergedLists["globalUnfiled"] ?? [] : []).filter((nid) => isKept("node", nid));
     repairTreeStructure(pages, nodes, warnings, handledOrphans, globalUnfiled);
+    const hasBase = Boolean(base);
     for (const pg of pages) {
+      const basePg = base?.pages.find((p) => p.id === pg.id);
       const localPg = local.pages.find((p) => p.id === pg.id);
       const draftPg = draft.pages.find((p) => p.id === pg.id);
-      const mergedPos = {};
-      for (const nid of pg.unfiled) {
-        const pos = (draftPg?.unfiledPos && hasOwn(draftPg.unfiledPos, nid) ? draftPg.unfiledPos[nid] : void 0) ?? (localPg?.unfiledPos && hasOwn(localPg.unfiledPos, nid) ? localPg.unfiledPos[nid] : void 0);
-        if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
-      }
-      pg.unfiledPos = mergedPos;
-      pg.unfiledComments = mergeCommentsList(localPg?.unfiledComments, draftPg?.unfiledComments, pg.unfiled);
+      const containerKey = `unfiled:${pg.id}`;
+      pg.unfiledPos = mergePosMap3Way(
+        basePg?.unfiledPos,
+        localPg?.unfiledPos,
+        draftPg?.unfiledPos,
+        pg.unfiled,
+        containerKey,
+        nodes,
+        hasBase && Boolean(basePg),
+        conflicts,
+        choices
+      );
+      pg.unfiledComments = mergeComments3Way(
+        basePg?.unfiledComments,
+        localPg?.unfiledComments,
+        draftPg?.unfiledComments,
+        pg.unfiled,
+        containerKey,
+        hasBase && Boolean(basePg),
+        conflicts,
+        choices
+      );
     }
-    const globalUnfiledPos = {};
-    for (const nid of globalUnfiled) {
-      const pos = (draft.globalUnfiledPos && hasOwn(draft.globalUnfiledPos, nid) ? draft.globalUnfiledPos[nid] : void 0) ?? (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : void 0);
-      if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
-    }
-    const globalUnfiledComments = mergeCommentsList(
+    const globalUnfiledPos = mergePosMap3Way(
+      base?.globalUnfiledPos,
+      local.globalUnfiledPos,
+      draft.globalUnfiledPos,
+      globalUnfiled,
+      "unfiled:__global__",
+      nodes,
+      hasBase,
+      conflicts,
+      choices
+    );
+    const globalUnfiledComments = mergeComments3Way(
+      base?.globalUnfiledComments,
       local.globalUnfiledComments,
       draft.globalUnfiledComments,
-      globalUnfiled
+      globalUnfiled,
+      "unfiled:__global__",
+      hasBase,
+      conflicts,
+      choices
     );
     const usedAssets = /* @__PURE__ */ new Set();
     for (const nid of Object.keys(nodes)) {
@@ -13738,6 +14149,7 @@ ${annotation}` : annotation;
         const before = node.children.length;
         const result = store.paste({ nodeId: targetId, asChild: true });
         if (!result) return "没有可以粘贴的位置";
+        deps.onAction.onPasteResult?.(result);
         const after = store.findNode(targetId)?.children.length ?? before;
         if (after <= before) return "没有粘进来";
         return `已粘贴 ${after - before} 个节点作为子节点`;
@@ -21967,13 +22379,26 @@ ${annotation}` : annotation;
       await features.onProjectReset?.();
       toast.show("已新建空白项目");
     }
+    function adoptPastedAssets(result) {
+      const bytesMap = result.restoredAssetBytes;
+      if (!bytesMap) return;
+      for (const aid of Object.keys(bytesMap)) {
+        if (!hasOwn(bytesMap, aid)) continue;
+        const bytes = bytesMap[aid];
+        const meta = hasOwn(store.content.assets, aid) ? store.content.assets[aid] : void 0;
+        if (bytes && meta) {
+          assets.adopt(aid, bytes, meta.mime);
+          features.onAssetBytesAdopted?.(aid, bytes, meta.name, meta.mime);
+        }
+      }
+    }
     function copyNodesAction(ids) {
       const targets = ids && ids.length > 0 ? ids : store.selectedIds();
       if (targets.length === 0) {
         toast.show("先选中要复制的节点");
         return;
       }
-      const tops = store.copyNodes(targets);
+      const tops = store.copyNodes(targets, { getAssetBytes: (id) => assets.bytesOf(id) });
       if (tops.length === 0) return;
       writeNodeClipMarker(tops);
       toast.show(`已复制 ${tops.length} 个节点`);
@@ -21984,7 +22409,7 @@ ${annotation}` : annotation;
         toast.show("先选中要剪切的节点");
         return;
       }
-      const tops = store.cutNodes(targets);
+      const tops = store.cutNodes(targets, { getAssetBytes: (id) => assets.bytesOf(id) });
       if (tops.length === 0) return;
       toast.show(`已剪切 ${tops.length} 个节点，按 Ctrl+Z 可撤销`);
     }
@@ -22008,9 +22433,11 @@ ${annotation}` : annotation;
         toast.show("没有可以粘贴的位置", { kind: "warn" });
         return;
       }
+      adoptPastedAssets(result);
       let message = `已粘贴 ${result.roots.length} 个节点`;
-      if (result.missingAssets.length > 0) {
-        message += `；其中 ${result.missingAssets.length} 个素材的记录一并带入`;
+      const stillMissing = result.missingAssets.filter((aid) => !assets.has(aid));
+      if (stillMissing.length > 0) {
+        message += `；其中 ${stillMissing.length} 个素材需要重新关联`;
       }
       toast.show(message);
     }
@@ -22340,7 +22767,8 @@ ${annotation}` : annotation;
         addChild,
         removeSelected: () => deleteNodesWithConfirm(),
         importMediaFiles: (nodeId, files) => features.importMediaFiles ? features.importMediaFiles(nodeId, files) : void 0,
-        hasMediaImporter: () => Boolean(features.importMediaFiles)
+        hasMediaImporter: () => Boolean(features.importMediaFiles),
+        onPasteResult: adoptPastedAssets
       }
     });
     const handleSaveClick = () => {
@@ -22906,6 +23334,7 @@ ${annotation}` : annotation;
     }
     return bytes.slice();
   }
+  var RESERVED_WIN_STEM_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
   function isSafeRelativePath(relPath) {
     if (typeof relPath !== "string" || !relPath) return false;
     if (/[\x00-\x1f]/.test(relPath) || relPath.includes("\\")) return false;
@@ -22913,8 +23342,25 @@ ${annotation}` : annotation;
     const parts = relPath.split("/");
     for (const seg of parts) {
       if (!seg || seg === "." || seg === "..") return false;
+      if (/[:<>"|?*]/.test(seg)) return false;
+      if (/[ .]$/.test(seg)) return false;
+      const dotIdx = seg.indexOf(".");
+      const stem = dotIdx >= 0 ? seg.slice(0, dotIdx) : seg;
+      if (RESERVED_WIN_STEM_RE.test(stem)) return false;
     }
     return true;
+  }
+  function hashAssetBytes(bytes) {
+    let h1 = 2166136261;
+    let h2 = 16777619;
+    for (let i = 0; i < bytes.byteLength; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= b ^ i & 255;
+      h2 = Math.imul(h2, 2246822507);
+    }
+    return `${bytes.byteLength}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
   }
   function parseProjectJson(text) {
     try {
@@ -23067,8 +23513,8 @@ ${annotation}` : annotation;
       const win = getPickerWindow();
       return typeof win.showDirectoryPicker === "function";
     }
-    function assetSignature(id, file, byteLength) {
-      return `${id}\0${file}\0${byteLength}`;
+    function assetSignature(id, file, bytes) {
+      return `${id}\0${file}\0${hashAssetBytes(bytes)}`;
     }
     async function readDirectory(target) {
       if (!target) {
@@ -23097,7 +23543,7 @@ ${annotation}` : annotation;
         if (!asset || asset.mode !== "embed" || !asset.file) continue;
         if (!isSafeRelativePath(asset.file)) continue;
         try {
-          assetBytes[id] = await readFileAtRelPath(target, asset.file);
+          setOwn(assetBytes, id, await readFileAtRelPath(target, asset.file));
         } catch {
         }
       }
@@ -23111,6 +23557,7 @@ ${annotation}` : annotation;
       };
     }
     async function restorePathAssetsFromHandles(project) {
+      let restoredCount = 0;
       const ids = Object.keys(project.assets);
       for (const id of ids) {
         if (!hasOwn(project.assets, id)) continue;
@@ -23130,9 +23577,11 @@ ${annotation}` : annotation;
           const file = await fh.getFile();
           const bytes = new Uint8Array(await file.arrayBuffer());
           assets.adopt(id, bytes, file.type || asset.mime || guessMime(asset.name));
+          restoredCount++;
         } catch {
         }
       }
+      return restoredCount;
     }
     async function openDirectory(target) {
       const startRev = store.rev;
@@ -23169,7 +23618,7 @@ ${annotation}` : annotation;
         if (asset.mode === "embed" && bytes) {
           assets.adopt(id, bytes, asset.mime);
           const fileRel = asset.file || `assets/${id}.${ext(asset.name) || "bin"}`;
-          writtenAssets.add(assetSignature(id, fileRel, bytes.byteLength));
+          writtenAssets.add(assetSignature(id, fileRel, bytes));
           restored++;
         } else if (asset.mode === "path") {
           const old = previous.get(id);
@@ -23238,7 +23687,7 @@ ${annotation}` : annotation;
           skipped++;
           continue;
         }
-        const sig = assetSignature(id, relPath, bytes.byteLength);
+        const sig = assetSignature(id, relPath, bytes);
         if (useIncrementalCache && writtenAssets.has(sig)) {
           continue;
         }
@@ -23299,6 +23748,7 @@ ${annotation}` : annotation;
       );
       const samePrevDir = await isSameDirHandle(resolvedDir, prevDirHandle);
       const useIncCache = mySessionEpoch === sessionEpoch && samePrevDir && !saveOpts?.forceAllAssets;
+      store.breakCoalesce();
       const rev = store.rev;
       const jsonText = store.serialize();
       const project = JSON.parse(jsonText);
@@ -23509,6 +23959,7 @@ ${annotation}` : annotation;
       adoptDirectory,
       adoptFileName,
       adoptProjectId,
+      restorePathAssetsFromHandles,
       setBase,
       invalidateWrittenAssets,
       downloadBytes: downloadBytes2,
@@ -23730,8 +24181,8 @@ ${annotation}` : annotation;
           baseJson: record.baseJson,
           baseAt: record.baseAt
         };
-        await writeFileAtRelPath(subDir, DRAFT_META_FILE, enc.encode(JSON.stringify(meta, null, 2)));
         await writeFileAtRelPath(subDir, PROJECT_FILE_NAME, enc.encode(record.json));
+        await writeFileAtRelPath(subDir, DRAFT_META_FILE, enc.encode(JSON.stringify(meta, null, 2)));
         return true;
       } catch {
         return false;
@@ -23749,11 +24200,15 @@ ${annotation}` : annotation;
       }
     }
     async function removeDraftFromFs(key) {
+      if (!getRootDir()) return true;
       const draftsRoot = await getWritableDraftsRoot();
-      if (!draftsRoot || typeof draftsRoot.removeEntry !== "function") return;
+      if (!draftsRoot || typeof draftsRoot.removeEntry !== "function") return false;
       try {
         await draftsRoot.removeEntry(safeDraftFolder(key), { recursive: true });
-      } catch {
+        return true;
+      } catch (err) {
+        const name = err && typeof err === "object" && "name" in err ? String(err.name ?? "") : "";
+        return name === "NotFoundError";
       }
     }
     async function put(record) {
@@ -23860,47 +24315,60 @@ ${annotation}` : annotation;
     async function remove(key) {
       if (!key) return false;
       memDrafts.delete(key);
-      let ok = false;
+      let idbOk = false;
       if (isIndexedDbAvailable()) {
         try {
           const db = await getDraftDb();
           await db.delete(DRAFT_STORE, key);
-          ok = true;
+          idbOk = true;
         } catch (err) {
           warnOnce(err);
         }
       }
-      await removeDraftFromFs(key);
-      return ok || getRootDir() !== null;
+      if (getRootDir() !== null) {
+        const fsOk = await removeDraftFromFs(key);
+        if (!fsOk) return false;
+        return true;
+      }
+      return isIndexedDbAvailable() ? idbOk : true;
     }
     async function clearAll() {
       memDrafts.clear();
-      let ok = false;
+      let idbOk = false;
       if (isIndexedDbAvailable()) {
         try {
           const db = await getDraftDb();
           await db.clear(DRAFT_STORE);
-          ok = true;
+          idbOk = true;
         } catch (err) {
           warnOnce(err);
         }
       }
-      const draftsRoot = await getWritableDraftsRoot();
-      if (draftsRoot && typeof draftsRoot.entries === "function" && typeof draftsRoot.removeEntry === "function") {
+      if (getRootDir() !== null) {
+        const draftsRoot = await getWritableDraftsRoot();
+        if (!draftsRoot || typeof draftsRoot.entries !== "function" || typeof draftsRoot.removeEntry !== "function") {
+          return false;
+        }
+        let fsOk = true;
         try {
           const names = [];
           for await (const [name] of draftsRoot.entries()) {
             if (name !== BACKUP_DIR_NAME) names.push(name);
           }
           for (const name of names) {
-            await draftsRoot.removeEntry(name, { recursive: true }).catch(() => {
-            });
+            try {
+              await draftsRoot.removeEntry(name, { recursive: true });
+            } catch (err) {
+              const errName = err && typeof err === "object" && "name" in err ? String(err.name ?? "") : "";
+              if (errName !== "NotFoundError") fsOk = false;
+            }
           }
-          ok = true;
         } catch {
+          fsOk = false;
         }
+        return fsOk;
       }
-      return ok;
+      return isIndexedDbAvailable() ? idbOk : true;
     }
     async function readBackupFromFsDir(bkDir, stem) {
       try {
@@ -24112,11 +24580,21 @@ ${annotation}` : annotation;
       try {
         const subDir = await draftsRoot.getDirectoryHandle(safeDraftFolder(key), { create: false });
         const assetsDir = await subDir.getDirectoryHandle("assets", { create: false });
-        if (typeof assetsDir.entries !== "function") return out;
-        for await (const [name, entry] of assetsDir.entries()) {
-          if (typeof entry.getFile !== "function") continue;
-          const file = await entry.getFile();
-          out[`assets/${name}`] = new Uint8Array(await file.arrayBuffer());
+        const stack = [
+          { dir: assetsDir, prefix: "assets" }
+        ];
+        while (stack.length > 0) {
+          const { dir, prefix } = stack.pop();
+          if (typeof dir.entries !== "function") continue;
+          for await (const [name, entry] of dir.entries()) {
+            const rel = `${prefix}/${name}`;
+            if (typeof entry.getFile === "function") {
+              const file = await entry.getFile();
+              out[rel] = new Uint8Array(await file.arrayBuffer());
+            } else if (typeof entry.entries === "function") {
+              stack.push({ dir: entry, prefix: rel });
+            }
+          }
         }
       } catch {
       }
@@ -27903,9 +28381,9 @@ ${annotation}` : annotation;
           json: JSON.stringify(localProject, null, 2),
           title: localProject.meta.title || record.title,
           dirty: false,
-          manual: true,
-          savedKind: "file",
-          savedAt: record.savedAt || now
+          manual: record.manual,
+          savedKind: record.manual ? "file" : "",
+          savedAt: record.manual ? record.savedAt || now : ""
         };
         await db.put(same);
         return {
@@ -28101,8 +28579,28 @@ ${annotation}` : annotation;
       cancelPending();
       const parsed = JSON.parse(record.json);
       if (applyOpts?.restoreAssets && applyOpts.assetBytes) {
+        const previousPath = /* @__PURE__ */ new Map();
+        for (const id of Object.keys(store.project.assets)) {
+          const prevAsset = store.project.assets[id];
+          const prevBytes = assets.bytesOf(id);
+          if (prevAsset && prevAsset.mode === "path" && prevBytes) {
+            previousPath.set(id, {
+              name: prevAsset.name,
+              path: prevAsset.path,
+              bytes: prevBytes,
+              mime: prevAsset.mime
+            });
+          }
+        }
         assets.clear();
         restoreEmbeddedAssets(assets, parsed, applyOpts.assetBytes);
+        const parsedAssets = parsed.assets ?? {};
+        for (const [id, old] of previousPath) {
+          const nextAsset = parsedAssets[id];
+          if (nextAsset && nextAsset.mode === "path" && nextAsset.name === old.name && nextAsset.path === old.path) {
+            assets.adopt(id, old.bytes, nextAsset.mime || old.mime);
+          }
+        }
       }
       store.load(parsed, {
         unsaved: applyOpts?.clean ? false : record.dirty === true || !record.manual,
@@ -28118,6 +28616,7 @@ ${annotation}` : annotation;
       } else {
         fsio.adoptFileName(record.fileName || "");
       }
+      void fsio.restorePathAssetsFromHandles?.(parsed);
       currentKey = record.key;
       suppressAuto = false;
     }
@@ -28165,6 +28664,7 @@ ${annotation}` : annotation;
     }
     function writeInternal(writeOpts) {
       const manual = writeOpts?.manual === true;
+      store.breakCoalesce();
       const snapRev = store.rev;
       const snapshot = {
         title: store.project.meta.title || "未命名项目",
@@ -36155,7 +36655,7 @@ ${annotation}` : annotation;
   function errorMessage3(err) {
     return err instanceof Error ? err.message : String(err ?? "未知错误");
   }
-  function createDraftFsioBridge(fsio) {
+  function createDraftFsioBridge(fsio, onPathAssetsRestored) {
     return {
       get fileName() {
         return fsio.fileName;
@@ -36170,6 +36670,11 @@ ${annotation}` : annotation;
       writeProjectToDirectory: (handle, project, extraBytes) => fsio.writeProjectToDirectory(handle, project, extraBytes),
       adoptDirectory: (handle, name, baseJson) => fsio.adoptDirectory(handle, name, baseJson),
       adoptFileName: (name) => fsio.adoptFileName(name),
+      restorePathAssetsFromHandles: async (project) => {
+        const n = await fsio.restorePathAssetsFromHandles(project);
+        if (n > 0) onPathAssetsRestored?.();
+        return n;
+      },
       setBase: (json) => fsio.setBase(json),
       downloadBytes: (bytes, name, mime) => fsio.downloadBytes(bytes, name, mime),
       pickProjectDirectory: () => fsio.pickProjectDirectory()
@@ -36182,8 +36687,11 @@ ${annotation}` : annotation;
     let helpCloseObserver = null;
     let autoSaveFileTimer = null;
     let autoSavingFile = false;
+    let autoSaveFailCount = 0;
+    let autoSavePermNotified = false;
     let pendingDraftToastReminder = false;
     const AUTO_SAVE_FILE_DEBOUNCE_MS = 1500;
+    const MAX_AUTO_SAVE_RETRIES = 3;
     function cancelAutoSaveFileTimer() {
       if (autoSaveFileTimer !== null) {
         clearTimeout(autoSaveFileTimer);
@@ -36196,13 +36704,14 @@ ${annotation}` : annotation;
     function canAutoSaveToHandle() {
       return isAutoSaveOn() && fsio.hasHandle;
     }
-    function scheduleAutoSaveFile() {
+    function scheduleAutoSaveFile(delayMs = AUTO_SAVE_FILE_DEBOUNCE_MS) {
       cancelAutoSaveFileTimer();
       if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
+      if (autoSaveFailCount > MAX_AUTO_SAVE_RETRIES) return;
       autoSaveFileTimer = setTimeout(() => {
         autoSaveFileTimer = null;
         void runAutoSaveFile();
-      }, AUTO_SAVE_FILE_DEBOUNCE_MS);
+      }, delayMs);
     }
     async function runAutoSaveFile() {
       if (!canAutoSaveToHandle() || !store.isDirty() || autoSavingFile) return;
@@ -36218,30 +36727,53 @@ ${annotation}` : annotation;
       }
       if (!granted) {
         drafts.schedule();
+        if (!autoSavePermNotified) {
+          autoSavePermNotified = true;
+          toast.show("项目文件夹写入权限已失效，改动已暂存草稿（按 Ctrl+S 可重新授权保存）", {
+            kind: "warn",
+            duration: 4500
+          });
+        }
         return;
       }
       autoSavingFile = true;
       try {
         const res = await fsio.save();
+        autoSaveFailCount = 0;
+        autoSavePermNotified = false;
         store.markSaved("file", void 0, res.savedRev);
-        const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
-          id: fsio.projectId || void 0
-        });
-        if (entry.id && entry.id !== fsio.projectId) {
-          fsio.adoptProjectId?.(entry.id);
+        try {
+          const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
+            id: fsio.projectId || void 0
+          });
+          if (entry.id && entry.id !== fsio.projectId) {
+            fsio.adoptProjectId?.(entry.id);
+          }
+        } catch (regErr) {
+          console.warn("[auto-save] 更新项目注册表失败:", regErr);
         }
         await drafts.afterFileSave(res.savedRev);
-      } catch {
+      } catch (err) {
+        autoSaveFailCount++;
         drafts.schedule();
+        if (autoSaveFailCount === 1) {
+          toast.show(`自动保存到本地文件夹失败：${errorMessage3(err)}（改动已暂存草稿）`, {
+            kind: "warn",
+            duration: 4500
+          });
+        }
       } finally {
         autoSavingFile = false;
-        if (canAutoSaveToHandle() && store.isDirty()) {
-          scheduleAutoSaveFile();
+        if (canAutoSaveToHandle() && store.isDirty() && autoSaveFailCount <= MAX_AUTO_SAVE_RETRIES) {
+          scheduleAutoSaveFile(AUTO_SAVE_FILE_DEBOUNCE_MS * Math.pow(2, autoSaveFailCount));
         }
       }
     }
+    function hasSavedTarget() {
+      return fsio.hasHandle || Boolean(fsio.fileName) || Boolean(lanClient?.projectPath);
+    }
     function maybeShowUnsavedDraftReminder(force = false) {
-      if (!isAutoSaveOn() || fsio.fileName || fsio.hasHandle) return;
+      if (!isAutoSaveOn() || hasSavedTarget()) return;
       if (!force && !pendingDraftToastReminder) return;
       const toastEl = document.getElementById("toast");
       const toastBusy = Boolean(toastEl?.classList.contains("is-visible"));
@@ -36412,7 +36944,9 @@ ${annotation}` : annotation;
       }
     }
     const draftDb2 = createDraftDb({ getRootDir });
-    const draftFsio = createDraftFsioBridge(fsio);
+    const draftFsio = createDraftFsioBridge(fsio, () => {
+      controller.actions.refresh();
+    });
     let drafts;
     const draftMerge = createDraftMergeModal({
       db: draftDb2,
@@ -36445,6 +36979,8 @@ ${annotation}` : annotation;
     const draftList = createDraftListModal(drafts);
     unsubStoreAutoSave = store.subscribe((info) => {
       if (info.transient || info.origin === "io" || info.origin === "select") return;
+      autoSaveFailCount = 0;
+      autoSavePermNotified = false;
       if (!store.isDirty()) {
         cancelAutoSaveFileTimer();
         return;
@@ -36552,6 +37088,7 @@ ${annotation}` : annotation;
             const ok2 = await lanClient.saveServerProject();
             if (ok2) {
               store.markSaved("file", void 0, store.rev);
+              await drafts.afterFileSave(store.rev);
               toast.show("已保存到服务端项目文件夹");
             } else {
               toast.show("保存到服务端失败", { kind: "error" });
@@ -36567,6 +37104,7 @@ ${annotation}` : annotation;
           const ok = await lanClient.saveServerProject(picked);
           if (ok) {
             store.markSaved("file", void 0, store.rev);
+            await drafts.afterFileSave(store.rev);
             toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
           } else {
             toast.show("保存到服务端失败", { kind: "error" });
@@ -36578,6 +37116,8 @@ ${annotation}` : annotation;
       }
       try {
         const result = await fsio.save();
+        autoSaveFailCount = 0;
+        autoSavePermNotified = false;
         store.markSaved("file", void 0, result.savedRev);
         const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
           id: fsio.projectId || void 0
@@ -36607,6 +37147,7 @@ ${annotation}` : annotation;
           const ok = await lanClient.saveServerProject(picked);
           if (ok) {
             store.markSaved("file", void 0, store.rev);
+            await drafts.afterFileSave(store.rev);
             toast.show(`已保存到服务端项目文件夹「${picked.folderName}」`);
           } else {
             toast.show("另存为到服务端失败", { kind: "error" });
@@ -36703,6 +37244,9 @@ ${annotation}` : annotation;
         }
         fsio.adoptFileName("");
         await drafts.abandonCurrent();
+        if (!lanClient && isAutoSaveOn()) {
+          drafts.schedule();
+        }
         controller.actions.refresh();
       }
     });
@@ -36897,15 +37441,21 @@ ${annotation}` : annotation;
       openMediaPreview: (assetId, nodeId) => {
         player.open(assetId, nodeId);
       },
+      onAssetBytesAdopted: (aid, bytes, name, mime) => {
+        if (lanClient) {
+          void lanClient.uploadAsset("project", aid, bytes, name, mime).catch(() => {
+          });
+        }
+      },
       getFileName: () => {
         if (lanClient?.projectPath) {
           return lanClient.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? "";
         }
         return fsio.fileName;
       },
-      getDraftSavedHint: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft ? "草稿含自动保存项目" : "",
+      getDraftSavedHint: () => isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft ? "草稿含自动保存项目" : "",
       getAutoSaveEnabled: () => isAutoSaveOn(),
-      getHasAutoDraft: () => isAutoSaveOn() && !fsio.fileName && !fsio.hasHandle && drafts.hasAutoDraft,
+      getHasAutoDraft: () => isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft,
       getShortcuts: () => workspace.getSettings().shortcuts,
       isOverlayOpen: () => player.isOpen || helpModal.isOpen,
       isPrintOpen: () => print.isOpen,

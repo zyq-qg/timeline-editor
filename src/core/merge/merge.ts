@@ -6,6 +6,7 @@ import type {
   Asset,
   Axis,
   FreeformComment,
+  FreeformPos,
   LinkRef,
   MediaRef,
   Page,
@@ -140,6 +141,8 @@ const FIELD_LABEL: Record<string, string> = {
   mode: '保存方式',
   path: '路径',
   file: '包内文件',
+  unfiledPos: '自由画板位置',
+  unfiledComments: '备注组',
 };
 
 const NODE_FIELDS = ['title', 'body', 'time', 'color', 'media', 'links'] as const;
@@ -229,41 +232,341 @@ function equalCommentArray(
   return true;
 }
 
-function mergeCommentsList(
+function posEqual(a: FreeformPos | undefined, b: FreeformPos | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y;
+}
+
+function equalPosMap(
+  a: Readonly<Record<string, FreeformPos>> | undefined,
+  b: Readonly<Record<string, FreeformPos>> | undefined
+): boolean {
+  const keysA = a ? Object.keys(a).filter((k) => hasOwn(a, k)) : [];
+  const keysB = b ? Object.keys(b).filter((k) => hasOwn(b, k)) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!b || !hasOwn(b, k)) return false;
+    if (!posEqual(a![k], b[k])) return false;
+  }
+  return true;
+}
+
+function formatPosLabel(p: FreeformPos | undefined): string {
+  return p ? `(${p.x}, ${p.y})` : '（未定位）';
+}
+
+function commentEqual(a: FreeformComment | undefined, b: FreeformComment | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.color === b.color &&
+    equalStringArray(a.nodeIds, b.nodeIds) &&
+    equalStringArray(a.childCommentIds ?? [], b.childCommentIds ?? [])
+  );
+}
+
+function cloneComment(cm: FreeformComment): FreeformComment {
+  return {
+    id: cm.id,
+    title: cm.title,
+    color: cm.color,
+    nodeIds: [...cm.nodeIds],
+    ...(cm.childCommentIds && cm.childCommentIds.length > 0
+      ? { childCommentIds: [...cm.childCommentIds] }
+      : {}),
+  };
+}
+
+function mergePosMap3Way(
+  basePos: Readonly<Record<string, FreeformPos>> | undefined,
+  localPos: Readonly<Record<string, FreeformPos>> | undefined,
+  draftPos: Readonly<Record<string, FreeformPos>> | undefined,
+  validIds: readonly string[],
+  containerKey: string,
+  nodesMap: Readonly<Record<string, TimelineNode>>,
+  hasBase: boolean,
+  conflicts: MergeConflict[],
+  choices: MergeChoices
+): Record<string, FreeformPos> {
+  const out: Record<string, FreeformPos> = {};
+  const seen = new Set<string>();
+  for (const nid of validIds) {
+    if (seen.has(nid)) continue;
+    seen.add(nid);
+    const bp = hasBase && basePos && hasOwn(basePos, nid) ? basePos[nid] : undefined;
+    const lp = localPos && hasOwn(localPos, nid) ? localPos[nid] : undefined;
+    const dp = draftPos && hasOwn(draftPos, nid) ? draftPos[nid] : undefined;
+
+    let chosen: FreeformPos | undefined;
+    if (posEqual(lp, dp)) {
+      chosen = lp;
+    } else if (hasBase) {
+      const lChanged = !posEqual(lp, bp);
+      const dChanged = !posEqual(dp, bp);
+      if (lChanged && !dChanged) {
+        chosen = lp;
+      } else if (!lChanged && dChanged) {
+        chosen = dp;
+      } else {
+        const conflictId = `node:${nid}:unfiledPos:${containerKey}`;
+        const nodeTitle = nodesMap[nid]?.title || '（无标题）';
+        conflicts.push({
+          id: conflictId,
+          kind: 'field',
+          entityType: 'node',
+          entityId: nid,
+          field: 'unfiledPos',
+          label: `节点「${nodeTitle}」的自由画板位置`,
+          base: formatPosLabel(bp),
+          local: formatPosLabel(lp),
+          draft: formatPosLabel(dp),
+        });
+        chosen = choiceOf(choices, conflictId) === 'draft' ? dp : lp;
+      }
+    } else if (lp && dp) {
+      const conflictId = `node:${nid}:unfiledPos:${containerKey}`;
+      const nodeTitle = nodesMap[nid]?.title || '（无标题）';
+      conflicts.push({
+        id: conflictId,
+        kind: 'field',
+        entityType: 'node',
+        entityId: nid,
+        field: 'unfiledPos',
+        label: `节点「${nodeTitle}」的自由画板位置`,
+        base: formatPosLabel(undefined),
+        local: formatPosLabel(lp),
+        draft: formatPosLabel(dp),
+      });
+      chosen = choiceOf(choices, conflictId) === 'draft' ? dp : lp;
+    } else {
+      chosen = lp ?? dp;
+    }
+
+    if (chosen) {
+      setOwn(out, nid, { x: chosen.x, y: chosen.y });
+    }
+  }
+  return out;
+}
+
+function mergeComments3Way(
+  baseComments: readonly FreeformComment[] | undefined,
   localComments: readonly FreeformComment[] | undefined,
   draftComments: readonly FreeformComment[] | undefined,
-  validRoots: readonly string[]
+  validRoots: readonly string[],
+  containerKey: string,
+  hasBase: boolean,
+  conflicts: MergeConflict[],
+  choices: MergeChoices
 ): FreeformComment[] {
-  const byId = new Map<string, FreeformComment>();
+  const baseMap = new Map<string, FreeformComment>();
+  const localMap = new Map<string, FreeformComment>();
+  const draftMap = new Map<string, FreeformComment>();
+  const order: string[] = [];
+  const seen = new Set<string>();
+
+  if (hasBase) {
+    for (const cm of baseComments ?? []) {
+      if (!baseMap.has(cm.id)) baseMap.set(cm.id, cm);
+    }
+  }
   for (const cm of localComments ?? []) {
-    byId.set(cm.id, {
-      id: cm.id,
-      title: cm.title,
-      color: cm.color,
-      nodeIds: [...cm.nodeIds],
-      ...(cm.childCommentIds && cm.childCommentIds.length > 0
-        ? { childCommentIds: [...cm.childCommentIds] }
-        : {}),
-    });
+    if (!localMap.has(cm.id)) localMap.set(cm.id, cm);
+    if (!seen.has(cm.id)) {
+      seen.add(cm.id);
+      order.push(cm.id);
+    }
   }
   for (const cm of draftComments ?? []) {
-    byId.set(cm.id, {
-      id: cm.id,
-      title: cm.title,
-      color: cm.color,
-      nodeIds: [...cm.nodeIds],
-      ...(cm.childCommentIds && cm.childCommentIds.length > 0
-        ? { childCommentIds: [...cm.childCommentIds] }
-        : {}),
-    });
+    if (!draftMap.has(cm.id)) draftMap.set(cm.id, cm);
+    if (!seen.has(cm.id)) {
+      seen.add(cm.id);
+      order.push(cm.id);
+    }
   }
-  return sanitizeCommentsForest(Array.from(byId.values()), new Set(validRoots));
+
+  const out: FreeformComment[] = [];
+  for (const cid of order) {
+    const b = hasBase ? baseMap.get(cid) : undefined;
+    const l = localMap.get(cid);
+    const d = draftMap.get(cid);
+
+    if (l && d) {
+      if (commentEqual(l, d)) {
+        out.push(cloneComment(l));
+        continue;
+      }
+      if (b) {
+        const lChanged = !commentEqual(l, b);
+        const dChanged = !commentEqual(d, b);
+        if (lChanged && !dChanged) {
+          out.push(cloneComment(l));
+          continue;
+        }
+        if (!lChanged && dChanged) {
+          out.push(cloneComment(d));
+          continue;
+        }
+        const merged: FreeformComment = cloneComment(l);
+        const titleConflictId = `project:${containerKey}:comment:${cid}:title`;
+        if (l.title !== d.title) {
+          if (l.title !== b.title && d.title === b.title) merged.title = l.title;
+          else if (d.title !== b.title && l.title === b.title) merged.title = d.title;
+          else {
+            conflicts.push({
+              id: titleConflictId,
+              kind: 'field',
+              entityType: 'project',
+              entityId: cid,
+              field: 'unfiledComments',
+              label: `备注组「${l.title || d.title || cid}」标题`,
+              base: b.title,
+              local: l.title,
+              draft: d.title,
+            });
+            merged.title = choiceOf(choices, titleConflictId) === 'draft' ? d.title : l.title;
+          }
+        }
+        if (l.color !== d.color) {
+          if (l.color !== b.color && d.color === b.color) merged.color = l.color;
+          else if (d.color !== b.color && l.color === b.color) merged.color = d.color;
+          else {
+            const colorConflictId = `project:${containerKey}:comment:${cid}:color`;
+            conflicts.push({
+              id: colorConflictId,
+              kind: 'field',
+              entityType: 'project',
+              entityId: cid,
+              field: 'unfiledComments',
+              label: `备注组「${merged.title || cid}」颜色`,
+              base: b.color,
+              local: l.color,
+              draft: d.color,
+            });
+            merged.color = choiceOf(choices, colorConflictId) === 'draft' ? d.color : l.color;
+          }
+        }
+        if (!equalStringArray(l.nodeIds, d.nodeIds)) {
+          if (!equalStringArray(l.nodeIds, b.nodeIds) && equalStringArray(d.nodeIds, b.nodeIds)) {
+            merged.nodeIds = [...l.nodeIds];
+          } else if (!equalStringArray(d.nodeIds, b.nodeIds) && equalStringArray(l.nodeIds, b.nodeIds)) {
+            merged.nodeIds = [...d.nodeIds];
+          } else {
+            const membersConflictId = `project:${containerKey}:comment:${cid}:nodeIds`;
+            conflicts.push({
+              id: membersConflictId,
+              kind: 'field',
+              entityType: 'project',
+              entityId: cid,
+              field: 'unfiledComments',
+              label: `备注组「${merged.title || cid}」成员`,
+              base: b.nodeIds,
+              local: l.nodeIds,
+              draft: d.nodeIds,
+            });
+            merged.nodeIds =
+              choiceOf(choices, membersConflictId) === 'draft' ? [...d.nodeIds] : [...l.nodeIds];
+          }
+        }
+        const bChildren = b.childCommentIds ?? [];
+        const lChildren = l.childCommentIds ?? [];
+        const dChildren = d.childCommentIds ?? [];
+        if (!equalStringArray(lChildren, dChildren)) {
+          if (!equalStringArray(lChildren, bChildren) && equalStringArray(dChildren, bChildren)) {
+            if (lChildren.length > 0) merged.childCommentIds = [...lChildren];
+            else delete merged.childCommentIds;
+          } else if (!equalStringArray(dChildren, bChildren) && equalStringArray(lChildren, bChildren)) {
+            if (dChildren.length > 0) merged.childCommentIds = [...dChildren];
+            else delete merged.childCommentIds;
+          } else {
+            const childConflictId = `project:${containerKey}:comment:${cid}:childCommentIds`;
+            conflicts.push({
+              id: childConflictId,
+              kind: 'field',
+              entityType: 'project',
+              entityId: cid,
+              field: 'unfiledComments',
+              label: `备注组「${merged.title || cid}」子组`,
+              base: bChildren,
+              local: lChildren,
+              draft: dChildren,
+            });
+            const picked = choiceOf(choices, childConflictId) === 'draft' ? dChildren : lChildren;
+            if (picked.length > 0) merged.childCommentIds = [...picked];
+            else delete merged.childCommentIds;
+          }
+        }
+        out.push(merged);
+      } else {
+        const conflictId = `project:${containerKey}:comment:${cid}`;
+        conflicts.push({
+          id: conflictId,
+          kind: 'field',
+          entityType: 'project',
+          entityId: cid,
+          field: 'unfiledComments',
+          label: `备注组「${l.title || d.title || cid}」`,
+          base: null,
+          local: l.title,
+          draft: d.title,
+        });
+        out.push(cloneComment(choiceOf(choices, conflictId) === 'draft' ? d : l));
+      }
+    } else if (l && !d) {
+      if (!b) {
+        out.push(cloneComment(l));
+      } else if (!commentEqual(l, b)) {
+        const conflictId = `project:${containerKey}:comment:${cid}:delete`;
+        conflicts.push({
+          id: conflictId,
+          kind: 'field',
+          entityType: 'project',
+          entityId: cid,
+          field: 'unfiledComments',
+          label: `备注组「${l.title || cid}」删改`,
+          base: b.title,
+          local: l.title,
+          draft: '（已解散）',
+        });
+        if (choiceOf(choices, conflictId) !== 'draft') {
+          out.push(cloneComment(l));
+        }
+      }
+      // else: 本地未改、草稿已解散 → 尊重草稿删除
+    } else if (!l && d) {
+      if (!b) {
+        out.push(cloneComment(d));
+      } else if (!commentEqual(d, b)) {
+        const conflictId = `project:${containerKey}:comment:${cid}:delete`;
+        conflicts.push({
+          id: conflictId,
+          kind: 'field',
+          entityType: 'project',
+          entityId: cid,
+          field: 'unfiledComments',
+          label: `备注组「${d.title || cid}」删改`,
+          base: b.title,
+          local: '（已解散）',
+          draft: d.title,
+        });
+        if (choiceOf(choices, conflictId) === 'draft') {
+          out.push(cloneComment(d));
+        }
+      }
+      // else: 草稿未改、本地已解散 → 尊重本地删除，绝不复活
+    }
+  }
+
+  return sanitizeCommentsForest(out, new Set(validRoots));
 }
 
 /**
  * 判断两份项目内容是否等价。
  * 忽略 meta.createdAt、meta.updatedAt 与 viewState 浏览状态，
- * 只比较 meta.title、assets、pages、nodes 的实际内容与顺序。
+ * 只比较 meta.title、assets、pages、nodes、自由画板坐标与备注组的实际内容与顺序。
  */
 export function eqProject(a: ProjectContent | null | undefined, b: ProjectContent | null | undefined): boolean {
   if (a === b) return true;
@@ -293,6 +596,7 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
 
   // Pages & Axes（顺序敏感）
   if (!equalStringArray(a.globalUnfiled ?? [], b.globalUnfiled ?? [])) return false;
+  if (!equalPosMap(a.globalUnfiledPos, b.globalUnfiledPos)) return false;
   if (!equalCommentArray(a.globalUnfiledComments, b.globalUnfiledComments)) return false;
   if (a.pages.length !== b.pages.length) return false;
   for (let pi = 0; pi < a.pages.length; pi++) {
@@ -301,6 +605,7 @@ export function eqProject(a: ProjectContent | null | undefined, b: ProjectConten
     if (!pa || !pb) return false;
     if (pa.id !== pb.id || pa.title !== pb.title) return false;
     if (!equalStringArray(pa.unfiled, pb.unfiled)) return false;
+    if (!equalPosMap(pa.unfiledPos, pb.unfiledPos)) return false;
     if (!equalCommentArray(pa.unfiledComments, pb.unfiledComments)) return false;
     if (pa.axes.length !== pb.axes.length) return false;
     for (let ai = 0; ai < pa.axes.length; ai++) {
@@ -536,11 +841,19 @@ function entitySignature(type: MergeEntityType, id: string, idx: ProjectIndex): 
   if (type === 'page') {
     if (!hasOwn(idx.pages, id)) return '';
     const page = idx.pages[id]!;
+    const posEntries = page.unfiledPos
+      ? Object.keys(page.unfiledPos)
+          .filter((k) => hasOwn(page.unfiledPos!, k))
+          .sort()
+          .map((k) => [k, page.unfiledPos![k]!.x, page.unfiledPos![k]!.y])
+      : [];
     return hashDigest(
       JSON.stringify({
         title: page.title,
         axes: page.axes.map((ax) => axisSignature(idx, ax.id)),
         unfiled: page.unfiled.map((nid) => idx.subtreeSig.get(nid) ?? null),
+        unfiledPos: posEntries,
+        unfiledComments: page.unfiledComments ?? [],
       })
     );
   }
@@ -1431,31 +1744,55 @@ export function mergeProjects(
   ).filter((nid) => isKept('node', nid));
   repairTreeStructure(pages, nodes, warnings, handledOrphans, globalUnfiled);
 
-  // 合并各页自由画板坐标与蓝图备注组（draft 优先，缺失回退 local）
+  // 三方合并各页自由画板坐标与蓝图备注组（无冲突按单边变更保留，双边分歧产生字段冲突）
+  const hasBase = Boolean(base);
   for (const pg of pages) {
+    const basePg = base?.pages.find((p) => p.id === pg.id);
     const localPg = local.pages.find((p) => p.id === pg.id);
     const draftPg = draft.pages.find((p) => p.id === pg.id);
-    const mergedPos: Record<string, { x: number; y: number }> = {};
-    for (const nid of pg.unfiled) {
-      const pos =
-        (draftPg?.unfiledPos && hasOwn(draftPg.unfiledPos, nid) ? draftPg.unfiledPos[nid] : undefined) ??
-        (localPg?.unfiledPos && hasOwn(localPg.unfiledPos, nid) ? localPg.unfiledPos[nid] : undefined);
-      if (pos) setOwn(mergedPos, nid, { x: pos.x, y: pos.y });
-    }
-    pg.unfiledPos = mergedPos;
-    pg.unfiledComments = mergeCommentsList(localPg?.unfiledComments, draftPg?.unfiledComments, pg.unfiled);
+    const containerKey = `unfiled:${pg.id}`;
+    pg.unfiledPos = mergePosMap3Way(
+      basePg?.unfiledPos,
+      localPg?.unfiledPos,
+      draftPg?.unfiledPos,
+      pg.unfiled,
+      containerKey,
+      nodes,
+      hasBase && Boolean(basePg),
+      conflicts,
+      choices
+    );
+    pg.unfiledComments = mergeComments3Way(
+      basePg?.unfiledComments,
+      localPg?.unfiledComments,
+      draftPg?.unfiledComments,
+      pg.unfiled,
+      containerKey,
+      hasBase && Boolean(basePg),
+      conflicts,
+      choices
+    );
   }
-  const globalUnfiledPos: Record<string, { x: number; y: number }> = {};
-  for (const nid of globalUnfiled) {
-    const pos =
-      (draft.globalUnfiledPos && hasOwn(draft.globalUnfiledPos, nid) ? draft.globalUnfiledPos[nid] : undefined) ??
-      (local.globalUnfiledPos && hasOwn(local.globalUnfiledPos, nid) ? local.globalUnfiledPos[nid] : undefined);
-    if (pos) setOwn(globalUnfiledPos, nid, { x: pos.x, y: pos.y });
-  }
-  const globalUnfiledComments = mergeCommentsList(
+  const globalUnfiledPos = mergePosMap3Way(
+    base?.globalUnfiledPos,
+    local.globalUnfiledPos,
+    draft.globalUnfiledPos,
+    globalUnfiled,
+    'unfiled:__global__',
+    nodes,
+    hasBase,
+    conflicts,
+    choices
+  );
+  const globalUnfiledComments = mergeComments3Way(
+    base?.globalUnfiledComments,
     local.globalUnfiledComments,
     draft.globalUnfiledComments,
-    globalUnfiled
+    globalUnfiled,
+    'unfiled:__global__',
+    hasBase,
+    conflicts,
+    choices
   );
 
   // 只保留仍被节点引用的素材（与 store.serialize 剪枝一致）

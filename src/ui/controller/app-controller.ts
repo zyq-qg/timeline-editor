@@ -5,7 +5,9 @@ import {
   createStore,
   defaultShortcutBindings,
   encodeNodeClipMarker,
+  hasOwn,
   type LinkRef,
+  type PasteResult,
   type ShortcutBindings,
   type StoreChangeInfo,
   type TimelineStore,
@@ -60,6 +62,7 @@ export interface AppFeatures {
   relinkMissingAssets(assetId?: string): void;
   embedPathAssetsFlow(assetIds: string[]): void;
   openMediaPreview(assetId: string, nodeId?: string): void;
+  onAssetBytesAdopted?(assetId: string, bytes: Uint8Array, name: string, mime: string): void;
   getFileName(): string;
   getDraftSavedHint(): string;
   getAutoSaveEnabled?(): boolean;
@@ -406,13 +409,27 @@ export function createAppController(): AppController {
     toast.show('已新建空白项目');
   }
 
+  function adoptPastedAssets(result: PasteResult): void {
+    const bytesMap = result.restoredAssetBytes;
+    if (!bytesMap) return;
+    for (const aid of Object.keys(bytesMap)) {
+      if (!hasOwn(bytesMap, aid)) continue;
+      const bytes = bytesMap[aid];
+      const meta = hasOwn(store.content.assets, aid) ? store.content.assets[aid] : undefined;
+      if (bytes && meta) {
+        assets.adopt(aid, bytes, meta.mime);
+        features.onAssetBytesAdopted?.(aid, bytes, meta.name, meta.mime);
+      }
+    }
+  }
+
   function copyNodesAction(ids?: string[]): void {
     const targets = ids && ids.length > 0 ? ids : store.selectedIds();
     if (targets.length === 0) {
       toast.show('先选中要复制的节点');
       return;
     }
-    const tops = store.copyNodes(targets);
+    const tops = store.copyNodes(targets, { getAssetBytes: (id) => assets.bytesOf(id) });
     if (tops.length === 0) return;
     writeNodeClipMarker(tops);
     toast.show(`已复制 ${tops.length} 个节点`);
@@ -424,7 +441,7 @@ export function createAppController(): AppController {
       toast.show('先选中要剪切的节点');
       return;
     }
-    const tops = store.cutNodes(targets);
+    const tops = store.cutNodes(targets, { getAssetBytes: (id) => assets.bytesOf(id) });
     if (tops.length === 0) return;
     toast.show(`已剪切 ${tops.length} 个节点，按 Ctrl+Z 可撤销`);
   }
@@ -450,9 +467,11 @@ export function createAppController(): AppController {
       toast.show('没有可以粘贴的位置', { kind: 'warn' });
       return;
     }
+    adoptPastedAssets(result);
     let message = `已粘贴 ${result.roots.length} 个节点`;
-    if (result.missingAssets.length > 0) {
-      message += `；其中 ${result.missingAssets.length} 个素材的记录一并带入`;
+    const stillMissing = result.missingAssets.filter((aid) => !assets.has(aid));
+    if (stillMissing.length > 0) {
+      message += `；其中 ${stillMissing.length} 个素材需要重新关联`;
     }
     toast.show(message);
   }
@@ -827,6 +846,7 @@ export function createAppController(): AppController {
       importMediaFiles: (nodeId, files) =>
         features.importMediaFiles ? features.importMediaFiles(nodeId, files) : undefined,
       hasMediaImporter: () => Boolean(features.importMediaFiles),
+      onPasteResult: adoptPastedAssets,
     },
   });
 

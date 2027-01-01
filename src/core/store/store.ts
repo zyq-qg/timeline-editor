@@ -96,6 +96,15 @@ import {
 
 enablePatches();
 
+interface UndoSubStep {
+  patches: Patch[];
+  inversePatches: Patch[];
+  beforeRev: number;
+  afterRev: number;
+  beforeSelection: SelectionState;
+  afterSelection: SelectionState;
+}
+
 interface UndoEntry {
   label: string;
   patches: Patch[];
@@ -104,6 +113,7 @@ interface UndoEntry {
   afterRev: number;
   beforeSelection: SelectionState;
   afterSelection: SelectionState;
+  subSteps?: UndoSubStep[];
 }
 
 export interface CommitOptions {
@@ -176,6 +186,7 @@ export function createStore() {
 
   let lastCoalesceKey: string | null = null;
   let lastCoalesceTime = 0;
+  let projectSessionId = uid('ps');
 
   let lastSavedAt = '';
   let lastSavedKind: '' | 'file' | 'draft' = '';
@@ -345,8 +356,18 @@ export function createStore() {
       top.inversePatches = [...fullInverse, ...top.inversePatches];
       top.afterRev = currentRev;
       top.afterSelection = cloneSelection(selection);
+      if (top.subSteps) {
+        top.subSteps.push({
+          patches: fullPatches,
+          inversePatches: fullInverse,
+          beforeRev,
+          afterRev: currentRev,
+          beforeSelection: beforeSel,
+          afterSelection: cloneSelection(selection),
+        });
+      }
     } else {
-      pushUndoEntry({
+      const entry: UndoEntry = {
         label,
         patches: fullPatches,
         inversePatches: fullInverse,
@@ -354,7 +375,20 @@ export function createStore() {
         afterRev: currentRev,
         beforeSelection: beforeSel,
         afterSelection: cloneSelection(selection),
-      });
+      };
+      if (coalesce !== null) {
+        entry.subSteps = [
+          {
+            patches: fullPatches,
+            inversePatches: fullInverse,
+            beforeRev,
+            afterRev: currentRev,
+            beforeSelection: beforeSel,
+            afterSelection: cloneSelection(selection),
+          },
+        ];
+      }
+      pushUndoEntry(entry);
     }
 
     lastCoalesceKey = coalesce;
@@ -1483,17 +1517,29 @@ export function createStore() {
 
   /* ---------------- 剪贴板 ---------------- */
 
-  function copyNodes(ids?: readonly string[]): string[] {
+  function copyNodes(
+    ids?: readonly string[],
+    opts?: { getAssetBytes?: (id: string) => Uint8Array | null }
+  ): string[] {
     const targets = ids ?? selection.nodeIds;
-    const extracted = extractClipboardData(content, targets);
+    const extracted = extractClipboardData(content, targets, {
+      sourceSessionId: projectSessionId,
+      getAssetBytes: opts?.getAssetBytes,
+    });
     if (!extracted) return [];
     clipboard = extracted;
     return [...extracted.roots];
   }
 
-  function cutNodes(ids?: readonly string[]): string[] {
+  function cutNodes(
+    ids?: readonly string[],
+    opts?: { getAssetBytes?: (id: string) => Uint8Array | null }
+  ): string[] {
     const targets = ids ?? selection.nodeIds;
-    const extracted = extractClipboardData(content, targets);
+    const extracted = extractClipboardData(content, targets, {
+      sourceSessionId: projectSessionId,
+      getAssetBytes: opts?.getAssetBytes,
+    });
     if (!extracted) return [];
     clipboard = extracted;
     deleteNodes(extracted.roots);
@@ -1505,7 +1551,9 @@ export function createStore() {
     const clip = clipboard;
     let outcome: PasteResult | null = null;
     commit('粘贴节点', (draft) => {
-      outcome = applyPasteToDraft(draft, activePage().id, clip, target ?? {});
+      outcome = applyPasteToDraft(draft, activePage().id, clip, target ?? {}, {
+        currentSessionId: projectSessionId,
+      });
       if (outcome && outcome.roots.length > 0) {
         expandNodeInView(outcome.targetParentNodeId);
         selection = {
@@ -1609,6 +1657,7 @@ export function createStore() {
     undoStack.length = 0;
     redoStack.length = 0;
     lastCoalesceKey = null;
+    projectSessionId = uid('ps');
 
     currentRev = nextRev++;
     savedRev = opts?.unsaved ? -1 : currentRev;
@@ -1629,6 +1678,7 @@ export function createStore() {
     undoStack.length = 0;
     redoStack.length = 0;
     lastCoalesceKey = null;
+    projectSessionId = uid('ps');
 
     currentRev = nextRev++;
     savedRev = currentRev;
@@ -1639,12 +1689,55 @@ export function createStore() {
     emit({ label: '新建项目', origin: 'io' });
   }
 
+  function breakCoalesce(): void {
+    lastCoalesceKey = null;
+  }
+
   function markSaved(
     kind: 'file' | 'draft' = 'file',
     whenIso?: string,
     savedAtRev?: number
   ): void {
-    savedRev = typeof savedAtRev === 'number' ? savedAtRev : currentRev;
+    const targetRev = typeof savedAtRev === 'number' ? savedAtRev : currentRev;
+    // 若异步保存快照落入某条 coalesce 合并撤销项中间，按 subSteps 在保存点处精确拆分为两条
+    for (let i = 0; i < undoStack.length; i++) {
+      const entry = undoStack[i]!;
+      if (
+        entry.beforeRev < targetRev &&
+        targetRev < entry.afterRev &&
+        entry.subSteps &&
+        entry.subSteps.length >= 2
+      ) {
+        const splitIdx = entry.subSteps.findIndex((st) => st.afterRev === targetRev);
+        if (splitIdx >= 0 && splitIdx < entry.subSteps.length - 1) {
+          const leftSteps = entry.subSteps.slice(0, splitIdx + 1);
+          const rightSteps = entry.subSteps.slice(splitIdx + 1);
+          const first: UndoEntry = {
+            label: entry.label,
+            patches: leftSteps.flatMap((s) => s.patches),
+            inversePatches: [...leftSteps].reverse().flatMap((s) => s.inversePatches),
+            beforeRev: leftSteps[0]!.beforeRev,
+            afterRev: leftSteps[leftSteps.length - 1]!.afterRev,
+            beforeSelection: leftSteps[0]!.beforeSelection,
+            afterSelection: leftSteps[leftSteps.length - 1]!.afterSelection,
+            subSteps: leftSteps,
+          };
+          const second: UndoEntry = {
+            label: entry.label,
+            patches: rightSteps.flatMap((s) => s.patches),
+            inversePatches: [...rightSteps].reverse().flatMap((s) => s.inversePatches),
+            beforeRev: rightSteps[0]!.beforeRev,
+            afterRev: rightSteps[rightSteps.length - 1]!.afterRev,
+            beforeSelection: rightSteps[0]!.beforeSelection,
+            afterSelection: rightSteps[rightSteps.length - 1]!.afterSelection,
+            subSteps: rightSteps,
+          };
+          undoStack.splice(i, 1, first, second);
+          break;
+        }
+      }
+    }
+    savedRev = targetRev;
     lastSavedAt = whenIso || new Date().toISOString();
     lastSavedKind = kind;
     lastCoalesceKey = null;
@@ -1789,6 +1882,7 @@ export function createStore() {
     serialize,
     load,
     reset,
+    breakCoalesce,
     markSaved,
     markUnsaved,
     subscribe,
