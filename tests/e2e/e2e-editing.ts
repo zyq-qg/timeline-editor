@@ -1419,6 +1419,9 @@ async function main(): Promise<void> {
         assert.deepStrictEqual(
           tabMenuItems.map((i) => ({ label: i.label, disabled: i.disabled })),
           [
+            { label: '在右侧分屏打开', disabled: false },
+            { label: '在下方分屏打开', disabled: false },
+            { label: '在新窗口打开', disabled: false },
             { label: '重命名页面', disabled: false },
             { label: '新增页面', disabled: false },
             { label: '删除页面', disabled: true },

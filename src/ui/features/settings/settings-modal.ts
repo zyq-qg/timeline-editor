@@ -13,12 +13,17 @@ import {
   getNodeTheme,
   isModifierKey,
   isRiskyShortcut,
+  MAX_MULTI_WINDOWS_HARD,
+  MAX_SPLIT_PANES_HARD,
+  recommendedMultiWindowCap,
+  recommendedSplitMaxPanes,
   setOwn,
   validateShortcutBinding,
   type AssetStoragePolicy,
   type AuthPromptPolicy,
   type ConnectorStyleId,
   type NodeThemeId,
+  type PreferencesSettings,
   type ShortcutActionId,
   type ShortcutBindings,
   type TypographyRole,
@@ -1196,15 +1201,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   }
 
   async function savePreferenceChange(
-    mutator: (prefs: {
-      autoSave: boolean;
-      defaultView: ViewOrientation;
-      defaultConnector: ConnectorStyleId;
-      defaultTheme: NodeThemeId;
-      assetStoragePolicy: AssetStoragePolicy;
-      assetThresholdMb: number;
-      authPromptPolicy: AuthPromptPolicy;
-    }) => void,
+    mutator: (prefs: PreferencesSettings) => void,
     successText: string
   ): Promise<boolean> {
     const ok = await ensureWorkspace();
@@ -1436,6 +1433,68 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       });
     });
 
+    const autoSplitRec = recommendedSplitMaxPanes(window.innerWidth);
+    const scr = window.screen as Screen & { isExtended?: boolean };
+    const autoWinRec = recommendedMultiWindowCap(scr?.width ?? 1440, Boolean(scr?.isExtended));
+
+    const splitCapSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'split-max-panes',
+      },
+      [
+        h('option', { value: '0' }, `按屏幕宽度自动（当前推荐 ${autoSplitRec} 格）`),
+        ...Array.from({ length: MAX_SPLIT_PANES_HARD }, (_, idx) => {
+          const n = idx + 1;
+          return h('option', { value: String(n) }, n === 1 ? '1 格（关闭分屏）' : `${n} 格`);
+        }),
+      ]
+    ) as HTMLSelectElement;
+    splitCapSelect.value = String(prefs.splitMaxPanes ?? 0);
+    splitCapSelect.addEventListener('change', () => {
+      const nextCap = Number(splitCapSelect.value);
+      void savePreferenceChange(
+        (p) => {
+          p.splitMaxPanes = Number.isFinite(nextCap) ? nextCap : 0;
+        },
+        nextCap === 0 ? '已恢复按屏幕自动推荐分屏上限' : `已保存分屏窗格上限：${nextCap} 格`
+      ).then((ok) => {
+        if (!ok) {
+          splitCapSelect.value = String(workspace.getSettings().preferences.splitMaxPanes ?? 0);
+        }
+      });
+    });
+
+    const winCapSelect = h(
+      'select',
+      {
+        class: 'select general-select',
+        'data-setting': 'multi-window-max-count',
+      },
+      [
+        h('option', { value: '0' }, `按屏幕分辨率自动（当前推荐共 ${autoWinRec} 个窗口）`),
+        ...Array.from({ length: MAX_MULTI_WINDOWS_HARD }, (_, idx) => {
+          const n = idx + 1;
+          return h('option', { value: String(n) }, n === 1 ? '仅主窗口（禁用新窗口）' : `最多共 ${n} 个窗口`);
+        }),
+      ]
+    ) as HTMLSelectElement;
+    winCapSelect.value = String(prefs.multiWindowMaxCount ?? 0);
+    winCapSelect.addEventListener('change', () => {
+      const nextCap = Number(winCapSelect.value);
+      void savePreferenceChange(
+        (p) => {
+          p.multiWindowMaxCount = Number.isFinite(nextCap) ? nextCap : 0;
+        },
+        nextCap === 0 ? '已恢复按屏幕自动推荐窗口上限' : `已保存多窗口上限：共 ${nextCap} 个`
+      ).then((ok) => {
+        if (!ok) {
+          winCapSelect.value = String(workspace.getSettings().preferences.multiWindowMaxCount ?? 0);
+        }
+      });
+    });
+
     generalTabEl = h('div', { class: 'settings-tab-body general-tab', 'data-tab': 'general' }, [
       h(
         'p',
@@ -1496,6 +1555,24 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
             h('div', { class: 'general-theme-row' }, [themeSelect, themeSwatches]),
           ]),
         ]),
+      ]),
+      h('section', { class: 'general-section' }, [
+        h('h3', { class: 'general-section-title' }, '分屏视图与多窗口上限'),
+        h('div', { class: 'general-grid' }, [
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '分屏窗格上限'),
+            splitCapSelect,
+          ]),
+          h('label', { class: 'general-field' }, [
+            h('span', { class: 'general-field-label' }, '多窗口总数上限（含主窗口）'),
+            winCapSelect,
+          ]),
+        ]),
+        h(
+          'p',
+          { class: 'general-hint' },
+          '默认按当前屏幕宽度与扩展屏自动推荐，也可手动指定 1～6；所有分屏与子窗口共享同一编辑状态与撤销栈。'
+        ),
       ]),
       generalStatusEl,
     ]);

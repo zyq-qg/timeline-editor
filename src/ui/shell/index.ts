@@ -26,3 +26,16 @@ export {
   type UnfiledLayoutState,
   type UnfiledResizerApi,
 } from './unfiled-resizer.ts';
+export {
+  createSplitViewManager,
+  type SplitDirection,
+  type SplitPaneSnapshot,
+  type SplitViewApi,
+  type SplitViewOptions,
+} from './split-view.ts';
+export {
+  createMultiWindowManager,
+  type MultiWindowApi,
+  type MultiWindowOptions,
+  type PopoutWindowInfo,
+} from './multi-window.ts';

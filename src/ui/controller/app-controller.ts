@@ -12,21 +12,26 @@ import {
   type StoreChangeInfo,
   type TimelineStore,
 } from '../../core/index.ts';
+import { isLanServerMode } from '../../platform/lan-client.ts';
 import { createCanvasView, type CanvasViewApi } from '../canvas/index.ts';
 import { createFocusKeeper, createPropertyPanel, type FocusKeeper, type PropertyPanel } from '../panel/index.ts';
 import {
   createContextMenu,
   createDialog,
+  createMultiWindowManager,
   createPageTabs,
   createPanelResizer,
   createSearchModal,
+  createSplitViewManager,
   createToast,
   createTopbarAndStatus,
   createTopbarPopovers,
   createUnfiledResizer,
+  type MultiWindowApi,
   type PageTabsApi,
   type PanelResizerApi,
   type SearchModalApi,
+  type SplitViewApi,
   type TopbarPopoversApi,
   type TopbarStatusApi,
   type UnfiledResizerApi,
@@ -67,6 +72,8 @@ export interface AppFeatures {
   getDraftSavedHint(): string;
   getAutoSaveEnabled?(): boolean;
   getHasAutoDraft?(): boolean;
+  getSplitMaxPanes?(): number;
+  getMultiWindowMaxCount?(): number;
   getShortcuts(): ShortcutBindings;
   isOverlayOpen(): boolean;
   isPrintOpen(): boolean;
@@ -126,6 +133,8 @@ export interface AppController {
   readonly unfiledWorkbench: UnfiledWorkbenchApi | null;
   readonly searchModal: SearchModalApi;
   readonly canvasView: CanvasViewApi;
+  readonly splitView: SplitViewApi | null;
+  readonly multiWindow: MultiWindowApi;
   readonly focusKeeper: FocusKeeper;
   readonly panel: PropertyPanel;
   readonly actions: AppActions;
@@ -158,6 +167,7 @@ export function createAppController(): AppController {
   const printPreviewEl = document.getElementById('print-preview');
   const workspaceEl = document.getElementById('workspace');
   const workspaceCenterEl = document.getElementById('workspace-center');
+  const splitStageEl = document.getElementById('split-stage');
   const unfiledResizerEl = document.getElementById('unfiled-resizer');
   const unfiledToggleBtn = document.getElementById('btn-unfiled-toggle');
   const unfiledWorkbenchEl = document.getElementById('unfiled-workbench');
@@ -226,6 +236,8 @@ export function createAppController(): AppController {
   };
 
   let canvasView!: CanvasViewApi;
+  let splitView: SplitViewApi | null = null;
+  let multiWindow!: MultiWindowApi;
   let tabs!: PageTabsApi;
   let topbarStatus!: TopbarStatusApi;
   let topbarPopovers!: TopbarPopoversApi;
@@ -548,8 +560,24 @@ export function createAppController(): AppController {
         showPendingFeature('导入媒体素材');
       }
     },
-    renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
+    renameAxis: (axisId) => (splitView ? splitView.getActiveCanvasView() : canvasView).rename.startAxisRename(axisId),
     renamePage: (pageId) => tabs.startRename(pageId),
+    openSplitRight: (pageId) => {
+      splitView?.openSplit(pageId, 'horizontal');
+    },
+    openSplitDown: (pageId) => {
+      splitView?.openSplit(pageId, 'vertical');
+    },
+    openInNewWindow: (pageId) => {
+      multiWindow.openPageWindow(pageId);
+    },
+    ...(isLanServerMode()
+      ? {
+          openInNewTabLan: (pageId: string) => {
+            multiWindow.openPageInNewTabLan(pageId);
+          },
+        }
+      : {}),
     saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId),
     createUnfiledCommentFromSelection: () => {
       unfiledWorkbench?.createCommentFromSelection();
@@ -652,6 +680,7 @@ export function createAppController(): AppController {
     store,
     assets,
     hooks,
+    getPageId: () => (splitView ? splitView.getPrimaryPageId() : store.activePage().id),
     externalDnd: {
       onExternalDragOver: (clientX, clientY) => {
         if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
@@ -682,6 +711,74 @@ export function createAppController(): AppController {
       topbarStatus.render(lastInfo);
     },
   });
+
+  const externalDndBridge = {
+    onExternalDragOver: (clientX: number, clientY: number) => {
+      if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
+      const collapsed = Boolean(unfiledResizer?.getState().collapsed);
+      const rect = unfiledWorkbenchEl.getBoundingClientRect();
+      const centerRect = workspaceCenterEl.getBoundingClientRect();
+      const topEdge = collapsed ? centerRect.bottom - 28 : rect.top;
+      const bottomEdge = collapsed ? centerRect.bottom + 8 : rect.bottom;
+      const leftEdge = collapsed ? centerRect.left : rect.left;
+      const rightEdge = collapsed ? centerRect.right : rect.right;
+      const over =
+        clientX >= leftEdge &&
+        clientX <= rightEdge &&
+        clientY >= topEdge &&
+        clientY <= bottomEdge;
+      unfiledWorkbench.setDropHover(over, clientX, clientY);
+      return over;
+    },
+    onExternalDrop: (nodeIds: readonly string[], clientX: number, clientY: number) => {
+      if (!unfiledWorkbench) return false;
+      return unfiledWorkbench.acceptProjectDrop(nodeIds, clientX, clientY);
+    },
+    onExternalDragEnd: () => {
+      unfiledWorkbench?.clearDropHighlight();
+    },
+  };
+
+  multiWindow = createMultiWindowManager({
+    store,
+    assets,
+    toast,
+    hooks,
+    getConfiguredMaxWindows: () => features.getMultiWindowMaxCount?.() ?? 0,
+    onUndo: doUndo,
+    onRedo: doRedo,
+    onDeleteSelected: () => deleteNodesWithConfirm(),
+  });
+
+  const syncSplitButtons = (): void => {
+    const closeBtn = document.getElementById('btn-split-close') as HTMLButtonElement | null;
+    if (closeBtn) {
+      closeBtn.disabled = !splitView?.isSplit;
+    }
+  };
+
+  splitView = splitStageEl
+    ? createSplitViewManager({
+        stageEl: splitStageEl,
+        primaryCanvasEl: canvasEl,
+        primaryCanvasView: canvasView,
+        panelEl,
+        store,
+        assets,
+        toast,
+        hooks,
+        externalDnd: externalDndBridge,
+        getConfiguredMaxPanes: () => features.getSplitMaxPanes?.() ?? 0,
+        onActiveZoomChange: () => {
+          topbarStatus.render(lastInfo);
+        },
+        onOpenInNewWindow: (pageId) => {
+          multiWindow.openPageWindow(pageId);
+        },
+        onSplitStateChange: syncSplitButtons,
+      })
+    : null;
+  syncSplitButtons();
   function renderSidePanel(): void {
     if (!panelEl) return;
     if (unfiledWorkbench?.renderCommentPanel(panelEl)) return;
@@ -746,7 +843,7 @@ export function createAppController(): AppController {
   function render(info?: StoreChangeInfo): void {
     const nextInfo = info ?? lastInfo;
     // 先提交进行中的就地改名；若产生新提交则本次旧渲染跳过
-    const committedCanvas = canvasView.rename.commitActive();
+    const committedCanvas = splitView ? splitView.commitAllRenames() : canvasView.rename.commitActive();
     const committedTab = tabs.commitRename();
     const committedComment = unfiledWorkbench?.flushInlineRename?.() ?? false;
     if (committedCanvas || committedTab || committedComment) return;
@@ -760,10 +857,12 @@ export function createAppController(): AppController {
     }
 
     if (nextInfo.origin === 'panel' && nextInfo.nodeId && nextInfo.field !== 'color') {
-      const patched = canvasView.patchNode(nextInfo.nodeId);
+      const patched = splitView ? splitView.patchAll(nextInfo.nodeId) : canvasView.patchNode(nextInfo.nodeId);
       const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
+      multiWindow.patchAll(nextInfo.nodeId);
       if (!patched && !patchedUnfiled) {
-        canvasView.renderFull();
+        if (splitView) splitView.renderAll();
+        else canvasView.renderFull();
         unfiledWorkbench?.render();
       }
       topbarStatus.render(nextInfo);
@@ -775,7 +874,9 @@ export function createAppController(): AppController {
     }
 
     if (nextInfo.origin === 'select') {
-      canvasView.syncSelectionClasses();
+      if (splitView) splitView.syncSelectionAll();
+      else canvasView.syncSelectionClasses();
+      multiWindow.syncSelectionAll();
       unfiledWorkbench?.syncSelectionClasses(true);
       topbarStatus.render(nextInfo);
       const snap = focusKeeper.capture();
@@ -788,7 +889,10 @@ export function createAppController(): AppController {
       return;
     }
 
-    canvasView.renderFull();
+    splitView?.syncOnActivePageChanged(store.activePage().id);
+    if (splitView) splitView.renderAll();
+    else canvasView.renderFull();
+    multiWindow.renderAll();
     unfiledWorkbench?.render();
     tabs.render();
     topbarStatus.render(nextInfo);
@@ -844,6 +948,9 @@ export function createAppController(): AppController {
       openHelp: () => {
         if (features.openHelp) void features.openHelp();
         else showPendingFeature('帮助');
+      },
+      splitRight: () => {
+        splitView?.openSplit(store.activePage().id, 'horizontal');
       },
       focusSelection: () => {
         focusSelection(store, canvasView, toast, (id) =>
@@ -931,16 +1038,32 @@ export function createAppController(): AppController {
       store.setView('fishbone');
     }),
     bindClick('btn-zoom-out', () => {
-      canvasView.zoom.zoomOut();
+      (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.zoomOut();
     }),
     bindClick('btn-zoom-reset', () => {
-      canvasView.zoom.reset();
+      (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.reset();
     }),
     bindClick('btn-zoom-in', () => {
-      canvasView.zoom.zoomIn();
+      (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.zoomIn();
     }),
     bindClick('btn-zoom-fit', () => {
-      canvasView.zoom.fit();
+      (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.fit();
+    }),
+    bindClick('btn-split-right', () => {
+      topbarPopovers.close();
+      splitView?.openSplit(store.activePage().id, 'horizontal');
+    }),
+    bindClick('btn-split-down', () => {
+      topbarPopovers.close();
+      splitView?.openSplit(store.activePage().id, 'vertical');
+    }),
+    bindClick('btn-split-close', () => {
+      topbarPopovers.close();
+      splitView?.closeAllSplits();
+    }),
+    bindClick('btn-open-new-window', () => {
+      topbarPopovers.close();
+      multiWindow.openPageWindow(store.activePage().id);
     }),
     bindClick('btn-help', () => {
       if (features.openHelp) void features.openHelp();
@@ -1114,6 +1237,8 @@ export function createAppController(): AppController {
     keyboardPaste.destroy();
     detachNavBus();
     focusKeeper.destroy();
+    splitView?.destroy();
+    multiWindow.destroy();
     canvasView.destroy();
     searchModal.close();
     menu.close();
@@ -1136,6 +1261,8 @@ export function createAppController(): AppController {
     unfiledWorkbench,
     searchModal,
     canvasView,
+    splitView,
+    multiWindow,
     focusKeeper,
     panel,
     actions,

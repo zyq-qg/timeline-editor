@@ -38,6 +38,9 @@ export interface CanvasDndExternalHandlers {
   onExternalDragEnd?(): void;
 }
 
+/** 跨分屏窗格共享的节点拖拽态，使节点可从一个分屏窗格直接拖放到另一分屏窗格 */
+let sharedNodeDrag: { id: string; ids: string[]; store: TimelineStore } | null = null;
+
 /**
  * 节点拖拽排序、跨轴移动、拖成子节点以及边缘线性加速自动滚动。
  * 返回卸载函数用于清理监听与动画帧。
@@ -48,6 +51,8 @@ export function attachCanvasDnd(
   onScrolled?: () => void,
   external?: CanvasDndExternalHandlers
 ): () => void {
+  const ownerDoc = canvasEl.ownerDocument;
+  const ownerWin = ownerDoc.defaultView ?? window;
   let draggingId: string | null = null;
   let draggingIds: string[] = [];
   let marker: DropMarker | null = null;
@@ -56,10 +61,20 @@ export function attachCanvasDnd(
   let scrollFrame = 0;
   let scrollDelta = { x: 0, y: 0 };
 
+  function currentDragId(): string | null {
+    if (draggingId) return draggingId;
+    return sharedNodeDrag && sharedNodeDrag.store === store ? sharedNodeDrag.id : null;
+  }
+
+  function currentDragIds(): string[] {
+    if (draggingIds.length > 0) return draggingIds;
+    return sharedNodeDrag && sharedNodeDrag.store === store ? sharedNodeDrag.ids : [];
+  }
+
   function scroller(): HTMLElement | null {
     let el: HTMLElement | null = canvasEl;
-    while (el && el !== document.body) {
-      const style = window.getComputedStyle(el);
+    while (el && el !== ownerDoc.body) {
+      const style = ownerWin.getComputedStyle(el);
       const canY = /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight;
       const canX = /(auto|scroll)/.test(style.overflowX) && el.scrollWidth > el.clientWidth;
       if (canY || canX) return el;
@@ -184,7 +199,8 @@ export function attachCanvasDnd(
   }
 
   function canDropInto(containerId: string): boolean {
-    return store.canContain(containerId, draggingIds);
+    const ids = currentDragIds();
+    return ids.length > 0 && store.canContain(containerId, ids);
   }
 
   function resolve(card: HTMLElement, zone: 'before' | 'after' | 'inside'): DropMarker | null {
@@ -192,9 +208,10 @@ export function attachCanvasDnd(
     if (!nodeId) return null;
     const loc = store.locate(nodeId);
     if (!loc) return null;
+    const ids = currentDragIds();
 
     if (zone === 'inside') {
-      if (draggingIds.includes(nodeId)) return null;
+      if (ids.includes(nodeId)) return null;
       if (!canDropInto(nodeId)) return null;
       const targetNode = store.findNode(nodeId);
       if (!targetNode) return null;
@@ -207,7 +224,7 @@ export function attachCanvasDnd(
     }
 
     const containerId = loc.parentId || loc.axisId;
-    if (!containerId || draggingIds.includes(containerId)) return null;
+    if (!containerId || ids.includes(containerId)) return null;
     if (!canDropInto(containerId)) return null;
     return {
       el: card,
@@ -234,7 +251,7 @@ export function attachCanvasDnd(
     if (nodeEl && targetNodeId) {
       // 悬停在正在拖动的节点自身或其不合法目标（如自身子孙）上时，
       // 绝不穿透回退成外层 .axis-body 的 append（避免误移到轴尾）
-      if (draggingIds.includes(targetNodeId)) return null;
+      if (currentDragIds().includes(targetNodeId)) return null;
       const card = nodeEl.classList.contains('node-card') ? nodeEl : directCardOf(nodeEl);
       const zone = zoneOf(event, card);
       let candidate = resolve(card, zone);
@@ -282,6 +299,9 @@ export function attachCanvasDnd(
     }
     draggingId = null;
     draggingIds = [];
+    if (sharedNodeDrag && sharedNodeDrag.store === store) {
+      sharedNodeDrag = null;
+    }
     canvasEl.classList.remove('drag-active');
     stopAutoScroll();
     clearMarker();
@@ -324,6 +344,7 @@ export function attachCanvasDnd(
     draggingId = nodeId;
     const selected = store.selectedIds();
     draggingIds = selected.includes(nodeId) ? selected : [nodeId];
+    sharedNodeDrag = { id: nodeId, ids: draggingIds.slice(), store };
     for (const id of draggingIds) {
       const item = canvasEl.querySelector<HTMLElement>(
         `li.node[data-node-id="${escapeAttrValue(id)}"]`
@@ -368,7 +389,7 @@ export function attachCanvasDnd(
       return;
     }
 
-    if (!draggingId) return;
+    if (!currentDragId()) return;
     const candidate = candidateAt(event);
     if (!candidate) {
       clearMarker();
@@ -423,13 +444,13 @@ export function attachCanvasDnd(
       return;
     }
 
-    if (!draggingId) return;
+    if (!currentDragId()) return;
     event.preventDefault();
-    const ids = draggingIds.slice();
+    const ids = currentDragIds().slice();
     const target = candidateAt(event);
     stopAutoScroll();
     clearDragging();
-    if (!target) return;
+    if (!target || ids.length === 0) return;
     store.moveNodes(ids, target.containerId, target.index);
   }
 
@@ -540,7 +561,7 @@ export function attachCanvasDnd(
       return;
     }
     event.preventDefault();
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const hit = ownerDoc.elementFromPoint(event.clientX, event.clientY);
     if (hit && !canvasEl.contains(hit) && external?.onExternalDragOver?.(event.clientX, event.clientY)) {
       clearMarker();
       return;
@@ -566,7 +587,7 @@ export function attachCanvasDnd(
     }
     const ids = draggingIds.slice();
     const target = marker;
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const hit = ownerDoc.elementFromPoint(event.clientX, event.clientY);
     clearTouchDrag();
     if (hit && !canvasEl.contains(hit) && external?.onExternalDrop?.(ids, event.clientX, event.clientY)) {
       return;
@@ -590,8 +611,8 @@ export function attachCanvasDnd(
   canvasEl.addEventListener('pointermove', onTouchPointerMove, { passive: false });
   canvasEl.addEventListener('pointerup', onTouchPointerUp);
   canvasEl.addEventListener('pointercancel', onTouchPointerCancel);
-  window.addEventListener('dragover', onWindowDragOverExternal);
-  window.addEventListener('drop', onWindowDropExternal);
+  ownerWin.addEventListener('dragover', onWindowDragOverExternal);
+  ownerWin.addEventListener('drop', onWindowDropExternal);
 
   return () => {
     stopAutoScroll();
@@ -607,7 +628,7 @@ export function attachCanvasDnd(
     canvasEl.removeEventListener('pointermove', onTouchPointerMove);
     canvasEl.removeEventListener('pointerup', onTouchPointerUp);
     canvasEl.removeEventListener('pointercancel', onTouchPointerCancel);
-    window.removeEventListener('dragover', onWindowDragOverExternal);
-    window.removeEventListener('drop', onWindowDropExternal);
+    ownerWin.removeEventListener('dragover', onWindowDragOverExternal);
+    ownerWin.removeEventListener('drop', onWindowDropExternal);
   };
 }

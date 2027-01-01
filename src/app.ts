@@ -62,6 +62,8 @@ export function bootstrapApp(): AppController | null {
     search: controller.searchModal,
     zoom: controller.canvasView.zoom,
     canvas: controller.canvasView,
+    splitView: controller.splitView,
+    multiWindow: controller.multiWindow,
     unfiled: controller.unfiledWorkbench,
     unfiledResizer: controller.unfiledResizer,
     panel: controller.panel,

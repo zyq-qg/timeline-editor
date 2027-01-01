@@ -34,6 +34,8 @@ export interface CanvasViewOptions {
   >;
   onZoomChange?: (scale: number) => void;
   externalDnd?: CanvasDndExternalHandlers;
+  /** 指定该画布实例要渲染的页面 ID（用于分屏窗格与独立新窗口；缺省跟随 store.activePage()） */
+  getPageId?: () => string;
 }
 
 export interface CanvasViewApi {
@@ -46,6 +48,7 @@ export interface CanvasViewApi {
   scrollToAxis(axisId: string): void;
   centerAxis(axisId: string): boolean;
   getNodeElement(nodeId: string): HTMLLIElement | null;
+  getPageId(): string;
   readonly zoom: ZoomController;
   readonly connectors: ConnectorsController;
   readonly rename: InlineRenameApi;
@@ -640,13 +643,22 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     }
   }
 
+  function resolvePage(): Page {
+    if (opts.getPageId) {
+      const target = store.findPage(opts.getPageId());
+      if (target) return target;
+    }
+    return store.activePage();
+  }
+
   function renderFull(): void {
     // 外部重绘前先提交活动中的改名框输入，防止丢字
     rename.commitActive();
 
-    const page = store.activePage();
+    const page = resolvePage();
     const orientation: ViewOrientation = store.viewState.view;
     canvasEl.dataset.orientation = orientation;
+    canvasEl.dataset.pageId = page.id;
 
     nodeElMap.clear();
 
@@ -857,6 +869,7 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     scrollToAxis,
     centerAxis,
     getNodeElement,
+    getPageId: () => resolvePage().id,
     zoom,
     connectors,
     rename,

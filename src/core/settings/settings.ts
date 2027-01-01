@@ -88,6 +88,46 @@ export interface OnboardingSettings {
   helpSeen: boolean;
 }
 
+export const MAX_SPLIT_PANES_HARD = 6;
+export const MAX_MULTI_WINDOWS_HARD = 6;
+
+/** 根据当前视口宽度推荐默认分屏上限（<=820 禁用分屏，大屏最多自动推荐 4 格，可手动放宽到 6） */
+export function recommendedSplitMaxPanes(viewportWidth: number): number {
+  const w = Number.isFinite(viewportWidth) ? viewportWidth : 1280;
+  if (w <= 820) return 1;
+  if (w < 1280) return 2;
+  if (w < 1920) return 3;
+  return 4;
+}
+
+/** 根据屏幕分辨率与扩展屏状态推荐默认多窗口总数上限（含主窗口，默认 2~4，可手动放宽到 6） */
+export function recommendedMultiWindowCap(screenWidth: number, isExtended = false): number {
+  const w = Number.isFinite(screenWidth) ? screenWidth : 1440;
+  if (isExtended || w >= 2560) return 4;
+  if (w >= 1440) return 3;
+  return 2;
+}
+
+/** 解析当前生效的分屏窗格上限（0 表示按视口宽度自动推荐） */
+export function resolveEffectiveSplitCap(configured: number, viewportWidth: number): number {
+  if (!Number.isFinite(configured) || configured <= 0) {
+    return recommendedSplitMaxPanes(viewportWidth);
+  }
+  return Math.max(1, Math.min(MAX_SPLIT_PANES_HARD, Math.round(configured)));
+}
+
+/** 解析当前生效的多窗口总数上限（含主窗口；0 表示按屏幕分辨率自动推荐） */
+export function resolveEffectiveWindowCap(
+  configured: number,
+  screenWidth: number,
+  isExtended = false,
+): number {
+  if (!Number.isFinite(configured) || configured <= 0) {
+    return recommendedMultiWindowCap(screenWidth, isExtended);
+  }
+  return Math.max(1, Math.min(MAX_MULTI_WINDOWS_HARD, Math.round(configured)));
+}
+
 export interface PreferencesSettings {
   autoSave: boolean;
   defaultView: ViewOrientation;
@@ -98,6 +138,10 @@ export interface PreferencesSettings {
   authPromptPolicy: AuthPromptPolicy;
   appearance: UiAppearance;
   canvasGrid: boolean;
+  /** 分屏窗格上限（0 = 按屏幕宽度自动推荐，1..6 为手动固定上限） */
+  splitMaxPanes: number;
+  /** 多窗口总数上限（含主窗口；0 = 按屏幕分辨率自动推荐，1..6 为手动固定上限） */
+  multiWindowMaxCount: number;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
@@ -110,6 +154,8 @@ export const DEFAULT_PREFERENCES: Readonly<PreferencesSettings> = {
   authPromptPolicy: DEFAULT_AUTH_PROMPT_POLICY,
   appearance: DEFAULT_UI_APPEARANCE,
   canvasGrid: false,
+  splitMaxPanes: 0,
+  multiWindowMaxCount: 0,
 };
 
 export interface AppSettings {
@@ -366,6 +412,17 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
         typeof rawPref.canvasGrid === 'boolean'
           ? rawPref.canvasGrid
           : DEFAULT_PREFERENCES.canvasGrid,
+      splitMaxPanes: Math.round(
+        clampNumber(rawPref.splitMaxPanes, 0, MAX_SPLIT_PANES_HARD, DEFAULT_PREFERENCES.splitMaxPanes),
+      ),
+      multiWindowMaxCount: Math.round(
+        clampNumber(
+          rawPref.multiWindowMaxCount,
+          0,
+          MAX_MULTI_WINDOWS_HARD,
+          DEFAULT_PREFERENCES.multiWindowMaxCount,
+        ),
+      ),
     },
   };
 }

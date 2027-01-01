@@ -39,6 +39,7 @@ export interface KeyboardPasteDeps {
     openDrafts(): void;
     openPrint(): void;
     openHelp(): void;
+    splitRight?(): void;
     focusSelection(): void;
     gotoFavoriteByIndex(index: number): void;
     undo(): void;
@@ -278,6 +279,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
     if (action === 'project.new') { ev.preventDefault(); deps.onAction.newProject(); return; }
     if (action === 'search.open') { ev.preventDefault(); searchModal.toggle(); return; }
     if (action === 'canvas.focus') { ev.preventDefault(); deps.onAction.focusSelection(); return; }
+    if (action === 'view.splitRight') { ev.preventDefault(); deps.onAction.splitRight?.(); return; }
     if (action === 'help.open') { ev.preventDefault(); deps.onAction.openHelp(); return; }
     if (action === 'zoom.in') { ev.preventDefault(); canvasView.zoom.zoomIn(); return; }
     if (action === 'zoom.out') { ev.preventDefault(); canvasView.zoom.zoomOut(); return; }

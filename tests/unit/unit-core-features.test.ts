@@ -36,6 +36,10 @@ import {
   defaultAppSettings,
   normalizeAppSettings,
   parseAppSettingsJson,
+  recommendedMultiWindowCap,
+  recommendedSplitMaxPanes,
+  resolveEffectiveSplitCap,
+  resolveEffectiveWindowCap,
   serializeAppSettings,
 } from '../../src/core/settings/settings.ts';
 
@@ -139,9 +143,10 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、快捷键与设置�
     }
   });
 
-  it('shortcuts：28 项命令、别名兼容、保留键黑名单、风险提示与冲突检测', () => {
-    assert.equal(SHORTCUT_ACTIONS.length, 28);
+  it('shortcuts：29 项命令、别名兼容、保留键黑名单、风险提示与冲突检测', () => {
+    assert.equal(SHORTCUT_ACTIONS.length, 29);
     const bindings = defaultShortcutBindings();
+    assert.equal(bindings['view.splitRight'], 'Ctrl+\\');
 
     // Ctrl++ 归一到 Ctrl+=；Ctrl+F 为 canvas.focus 默认键；Ctrl+Shift+Z 作为 edit.redo 别名
     assert.equal(normalizeCombo('ctrl++'), 'Ctrl+=');
@@ -339,7 +344,26 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、快捷键与设置�
       authPromptPolicy: 'ondemand',
       appearance: 'light',
       canvasGrid: false,
+      splitMaxPanes: 0,
+      multiWindowMaxCount: 0,
     });
+
+    // 分屏与多窗口屏幕尺寸默认上限与手动覆盖边界
+    assert.equal(recommendedSplitMaxPanes(780), 1);
+    assert.equal(recommendedSplitMaxPanes(1024), 2);
+    assert.equal(recommendedSplitMaxPanes(1440), 3);
+    assert.equal(recommendedSplitMaxPanes(1920), 4);
+    assert.equal(resolveEffectiveSplitCap(0, 1440), 3);
+    assert.equal(resolveEffectiveSplitCap(5, 1024), 5);
+    assert.equal(resolveEffectiveSplitCap(99, 1440), 6);
+
+    assert.equal(recommendedMultiWindowCap(1366, false), 2);
+    assert.equal(recommendedMultiWindowCap(1920, false), 3);
+    assert.equal(recommendedMultiWindowCap(2560, false), 4);
+    assert.equal(recommendedMultiWindowCap(1280, true), 4);
+    assert.equal(resolveEffectiveWindowCap(0, 1920, false), 3);
+    assert.equal(resolveEffectiveWindowCap(6, 1280, false), 6);
+    assert.equal(resolveEffectiveWindowCap(99, 1280, false), 6);
 
     const prefCustom = normalizeAppSettings({
       preferences: {
@@ -383,6 +407,8 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、快捷键与设置�
       authPromptPolicy: 'ondemand',
       appearance: 'light',
       canvasGrid: false,
+      splitMaxPanes: 0,
+      multiWindowMaxCount: 0,
     });
 
     const prefFallback = normalizeAppSettings({

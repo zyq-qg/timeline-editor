@@ -20,6 +20,7 @@ export type ShortcutActionId =
   | 'edit.copy'
   | 'edit.cut'
   | 'edit.duplicate'
+  | 'view.splitRight'
   | 'help.open'
   | 'node.addAfter'
   | 'node.addChild'
@@ -63,7 +64,7 @@ export type ShortcutValidationResult =
       combo?: string;
     };
 
-/** 28 项可改绑动作清单（18 项全局命令 + 10 项画布编辑命令） */
+/** 29 项可改绑动作清单（19 项全局命令 + 10 项画布编辑命令） */
 export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   /* ---------------- 全局命令：带 Ctrl / Alt，输入框里也生效 ---------------- */
   { id: 'project.new', group: 'global', label: '新建项目', desc: '新建一个空白项目', defaultKey: 'Ctrl+Shift+P' },
@@ -83,6 +84,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   { id: 'edit.copy', group: 'global', label: '复制节点', desc: '复制选中的节点', defaultKey: 'Ctrl+C' },
   { id: 'edit.cut', group: 'global', label: '剪切节点', desc: '剪切选中的节点', defaultKey: 'Ctrl+X' },
   { id: 'edit.duplicate', group: 'global', label: '原地复制节点', desc: '原地复制一份选中的节点', defaultKey: 'Ctrl+D' },
+  { id: 'view.splitRight', group: 'global', label: '右侧分屏打开', desc: '在右侧新增一个分屏窗格同时浏览与编辑页面', defaultKey: 'Ctrl+\\' },
   { id: 'help.open', group: 'global', label: '打开帮助', desc: '查看界面布局与功能介绍', defaultKey: 'Ctrl+H' },
 
   /* ---------------- 画布编辑命令：允许单键，只在画布 / 选中节点时生效 ---------------- */

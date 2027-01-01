@@ -1035,6 +1035,8 @@ var TimelineApp = (() => {
     MAX_EMBED_BYTES: () => MAX_EMBED_BYTES,
     MAX_FONTS: () => MAX_FONTS,
     MAX_FONT_BYTES: () => MAX_FONT_BYTES,
+    MAX_MULTI_WINDOWS_HARD: () => MAX_MULTI_WINDOWS_HARD,
+    MAX_SPLIT_PANES_HARD: () => MAX_SPLIT_PANES_HARD,
     MEDIA_EXT_RE: () => MEDIA_EXT_RE,
     MEDIA_LABEL: () => MEDIA_LABEL,
     NODE_CLIP_PREFIX: () => NODE_CLIP_PREFIX,
@@ -1203,10 +1205,14 @@ var TimelineApp = (() => {
     prepareAddAsset: () => prepareAddAsset,
     prepareMarkdownImport: () => prepareMarkdownImport,
     pruneLinksInDraft: () => pruneLinksInDraft,
+    recommendedMultiWindowCap: () => recommendedMultiWindowCap,
+    recommendedSplitMaxPanes: () => recommendedSplitMaxPanes,
     relativePath: () => relativePath,
     renderDowngradedTitle: () => renderDowngradedTitle,
     renderQrSvgData: () => renderQrSvgData,
     renderQrTerminal: () => renderQrTerminal,
+    resolveEffectiveSplitCap: () => resolveEffectiveSplitCap,
+    resolveEffectiveWindowCap: () => resolveEffectiveWindowCap,
     resolveRelativePath: () => resolveRelativePath,
     safeFileName: () => safeFileName,
     safeMdName: () => safeMdName,
@@ -13091,6 +13097,7 @@ ${annotation}` : annotation;
     { id: "edit.copy", group: "global", label: "复制节点", desc: "复制选中的节点", defaultKey: "Ctrl+C" },
     { id: "edit.cut", group: "global", label: "剪切节点", desc: "剪切选中的节点", defaultKey: "Ctrl+X" },
     { id: "edit.duplicate", group: "global", label: "原地复制节点", desc: "原地复制一份选中的节点", defaultKey: "Ctrl+D" },
+    { id: "view.splitRight", group: "global", label: "右侧分屏打开", desc: "在右侧新增一个分屏窗格同时浏览与编辑页面", defaultKey: "Ctrl+\\" },
     { id: "help.open", group: "global", label: "打开帮助", desc: "查看界面布局与功能介绍", defaultKey: "Ctrl+H" },
     /* ---------------- 画布编辑命令：允许单键，只在画布 / 选中节点时生效 ---------------- */
     { id: "node.addAfter", group: "canvas", label: "新增同级节点", desc: "在选中节点后面新增同级节点", defaultKey: "Enter" },
@@ -13408,6 +13415,33 @@ ${annotation}` : annotation;
   var MAX_FONT_BYTES = 30 * 1024 * 1024;
   var MAX_FONTS = 60;
   var DEFAULT_FONT_STACK = '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif';
+  var MAX_SPLIT_PANES_HARD = 6;
+  var MAX_MULTI_WINDOWS_HARD = 6;
+  function recommendedSplitMaxPanes(viewportWidth) {
+    const w = Number.isFinite(viewportWidth) ? viewportWidth : 1280;
+    if (w <= 820) return 1;
+    if (w < 1280) return 2;
+    if (w < 1920) return 3;
+    return 4;
+  }
+  function recommendedMultiWindowCap(screenWidth, isExtended = false) {
+    const w = Number.isFinite(screenWidth) ? screenWidth : 1440;
+    if (isExtended || w >= 2560) return 4;
+    if (w >= 1440) return 3;
+    return 2;
+  }
+  function resolveEffectiveSplitCap(configured, viewportWidth) {
+    if (!Number.isFinite(configured) || configured <= 0) {
+      return recommendedSplitMaxPanes(viewportWidth);
+    }
+    return Math.max(1, Math.min(MAX_SPLIT_PANES_HARD, Math.round(configured)));
+  }
+  function resolveEffectiveWindowCap(configured, screenWidth, isExtended = false) {
+    if (!Number.isFinite(configured) || configured <= 0) {
+      return recommendedMultiWindowCap(screenWidth, isExtended);
+    }
+    return Math.max(1, Math.min(MAX_MULTI_WINDOWS_HARD, Math.round(configured)));
+  }
   var DEFAULT_PREFERENCES = {
     autoSave: true,
     defaultView: DEFAULT_VIEW_ORIENTATION,
@@ -13417,7 +13451,9 @@ ${annotation}` : annotation;
     assetThresholdMb: DEFAULT_ASSET_THRESHOLD_MB,
     authPromptPolicy: DEFAULT_AUTH_PROMPT_POLICY,
     appearance: DEFAULT_UI_APPEARANCE,
-    canvasGrid: false
+    canvasGrid: false,
+    splitMaxPanes: 0,
+    multiWindowMaxCount: 0
   };
   var InvalidSettingsError = class extends Error {
     code = "INVALID_SETTINGS";
@@ -13580,7 +13616,18 @@ ${annotation}` : annotation;
         assetThresholdMb: Math.round(clampNumber(rawPref.assetThresholdMb, 1, 2048, DEFAULT_PREFERENCES.assetThresholdMb)),
         authPromptPolicy: rawPref.authPromptPolicy === "ondemand" || rawPref.authPromptPolicy === "24h" || rawPref.authPromptPolicy === "7d" || rawPref.authPromptPolicy === "30d" || rawPref.authPromptPolicy === "always" ? rawPref.authPromptPolicy : DEFAULT_PREFERENCES.authPromptPolicy,
         appearance: rawPref.appearance === "light" || rawPref.appearance === "warm" || rawPref.appearance === "dark" ? rawPref.appearance : DEFAULT_PREFERENCES.appearance,
-        canvasGrid: typeof rawPref.canvasGrid === "boolean" ? rawPref.canvasGrid : DEFAULT_PREFERENCES.canvasGrid
+        canvasGrid: typeof rawPref.canvasGrid === "boolean" ? rawPref.canvasGrid : DEFAULT_PREFERENCES.canvasGrid,
+        splitMaxPanes: Math.round(
+          clampNumber(rawPref.splitMaxPanes, 0, MAX_SPLIT_PANES_HARD, DEFAULT_PREFERENCES.splitMaxPanes)
+        ),
+        multiWindowMaxCount: Math.round(
+          clampNumber(
+            rawPref.multiWindowMaxCount,
+            0,
+            MAX_MULTI_WINDOWS_HARD,
+            DEFAULT_PREFERENCES.multiWindowMaxCount
+          )
+        )
       }
     };
   }
@@ -14230,6 +14277,26 @@ ${annotation}` : annotation;
       const onlyOnePage = store.project.pages.length <= 1;
       const items = [
         {
+          label: "在右侧分屏打开",
+          hint: "Ctrl+\\",
+          onClick: () => deps.openSplitRight?.(pageId)
+        },
+        {
+          label: "在下方分屏打开",
+          onClick: () => deps.openSplitDown?.(pageId)
+        },
+        {
+          label: "在新窗口打开",
+          onClick: () => deps.openInNewWindow?.(pageId)
+        },
+        ...deps.openInNewTabLan ? [
+          {
+            label: "在新标签页独立打开",
+            onClick: () => deps.openInNewTabLan?.(pageId)
+          }
+        ] : [],
+        { separator: true },
+        {
           label: "重命名页面",
           onClick: () => deps.renamePage(pageId)
         },
@@ -14518,6 +14585,11 @@ ${annotation}` : annotation;
         deps.onAction.focusSelection();
         return;
       }
+      if (action === "view.splitRight") {
+        ev.preventDefault();
+        deps.onAction.splitRight?.();
+        return;
+      }
       if (action === "help.open") {
         ev.preventDefault();
         deps.onAction.openHelp();
@@ -14755,6 +14827,586 @@ ${annotation}` : annotation;
       moveSelectedByKeyboard,
       navigateCanvas,
       handlePasteEvent,
+      destroy
+    };
+  }
+
+  // src/platform/lan-client.ts
+  function isLanServerMode() {
+    if (typeof document === "undefined") return false;
+    return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
+  }
+  function createLanClient(opts) {
+    const {
+      store,
+      onRemoteProject,
+      onPeerCount,
+      onAuthRequired,
+      onSettingsUpdated,
+      onKnowledgeUpdated,
+      onProjectSwitched,
+      onSyncConflict,
+      onRemoteProjectSwitchWhileDirty,
+      onServerSaveError
+    } = opts;
+    let ws = null;
+    let connected = false;
+    let destroyed = false;
+    let authRequiredNotified = false;
+    let reconnectTimer = null;
+    let peerId = null;
+    let serverRev = 0;
+    let sessionGen = 0;
+    let lastSyncedContent = structuredClone(store.content);
+    let lastSyncedProject = structuredClone(store.project);
+    let offlineDirty = false;
+    let applyingRemote = false;
+    let clientSeq = 0;
+    let syncPushQueued = false;
+    const sentSnapshots = /* @__PURE__ */ new Map();
+    let ackWaiters = [];
+    let sessionInfo = null;
+    const listeners = /* @__PURE__ */ new Set();
+    function hasPendingLocalChanges() {
+      return syncPushQueued || sentSnapshots.size > 0;
+    }
+    function peerHeaders() {
+      return peerId ? { "x-tl-peer-id": peerId } : {};
+    }
+    function notifyAckWaiters() {
+      if (sentSnapshots.size > 0 || ackWaiters.length === 0) return;
+      const list2 = ackWaiters;
+      ackWaiters = [];
+      for (const done of list2) done();
+    }
+    function emitInfo() {
+      if (!sessionInfo) return;
+      for (const fn of Array.from(listeners)) {
+        fn(sessionInfo);
+      }
+      onPeerCount?.(sessionInfo.peerCount);
+    }
+    function applyRemoteContent(remoteProject, nextRev, applyOpts) {
+      if (!applyOpts?.force && nextRev < serverRev) return;
+      applyingRemote = true;
+      try {
+        const localView = structuredClone(store.viewState);
+        const merged = {
+          ...remoteProject,
+          viewState: localView
+        };
+        store.load(merged, { unsaved: applyOpts?.unsaved === true });
+        serverRev = nextRev;
+        if (applyOpts?.updateBaseline !== false) {
+          lastSyncedContent = structuredClone(store.content);
+          lastSyncedProject = structuredClone(store.project);
+          if (!hasPendingLocalChanges()) {
+            offlineDirty = false;
+          }
+        }
+        onRemoteProject?.();
+      } finally {
+        applyingRemote = false;
+      }
+    }
+    function pushReplaceSnapshot(project, baseRev) {
+      const seq = ++clientSeq;
+      const snap = {
+        content: structuredClone(store.content),
+        project: structuredClone(project)
+      };
+      sentSnapshots.set(seq, snap);
+      const ok = sendJson({
+        type: "replace",
+        baseRev,
+        clientSeq: seq,
+        project
+      });
+      if (!ok) {
+        sentSnapshots.delete(seq);
+        offlineDirty = true;
+        return false;
+      }
+      return true;
+    }
+    async function fetchSession() {
+      try {
+        const res = await fetch("/api/session", { credentials: "include" });
+        if (res.status === 401) {
+          if (!authRequiredNotified) {
+            authRequiredNotified = true;
+            onAuthRequired?.();
+          }
+          return false;
+        }
+        if (!res.ok) return false;
+        authRequiredNotified = false;
+        const data = await res.json();
+        sessionInfo = {
+          rev: data.rev,
+          peerCount: data.peerCount,
+          projectPath: data.projectPath,
+          urls: data.urls,
+          localUrl: data.localUrl,
+          token: data.token
+        };
+        emitInfo();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    function sendJson(payload) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(payload));
+      return true;
+    }
+    function handleSyncMerge(remoteProj, remoteRev) {
+      const merged = mergeProjects(lastSyncedProject, store.project, remoteProj, {});
+      if (merged.conflicts.length === 0) {
+        serverRev = Math.max(serverRev, remoteRev);
+        lastSyncedProject = structuredClone(remoteProj);
+        applyRemoteContent(merged.project, serverRev, {
+          force: true,
+          unsaved: true,
+          updateBaseline: false
+        });
+        pushReplaceSnapshot(merged.project, remoteRev);
+        return;
+      }
+      serverRev = Math.max(serverRev, remoteRev);
+      onSyncConflict?.({
+        local: structuredClone(store.project),
+        remote: structuredClone(remoteProj),
+        base: structuredClone(lastSyncedProject),
+        remoteRev,
+        conflictCount: merged.conflicts.length,
+        resolveWithLocal: () => {
+          pushReplaceSnapshot(store.project, remoteRev);
+        },
+        resolveWithRemote: () => {
+          sentSnapshots.clear();
+          syncPushQueued = false;
+          offlineDirty = false;
+          applyRemoteContent(remoteProj, remoteRev, { force: true });
+          notifyAckWaiters();
+        }
+      });
+    }
+    function connect() {
+      if (destroyed) return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${proto}//${location.host}/ws`;
+      ws = new WebSocket(url);
+      ws.addEventListener("open", () => {
+        connected = true;
+        void fetchSession();
+      });
+      ws.addEventListener("message", (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.type === "welcome" || msg.type === "sync-required") {
+          if (msg.type === "welcome" && typeof msg.peerId === "string") {
+            peerId = msg.peerId;
+          }
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
+          if (offlineDirty || hasPendingLocalChanges()) {
+            handleSyncMerge(remoteProj, remoteRev);
+          } else {
+            applyRemoteContent(remoteProj, remoteRev, { force: true });
+          }
+          if (sessionInfo) {
+            sessionInfo = {
+              ...sessionInfo,
+              rev: Math.max(sessionInfo.rev, remoteRev),
+              peerCount: typeof msg.peerCount === "number" ? msg.peerCount : sessionInfo.peerCount,
+              projectPath: typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo.projectPath
+            };
+            emitInfo();
+          }
+        } else if (msg.type === "patch") {
+          const patches = Array.isArray(msg.patches) ? msg.patches : [];
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          if (remoteRev <= serverRev) return;
+          if (remoteRev === serverRev + 1 && !hasPendingLocalChanges() && patches.length > 0) {
+            try {
+              const nextContent = applyPatches(store.content, patches);
+              const assembled = normalizeProject({
+                ...store.project,
+                meta: nextContent.meta,
+                assets: nextContent.assets,
+                pages: nextContent.pages,
+                nodes: nextContent.nodes,
+                globalUnfiled: nextContent.globalUnfiled ?? [],
+                globalUnfiledPos: nextContent.globalUnfiledPos ?? {},
+                globalUnfiledComments: nextContent.globalUnfiledComments ?? []
+              }).project;
+              applyRemoteContent(assembled, remoteRev);
+              if (sessionInfo) {
+                sessionInfo = { ...sessionInfo, rev: remoteRev };
+                emitInfo();
+              }
+              return;
+            } catch {
+            }
+          }
+          const gen = sessionGen;
+          void fetch("/api/session", { credentials: "include" }).then((r) => r.ok ? r.json() : null).then((d) => {
+            if (!d?.project || gen !== sessionGen) return;
+            const fetchedRev = typeof d.rev === "number" ? d.rev : remoteRev;
+            if (fetchedRev < serverRev) return;
+            const remoteProj = normalizeProject(d.project).project;
+            if (hasPendingLocalChanges() || offlineDirty) {
+              handleSyncMerge(remoteProj, fetchedRev);
+            } else {
+              applyRemoteContent(remoteProj, fetchedRev);
+            }
+            if (sessionInfo) {
+              sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, fetchedRev) };
+              emitInfo();
+            }
+          }).catch(() => {
+          });
+        } else if (msg.type === "project-updated") {
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
+          if (remoteRev <= serverRev) return;
+          if (hasPendingLocalChanges() || offlineDirty) {
+            handleSyncMerge(remoteProj, remoteRev);
+          } else {
+            applyRemoteContent(remoteProj, remoteRev, { unsaved: true });
+          }
+          if (sessionInfo) {
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
+            emitInfo();
+          }
+        } else if (msg.type === "project-switched") {
+          const remoteProj = normalizeProject(msg.project).project;
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : null;
+          const applySwitch = () => {
+            sessionGen++;
+            sentSnapshots.clear();
+            syncPushQueued = false;
+            offlineDirty = false;
+            onProjectSwitched?.();
+            applyRemoteContent(remoteProj, remoteRev, { force: true });
+            notifyAckWaiters();
+            if (sessionInfo) {
+              sessionInfo = { ...sessionInfo, rev: remoteRev, projectPath: nextPath };
+              emitInfo();
+            }
+          };
+          if (store.isDirty() || offlineDirty || hasPendingLocalChanges()) {
+            onRemoteProjectSwitchWhileDirty?.({
+              remoteProject: remoteProj,
+              remoteRev,
+              projectPath: nextPath,
+              applySwitch
+            });
+            return;
+          }
+          applySwitch();
+        } else if (msg.type === "project-saved") {
+          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
+          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
+          if (remoteRev > serverRev) serverRev = remoteRev;
+          if (sessionInfo) {
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
+            emitInfo();
+          }
+          if (!hasPendingLocalChanges() && !offlineDirty) {
+            store.markSaved("file", void 0, store.rev);
+          }
+        } else if (msg.type === "save-error") {
+          onServerSaveError?.(typeof msg.error === "string" ? msg.error : "服务端自动保存失败");
+        } else if (msg.type === "ack") {
+          if (typeof msg.rev === "number") {
+            serverRev = Math.max(serverRev, msg.rev);
+          }
+          if (typeof msg.clientSeq === "number") {
+            const ackSeq = msg.clientSeq;
+            const snap = sentSnapshots.get(ackSeq);
+            if (snap) {
+              lastSyncedContent = snap.content;
+              lastSyncedProject = snap.project;
+            }
+            for (const k of Array.from(sentSnapshots.keys())) {
+              if (k <= ackSeq) sentSnapshots.delete(k);
+            }
+            if (sentSnapshots.size === 0 && !syncPushQueued) {
+              offlineDirty = false;
+            }
+            notifyAckWaiters();
+          } else if (sentSnapshots.size === 0 && !syncPushQueued) {
+            lastSyncedContent = structuredClone(store.content);
+            lastSyncedProject = structuredClone(store.project);
+            offlineDirty = false;
+          }
+          if (sessionInfo) {
+            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, serverRev) };
+            emitInfo();
+          }
+        } else if (msg.type === "peers") {
+          if (sessionInfo && typeof msg.peerCount === "number") {
+            sessionInfo = { ...sessionInfo, peerCount: msg.peerCount };
+            emitInfo();
+          }
+        } else if (msg.type === "settings-updated") {
+          onSettingsUpdated?.();
+        } else if (msg.type === "knowledge-updated") {
+          onKnowledgeUpdated?.();
+        }
+      });
+      ws.addEventListener("close", () => {
+        connected = false;
+        ws = null;
+        notifyAckWaiters();
+        if (!destroyed) {
+          reconnectTimer = setTimeout(connect, 1500);
+        }
+      });
+    }
+    function pushLocalContentNow() {
+      syncPushQueued = false;
+      if (destroyed || applyingRemote) return;
+      if (!connected) {
+        offlineDirty = true;
+        return;
+      }
+      pushReplaceSnapshot(store.project, serverRev);
+    }
+    async function waitForPendingAcks(timeoutMs = 1500) {
+      if (syncPushQueued) {
+        pushLocalContentNow();
+      }
+      if (sentSnapshots.size === 0 || !connected) return;
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          ackWaiters = ackWaiters.filter((fn) => fn !== done);
+          resolve();
+        }, timeoutMs);
+        ackWaiters.push(done);
+      });
+    }
+    const unsubStore = store.subscribe((info) => {
+      if (applyingRemote || info.transient || info.origin === "select" || info.origin === "view" || info.origin === "io") {
+        return;
+      }
+      if (!connected) {
+        offlineDirty = true;
+        return;
+      }
+      if (!syncPushQueued) {
+        syncPushQueued = true;
+        queueMicrotask(pushLocalContentNow);
+      }
+    });
+    void fetchSession().then((ok) => {
+      if (ok && !destroyed) {
+        connect();
+      }
+    });
+    async function authenticate(token) {
+      try {
+        const res = await fetch("/api/auth", {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: token.trim() })
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          return { ok: false, error: errBody.error || "协作口令不正确" };
+        }
+        authRequiredNotified = false;
+        await fetchSession();
+        reconnect();
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "无法连接到局域网服务端" };
+      }
+    }
+    function reconnect() {
+      if (destroyed) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+        }
+        ws = null;
+      }
+      connect();
+    }
+    async function uploadAsset(scope, id, file, name, mime) {
+      const q = new URLSearchParams({ scope, id, name, mime });
+      const body = file instanceof Uint8Array ? file : await file.arrayBuffer();
+      const res = await fetch(`/api/assets?${q.toString()}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": mime || "application/octet-stream" },
+        body
+      });
+      if (!res.ok) throw new Error("上传媒体失败");
+      return await res.json();
+    }
+    async function openServerProject(diskPath) {
+      const res = await fetch("/api/projects/open", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...peerHeaders() },
+        body: JSON.stringify({ diskPath })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
+      onProjectSwitched?.();
+      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
+      notifyAckWaiters();
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
+        emitInfo();
+      }
+      return true;
+    }
+    async function saveServerProject(target) {
+      await waitForPendingAcks();
+      const payload = typeof target === "string" ? { diskPath: target } : target ? { parentDir: target.parentDir, folderName: target.folderName } : {};
+      const res = await fetch("/api/projects/save", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...peerHeaders() },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (typeof data.rev === "number" && data.rev > serverRev) {
+        serverRev = data.rev;
+      }
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, projectPath: data.projectPath, rev: Math.max(sessionInfo.rev, data.rev) };
+        emitInfo();
+      }
+      return true;
+    }
+    async function newServerProject() {
+      const res = await fetch("/api/projects/new", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...peerHeaders() },
+        body: "{}"
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
+      onProjectSwitched?.();
+      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
+      notifyAckWaiters();
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };
+        emitInfo();
+      }
+      return true;
+    }
+    async function replaceServerProject(project) {
+      const res = await fetch("/api/projects/replace", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...peerHeaders() },
+        body: JSON.stringify({ project })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      sessionGen++;
+      sentSnapshots.clear();
+      syncPushQueued = false;
+      offlineDirty = false;
+      if (typeof data.rev === "number") serverRev = data.rev;
+      lastSyncedContent = structuredClone(store.content);
+      lastSyncedProject = structuredClone(store.project);
+      notifyAckWaiters();
+      if (sessionInfo) {
+        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
+        emitInfo();
+      }
+      return true;
+    }
+    async function browseServerDirs(dir) {
+      const q = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+      const res = await fetch(`/api/projects/browse-dirs${q}`, { credentials: "include" });
+      if (!res.ok) throw new Error("浏览服务端目录失败");
+      return await res.json();
+    }
+    async function listServerProjects() {
+      const res = await fetch("/api/projects", { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.projects ?? [];
+    }
+    function destroy() {
+      destroyed = true;
+      unsubStore();
+      syncPushQueued = false;
+      sentSnapshots.clear();
+      notifyAckWaiters();
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      ws?.close();
+      ws = null;
+    }
+    return {
+      get connected() {
+        return connected;
+      },
+      get peerCount() {
+        return sessionInfo?.peerCount ?? 0;
+      },
+      get rev() {
+        return serverRev;
+      },
+      get peerId() {
+        return peerId;
+      },
+      get projectPath() {
+        return sessionInfo?.projectPath ?? null;
+      },
+      getSessionInfo: () => sessionInfo,
+      authenticate,
+      reconnect,
+      uploadAsset,
+      openServerProject,
+      saveServerProject,
+      newServerProject,
+      replaceServerProject,
+      browseServerDirs,
+      listServerProjects,
+      onStateChange(fn) {
+        listeners.add(fn);
+        if (sessionInfo) fn(sessionInfo);
+        return () => listeners.delete(fn);
+      },
       destroy
     };
   }
@@ -15375,7 +16027,8 @@ ${annotation}` : annotation;
       const base = host.getBoundingClientRect();
       const rawScale = getScale();
       const scale = rawScale > 0 ? rawScale : 1;
-      const frag = document.createDocumentFragment();
+      const ownerDoc2 = canvasEl.ownerDocument;
+      const frag = ownerDoc2.createDocumentFragment();
       const axes = host.querySelectorAll(".axis");
       for (let i = 0; i < axes.length; i++) {
         const axisEl = axes[i];
@@ -15410,9 +16063,11 @@ ${annotation}` : annotation;
       observe();
       draw();
     }
-    window.addEventListener("resize", schedule);
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
+    const ownerDoc = canvasEl.ownerDocument;
+    const ownerWin = ownerDoc.defaultView ?? window;
+    ownerWin.addEventListener("resize", schedule);
+    if (ownerDoc.fonts && ownerDoc.fonts.ready) {
+      ownerDoc.fonts.ready.then(() => {
         if (!destroyed) schedule();
       }).catch(() => {
       });
@@ -15428,7 +16083,7 @@ ${annotation}` : annotation;
         observer.disconnect();
         observer = null;
       }
-      window.removeEventListener("resize", schedule);
+      ownerWin.removeEventListener("resize", schedule);
       canvasEl.removeEventListener("load", schedule, true);
     }
     function observeCard(el) {
@@ -15978,7 +16633,10 @@ ${annotation}` : annotation;
     }
     return value.replace(/["\\]/g, "\\$&");
   }
+  var sharedNodeDrag = null;
   function attachCanvasDnd(canvasEl, store, onScrolled, external) {
+    const ownerDoc = canvasEl.ownerDocument;
+    const ownerWin = ownerDoc.defaultView ?? window;
     let draggingId = null;
     let draggingIds = [];
     let marker = null;
@@ -15986,10 +16644,18 @@ ${annotation}` : annotation;
     let axisMarker = null;
     let scrollFrame = 0;
     let scrollDelta = { x: 0, y: 0 };
+    function currentDragId() {
+      if (draggingId) return draggingId;
+      return sharedNodeDrag && sharedNodeDrag.store === store ? sharedNodeDrag.id : null;
+    }
+    function currentDragIds() {
+      if (draggingIds.length > 0) return draggingIds;
+      return sharedNodeDrag && sharedNodeDrag.store === store ? sharedNodeDrag.ids : [];
+    }
     function scroller() {
       let el = canvasEl;
-      while (el && el !== document.body) {
-        const style = window.getComputedStyle(el);
+      while (el && el !== ownerDoc.body) {
+        const style = ownerWin.getComputedStyle(el);
         const canY = /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight;
         const canX = /(auto|scroll)/.test(style.overflowX) && el.scrollWidth > el.clientWidth;
         if (canY || canX) return el;
@@ -16088,15 +16754,17 @@ ${annotation}` : annotation;
       return "inside";
     }
     function canDropInto(containerId) {
-      return store.canContain(containerId, draggingIds);
+      const ids = currentDragIds();
+      return ids.length > 0 && store.canContain(containerId, ids);
     }
     function resolve(card, zone) {
       const nodeId = card.dataset.nodeId;
       if (!nodeId) return null;
       const loc = store.locate(nodeId);
       if (!loc) return null;
+      const ids = currentDragIds();
       if (zone === "inside") {
-        if (draggingIds.includes(nodeId)) return null;
+        if (ids.includes(nodeId)) return null;
         if (!canDropInto(nodeId)) return null;
         const targetNode = store.findNode(nodeId);
         if (!targetNode) return null;
@@ -16108,7 +16776,7 @@ ${annotation}` : annotation;
         };
       }
       const containerId = loc.parentId || loc.axisId;
-      if (!containerId || draggingIds.includes(containerId)) return null;
+      if (!containerId || ids.includes(containerId)) return null;
       if (!canDropInto(containerId)) return null;
       return {
         el: card,
@@ -16131,7 +16799,7 @@ ${annotation}` : annotation;
       const nodeEl = closestWithData(event.target, "nodeId");
       const targetNodeId = nodeEl?.dataset.nodeId;
       if (nodeEl && targetNodeId) {
-        if (draggingIds.includes(targetNodeId)) return null;
+        if (currentDragIds().includes(targetNodeId)) return null;
         const card = nodeEl.classList.contains("node-card") ? nodeEl : directCardOf3(nodeEl);
         const zone = zoneOf(event, card);
         let candidate = resolve(card, zone);
@@ -16174,6 +16842,9 @@ ${annotation}` : annotation;
       }
       draggingId = null;
       draggingIds = [];
+      if (sharedNodeDrag && sharedNodeDrag.store === store) {
+        sharedNodeDrag = null;
+      }
       canvasEl.classList.remove("drag-active");
       stopAutoScroll();
       clearMarker();
@@ -16208,6 +16879,7 @@ ${annotation}` : annotation;
       draggingId = nodeId;
       const selected = store.selectedIds();
       draggingIds = selected.includes(nodeId) ? selected : [nodeId];
+      sharedNodeDrag = { id: nodeId, ids: draggingIds.slice(), store };
       for (const id of draggingIds) {
         const item = canvasEl.querySelector(
           `li.node[data-node-id="${escapeAttrValue2(id)}"]`
@@ -16248,7 +16920,7 @@ ${annotation}` : annotation;
         }
         return;
       }
-      if (!draggingId) return;
+      if (!currentDragId()) return;
       const candidate = candidateAt(event);
       if (!candidate) {
         clearMarker();
@@ -16292,13 +16964,13 @@ ${annotation}` : annotation;
         store.moveAxis(dragAxisId, toIdx);
         return;
       }
-      if (!draggingId) return;
+      if (!currentDragId()) return;
       event.preventDefault();
-      const ids = draggingIds.slice();
+      const ids = currentDragIds().slice();
       const target = candidateAt(event);
       stopAutoScroll();
       clearDragging();
-      if (!target) return;
+      if (!target || ids.length === 0) return;
       store.moveNodes(ids, target.containerId, target.index);
     }
     function onWindowDragOverExternal(event) {
@@ -16400,7 +17072,7 @@ ${annotation}` : annotation;
         return;
       }
       event.preventDefault();
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const hit = ownerDoc.elementFromPoint(event.clientX, event.clientY);
       if (hit && !canvasEl.contains(hit) && external?.onExternalDragOver?.(event.clientX, event.clientY)) {
         clearMarker();
         return;
@@ -16425,7 +17097,7 @@ ${annotation}` : annotation;
       }
       const ids = draggingIds.slice();
       const target = marker;
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const hit = ownerDoc.elementFromPoint(event.clientX, event.clientY);
       clearTouchDrag();
       if (hit && !canvasEl.contains(hit) && external?.onExternalDrop?.(ids, event.clientX, event.clientY)) {
         return;
@@ -16447,8 +17119,8 @@ ${annotation}` : annotation;
     canvasEl.addEventListener("pointermove", onTouchPointerMove, { passive: false });
     canvasEl.addEventListener("pointerup", onTouchPointerUp);
     canvasEl.addEventListener("pointercancel", onTouchPointerCancel);
-    window.addEventListener("dragover", onWindowDragOverExternal);
-    window.addEventListener("drop", onWindowDropExternal);
+    ownerWin.addEventListener("dragover", onWindowDragOverExternal);
+    ownerWin.addEventListener("drop", onWindowDropExternal);
     return () => {
       stopAutoScroll();
       clearAxisDragging();
@@ -16463,8 +17135,8 @@ ${annotation}` : annotation;
       canvasEl.removeEventListener("pointermove", onTouchPointerMove);
       canvasEl.removeEventListener("pointerup", onTouchPointerUp);
       canvasEl.removeEventListener("pointercancel", onTouchPointerCancel);
-      window.removeEventListener("dragover", onWindowDragOverExternal);
-      window.removeEventListener("drop", onWindowDropExternal);
+      ownerWin.removeEventListener("dragover", onWindowDragOverExternal);
+      ownerWin.removeEventListener("drop", onWindowDropExternal);
     };
   }
 
@@ -16503,6 +17175,8 @@ ${annotation}` : annotation;
       }
       store.selectMany(ids);
     }
+    const ownerDoc = canvasEl.ownerDocument;
+    const ownerWin = ownerDoc.defaultView ?? window;
     function updateMarquee(clientX, clientY) {
       const left = Math.min(startClientX, clientX);
       const top = Math.min(startClientY, clientY);
@@ -16510,7 +17184,7 @@ ${annotation}` : annotation;
       const bottom = Math.max(startClientY, clientY);
       if (!marqueeBox) {
         marqueeBox = h("div", { class: "canvas-marquee", "aria-hidden": "true" });
-        document.body.appendChild(marqueeBox);
+        ownerDoc.body.appendChild(marqueeBox);
       }
       marqueeBox.style.left = `${Math.round(left)}px`;
       marqueeBox.style.top = `${Math.round(top)}px`;
@@ -16534,8 +17208,8 @@ ${annotation}` : annotation;
     function onKeyDown(ev) {
       if (ev.code !== "Space" || ev.repeat) return;
       if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-      if (isEditableElement(ev.target) || isEditableElement(document.activeElement)) return;
-      if (document.body.classList.contains("has-modal") || document.body.classList.contains("help-open") || Boolean(document.querySelector(".menu, .search-overlay"))) {
+      if (isEditableElement(ev.target) || isEditableElement(ownerDoc.activeElement)) return;
+      if (ownerDoc.body.classList.contains("has-modal") || ownerDoc.body.classList.contains("help-open") || Boolean(ownerDoc.querySelector(".menu, .search-overlay"))) {
         return;
       }
       ev.preventDefault();
@@ -16623,25 +17297,25 @@ ${annotation}` : annotation;
       activePointerId = -1;
       marqueeActive = false;
     }
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onWindowBlur);
+    ownerWin.addEventListener("keydown", onKeyDown);
+    ownerWin.addEventListener("keyup", onKeyUp);
+    ownerWin.addEventListener("blur", onWindowBlur);
     canvasEl.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", finishPointer);
-    window.addEventListener("pointercancel", finishPointer);
+    ownerWin.addEventListener("pointermove", onPointerMove);
+    ownerWin.addEventListener("pointerup", finishPointer);
+    ownerWin.addEventListener("pointercancel", finishPointer);
     return {
       get recentlyDragged() {
         return Date.now() - lastDragEndAt < 180;
       },
       destroy() {
-        window.removeEventListener("keydown", onKeyDown);
-        window.removeEventListener("keyup", onKeyUp);
-        window.removeEventListener("blur", onWindowBlur);
+        ownerWin.removeEventListener("keydown", onKeyDown);
+        ownerWin.removeEventListener("keyup", onKeyUp);
+        ownerWin.removeEventListener("blur", onWindowBlur);
         canvasEl.removeEventListener("pointerdown", onPointerDown);
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", finishPointer);
-        window.removeEventListener("pointercancel", finishPointer);
+        ownerWin.removeEventListener("pointermove", onPointerMove);
+        ownerWin.removeEventListener("pointerup", finishPointer);
+        ownerWin.removeEventListener("pointercancel", finishPointer);
         canvasEl.classList.remove("is-pan-ready", "is-panning");
         removeMarqueeBox();
       }
@@ -17119,11 +17793,19 @@ ${annotation}` : annotation;
         }
       }
     }
+    function resolvePage() {
+      if (opts.getPageId) {
+        const target = store.findPage(opts.getPageId());
+        if (target) return target;
+      }
+      return store.activePage();
+    }
     function renderFull() {
       rename.commitActive();
-      const page = store.activePage();
+      const page = resolvePage();
       const orientation = store.viewState.view;
       canvasEl.dataset.orientation = orientation;
+      canvasEl.dataset.pageId = page.id;
       nodeElMap.clear();
       const wrap2 = h("div", {
         class: `axes axes-${orientation}`,
@@ -17301,6 +17983,7 @@ ${annotation}` : annotation;
       scrollToAxis,
       centerAxis,
       getNodeElement,
+      getPageId: () => resolvePage().id,
       zoom,
       connectors,
       rename,
@@ -20542,6 +21225,757 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/ui/shell/split-view.ts
+  function createSplitViewManager(opts) {
+    const {
+      stageEl,
+      primaryCanvasEl,
+      primaryCanvasView,
+      panelEl,
+      store,
+      assets,
+      toast,
+      hooks,
+      externalDnd,
+      getConfiguredMaxPanes,
+      onActiveZoomChange,
+      onOpenInNewWindow,
+      onSplitStateChange
+    } = opts;
+    let direction = "horizontal";
+    let activePaneId = "primary";
+    let syncingActivePage = false;
+    const panes = [];
+    function getMaxPanes() {
+      const w = typeof window !== "undefined" ? window.innerWidth : 1440;
+      return resolveEffectiveSplitCap(getConfiguredMaxPanes(), w);
+    }
+    function makePaneHeader(paneId) {
+      const selectEl = h("select", {
+        class: "split-pane-select",
+        "aria-label": "选择该分屏显示的页面",
+        onchange: () => {
+          setPanePage(paneId, selectEl.value);
+        }
+      });
+      const dirBtnEl = h(
+        "button",
+        {
+          class: "btn btn-small split-pane-btn",
+          type: "button",
+          title: "切换左右 / 上下分屏方向",
+          onclick: (ev) => {
+            ev.stopPropagation();
+            setDirection(direction === "horizontal" ? "vertical" : "horizontal");
+          }
+        },
+        "上下分屏"
+      );
+      const popoutBtn = onOpenInNewWindow ? h(
+        "button",
+        {
+          class: "btn btn-small split-pane-btn",
+          type: "button",
+          title: "在新窗口中打开此页",
+          onclick: (ev) => {
+            ev.stopPropagation();
+            const p = panes.find((item) => item.id === paneId);
+            if (p) onOpenInNewWindow(p.pageId);
+          }
+        },
+        "新窗口"
+      ) : null;
+      const closeBtn = h(
+        "button",
+        {
+          class: "btn btn-small split-pane-close",
+          type: "button",
+          title: "关闭此分屏窗格",
+          "aria-label": "关闭此分屏窗格",
+          onclick: (ev) => {
+            ev.stopPropagation();
+            closePane(paneId);
+          }
+        },
+        "×"
+      );
+      const headerEl = h("div", { class: "split-pane-header", hidden: true }, [
+        selectEl,
+        h("div", { class: "split-pane-actions" }, [dirBtnEl, popoutBtn, closeBtn])
+      ]);
+      return { headerEl, selectEl, dirBtnEl };
+    }
+    function bindPaneActivation(pane) {
+      const activate = () => {
+        setActivePane(pane.id);
+      };
+      pane.paneEl.addEventListener("pointerdown", activate, true);
+      pane.canvasEl.addEventListener("focusin", activate);
+    }
+    const primaryWrapper = primaryCanvasEl.closest(".split-pane") ?? (() => {
+      const wrap2 = h("div", { class: "split-pane is-active", dataset: { paneId: "primary" } });
+      primaryCanvasEl.parentElement?.insertBefore(wrap2, primaryCanvasEl);
+      wrap2.appendChild(primaryCanvasEl);
+      return wrap2;
+    })();
+    const primaryHdr = makePaneHeader("primary");
+    primaryWrapper.insertBefore(primaryHdr.headerEl, primaryCanvasEl);
+    const primaryPane = {
+      id: "primary",
+      pageId: store.activePage().id,
+      weight: 1,
+      paneEl: primaryWrapper,
+      headerEl: primaryHdr.headerEl,
+      selectEl: primaryHdr.selectEl,
+      dirBtnEl: primaryHdr.dirBtnEl,
+      canvasEl: primaryCanvasEl,
+      canvasView: primaryCanvasView,
+      isPrimary: true
+    };
+    bindPaneActivation(primaryPane);
+    panes.push(primaryPane);
+    function ensureValidPanePages() {
+      const fallbackId = store.activePage().id;
+      for (const p of panes) {
+        if (!store.findPage(p.pageId)) {
+          p.pageId = fallbackId;
+        }
+      }
+    }
+    function refreshHeaders() {
+      const isSplit = panes.length > 1;
+      const pages = store.project.pages;
+      const dirLabel = direction === "horizontal" ? "切上下" : "切左右";
+      for (const p of panes) {
+        p.headerEl.hidden = !isSplit;
+        p.paneEl.classList.toggle("is-active", p.id === activePaneId);
+        p.paneEl.dataset.pageId = p.pageId;
+        p.paneEl.style.flex = isSplit ? `${p.weight} 1 0%` : "1 1 auto";
+        p.dirBtnEl.textContent = dirLabel;
+        clear(p.selectEl);
+        for (const pg of pages) {
+          const opt = h(
+            "option",
+            { value: pg.id, selected: pg.id === p.pageId },
+            pg.title || "未命名页面"
+          );
+          p.selectEl.appendChild(opt);
+        }
+        p.selectEl.value = p.pageId;
+      }
+    }
+    function makeResizer(leftIndex) {
+      const resizer = h("div", {
+        class: "split-resizer",
+        role: "separator",
+        "aria-orientation": direction === "horizontal" ? "vertical" : "horizontal",
+        "aria-label": "拖动调整分屏窗格比例",
+        tabindex: "0"
+      });
+      resizer.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        const a = panes[leftIndex];
+        const b = panes[leftIndex + 1];
+        if (!a || !b) return;
+        ev.preventDefault();
+        resizer.setPointerCapture?.(ev.pointerId);
+        resizer.classList.add("is-dragging");
+        const isHoriz = direction === "horizontal";
+        const rectA = a.paneEl.getBoundingClientRect();
+        const rectB = b.paneEl.getBoundingClientRect();
+        const totalPx = Math.max(120, isHoriz ? rectA.width + rectB.width : rectA.height + rectB.height);
+        const startA = isHoriz ? rectA.width : rectA.height;
+        const totalWeight = a.weight + b.weight;
+        const startPos = isHoriz ? ev.clientX : ev.clientY;
+        const minRatio = 0.18;
+        const onMove = (me) => {
+          const delta = (isHoriz ? me.clientX : me.clientY) - startPos;
+          const ratio = Math.max(minRatio, Math.min(1 - minRatio, (startA + delta) / totalPx));
+          a.weight = Number((totalWeight * ratio).toFixed(3));
+          b.weight = Number((totalWeight * (1 - ratio)).toFixed(3));
+          a.paneEl.style.flex = `${a.weight} 1 0%`;
+          b.paneEl.style.flex = `${b.weight} 1 0%`;
+          a.canvasView.connectors.schedule();
+          b.canvasView.connectors.schedule();
+        };
+        const onUp = () => {
+          resizer.classList.remove("is-dragging");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          for (const p of panes) {
+            p.canvasView.zoom.syncSizer();
+            p.canvasView.connectors.refresh();
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+      return resizer;
+    }
+    function rebuildStageDom() {
+      const isSplit = panes.length > 1;
+      stageEl.classList.toggle("is-split", isSplit);
+      stageEl.classList.toggle("split-dir-horizontal", direction === "horizontal");
+      stageEl.classList.toggle("split-dir-vertical", direction === "vertical");
+      const children = [];
+      for (let i = 0; i < panes.length; i++) {
+        children.push(panes[i].paneEl);
+        if (isSplit && i < panes.length - 1) {
+          children.push(makeResizer(i));
+        }
+      }
+      stageEl.replaceChildren(...children);
+      refreshHeaders();
+      for (const p of panes) {
+        p.canvasView.renderFull();
+      }
+      onSplitStateChange?.();
+    }
+    function setActivePane(paneId) {
+      const target = panes.find((p) => p.id === paneId);
+      if (!target) return;
+      const changed = activePaneId !== paneId;
+      activePaneId = paneId;
+      refreshHeaders();
+      if (changed) {
+        onActiveZoomChange?.(target.canvasView.zoom.get());
+        if (store.activePage().id !== target.pageId && store.findPage(target.pageId)) {
+          syncingActivePage = true;
+          try {
+            store.setActivePage(target.pageId);
+          } finally {
+            syncingActivePage = false;
+          }
+        }
+        onSplitStateChange?.();
+      }
+    }
+    function setPanePage(paneId, pageId) {
+      const target = panes.find((p) => p.id === paneId);
+      if (!target || !store.findPage(pageId)) return;
+      target.pageId = pageId;
+      refreshHeaders();
+      target.canvasView.renderFull();
+      if (paneId === activePaneId && store.activePage().id !== pageId) {
+        syncingActivePage = true;
+        try {
+          store.setActivePage(pageId);
+        } finally {
+          syncingActivePage = false;
+        }
+      }
+    }
+    function setDirection(dir) {
+      if (direction === dir && panes.length > 1) return;
+      direction = dir;
+      rebuildStageDom();
+    }
+    function openSplit(pageId, dir) {
+      const maxPanes = getMaxPanes();
+      if (panes.length >= maxPanes) {
+        const hint = maxPanes <= 1 ? "当前窗口较窄，默认未开启分屏（可在「设置 → 常规」中手动调大分屏窗格上限）" : `已达到当前分屏窗格上限（${maxPanes} 格），可在「设置 → 常规」中调整上限`;
+        toast.show(hint, { kind: "warn" });
+        return false;
+      }
+      if (dir) direction = dir;
+      const targetPageId = pageId && store.findPage(pageId) ? pageId : store.activePage().id;
+      const paneId = uid("pane");
+      const hdr = makePaneHeader(paneId);
+      const canvasEl = h("section", {
+        class: "canvas split-secondary-canvas",
+        role: "tree",
+        "aria-label": "分屏时间轴画布",
+        tabindex: "0"
+      });
+      const paneEl = h("div", { class: "split-pane", dataset: { paneId } }, [
+        hdr.headerEl,
+        canvasEl
+      ]);
+      const paneRef = {
+        id: paneId,
+        pageId: targetPageId,
+        weight: 1,
+        paneEl,
+        headerEl: hdr.headerEl,
+        selectEl: hdr.selectEl,
+        dirBtnEl: hdr.dirBtnEl,
+        canvasEl,
+        canvasView: null,
+        isPrimary: false
+      };
+      paneRef.canvasView = createCanvasView({
+        canvasEl,
+        panelEl,
+        store,
+        assets,
+        hooks,
+        externalDnd,
+        getPageId: () => paneRef.pageId,
+        onZoomChange: (scale) => {
+          if (activePaneId === paneId) onActiveZoomChange?.(scale);
+        }
+      });
+      bindPaneActivation(paneRef);
+      panes.push(paneRef);
+      for (const p of panes) p.weight = 1;
+      activePaneId = paneId;
+      rebuildStageDom();
+      if (store.activePage().id !== targetPageId) {
+        syncingActivePage = true;
+        try {
+          store.setActivePage(targetPageId);
+        } finally {
+          syncingActivePage = false;
+        }
+      }
+      onActiveZoomChange?.(paneRef.canvasView.zoom.get());
+      return true;
+    }
+    function closePane(paneId) {
+      if (panes.length <= 1) return false;
+      const idx = panes.findIndex((p) => p.id === paneId);
+      if (idx < 0) return false;
+      const target = panes[idx];
+      if (target.isPrimary) {
+        const donor = panes[1];
+        target.pageId = donor.pageId;
+        donor.canvasView.destroy();
+        panes.splice(1, 1);
+        activePaneId = target.id;
+      } else {
+        target.canvasView.destroy();
+        panes.splice(idx, 1);
+        if (activePaneId === paneId) {
+          activePaneId = panes[Math.max(0, idx - 1)].id;
+        }
+      }
+      for (const p of panes) p.weight = 1;
+      rebuildStageDom();
+      const cur = panes.find((p) => p.id === activePaneId) ?? panes[0];
+      if (store.activePage().id !== cur.pageId && store.findPage(cur.pageId)) {
+        syncingActivePage = true;
+        try {
+          store.setActivePage(cur.pageId);
+        } finally {
+          syncingActivePage = false;
+        }
+      }
+      onActiveZoomChange?.(cur.canvasView.zoom.get());
+      return true;
+    }
+    function closeAllSplits() {
+      if (panes.length <= 1) return;
+      const active = panes.find((p) => p.id === activePaneId);
+      if (active && !active.isPrimary) {
+        primaryPane.pageId = active.pageId;
+      }
+      for (let i = panes.length - 1; i >= 1; i--) {
+        panes[i].canvasView.destroy();
+        panes.splice(i, 1);
+      }
+      primaryPane.weight = 1;
+      activePaneId = primaryPane.id;
+      rebuildStageDom();
+      onActiveZoomChange?.(primaryPane.canvasView.zoom.get());
+    }
+    function syncOnActivePageChanged(pageId) {
+      if (syncingActivePage) return;
+      const cur = panes.find((p) => p.id === activePaneId) ?? primaryPane;
+      if (cur.pageId !== pageId && store.findPage(pageId)) {
+        cur.pageId = pageId;
+        refreshHeaders();
+      }
+    }
+    function renderAll() {
+      ensureValidPanePages();
+      refreshHeaders();
+      for (const p of panes) {
+        p.canvasView.renderFull();
+      }
+    }
+    function patchAll(nodeId) {
+      let anyPatched = false;
+      for (const p of panes) {
+        if (p.canvasView.patchNode(nodeId)) anyPatched = true;
+      }
+      return anyPatched;
+    }
+    function syncSelectionAll() {
+      for (const p of panes) {
+        p.canvasView.syncSelectionClasses();
+      }
+    }
+    function commitAllRenames() {
+      let committed = false;
+      for (const p of panes) {
+        if (p.canvasView.rename.commitActive()) committed = true;
+      }
+      return committed;
+    }
+    function getActiveCanvasView() {
+      return (panes.find((p) => p.id === activePaneId) ?? primaryPane).canvasView;
+    }
+    function destroy() {
+      for (let i = panes.length - 1; i >= 1; i--) {
+        panes[i].canvasView.destroy();
+        panes.splice(i, 1);
+      }
+    }
+    return {
+      get isSplit() {
+        return panes.length > 1;
+      },
+      get direction() {
+        return direction;
+      },
+      get activePaneId() {
+        return activePaneId;
+      },
+      getMaxPanes,
+      getPanes: () => panes.map((p) => ({
+        id: p.id,
+        pageId: p.pageId,
+        weight: p.weight,
+        isActive: p.id === activePaneId
+      })),
+      getActiveCanvasView,
+      getPrimaryPageId: () => primaryPane.pageId,
+      openSplit,
+      closePane,
+      closeAllSplits,
+      setDirection,
+      setActivePane,
+      setPanePage,
+      syncOnActivePageChanged,
+      renderAll,
+      patchAll,
+      syncSelectionAll,
+      commitAllRenames,
+      destroy
+    };
+  }
+
+  // src/ui/shell/multi-window.ts
+  function mirrorStylesAndTheme(srcDoc, dstDoc) {
+    const styles = srcDoc.head.querySelectorAll('link[rel="stylesheet"], style');
+    for (let i = 0; i < styles.length; i++) {
+      const node = styles[i];
+      if (node instanceof HTMLLinkElement && node.href) {
+        const link2 = dstDoc.createElement("link");
+        link2.rel = "stylesheet";
+        link2.href = node.href;
+        dstDoc.head.appendChild(link2);
+      } else if (node instanceof HTMLStyleElement) {
+        const st = dstDoc.createElement("style");
+        st.textContent = node.textContent ?? "";
+        dstDoc.head.appendChild(st);
+      }
+    }
+    syncDocumentTheme(srcDoc, dstDoc);
+  }
+  function syncDocumentTheme(srcDoc, dstDoc) {
+    const srcRoot = srcDoc.documentElement;
+    const dstRoot = dstDoc.documentElement;
+    const attrs = ["data-appearance", "data-canvas-grid", "data-theme"];
+    for (const attr of attrs) {
+      const val = srcRoot.getAttribute(attr);
+      if (val === null) dstRoot.removeAttribute(attr);
+      else dstRoot.setAttribute(attr, val);
+    }
+    dstRoot.style.cssText = srcRoot.style.cssText;
+    dstDoc.body.className = "popout-body";
+  }
+  function createMultiWindowManager(opts) {
+    const {
+      store,
+      assets,
+      toast,
+      hooks,
+      getConfiguredMaxWindows,
+      onUndo,
+      onRedo,
+      onDeleteSelected
+    } = opts;
+    const popouts = /* @__PURE__ */ new Map();
+    function pruneClosed() {
+      for (const [id, entry] of Array.from(popouts.entries())) {
+        if (entry.win.closed) {
+          try {
+            entry.cleanup();
+          } catch {
+          }
+          popouts.delete(id);
+        }
+      }
+    }
+    function getMaxWindows() {
+      const scr = typeof window !== "undefined" ? window.screen : void 0;
+      const screenWidth = scr?.width ?? 1440;
+      const isExtended = Boolean(
+        scr && "isExtended" in scr && scr.isExtended
+      );
+      return resolveEffectiveWindowCap(getConfiguredMaxWindows(), screenWidth, isExtended);
+    }
+    function updateEntryControls(entry) {
+      if (entry.win.closed) return;
+      if (!store.findPage(entry.pageId)) {
+        entry.pageId = store.activePage().id;
+      }
+      const pages = store.project.pages;
+      entry.selectEl.replaceChildren();
+      for (const pg of pages) {
+        const opt = entry.doc.createElement("option");
+        opt.value = pg.id;
+        opt.textContent = pg.title || "未命名页面";
+        if (pg.id === entry.pageId) opt.selected = true;
+        entry.selectEl.appendChild(opt);
+      }
+      entry.selectEl.value = entry.pageId;
+      const curPage = store.findPage(entry.pageId);
+      const projTitle = store.project.meta.title || "未命名项目";
+      entry.doc.title = `${curPage?.title || "页面"} — ${projTitle}`;
+      entry.zoomValEl.textContent = `${Math.round(entry.canvasView.zoom.get() * 100)}%`;
+      const curView = store.viewState.view;
+      for (const [v, btn] of entry.viewBtns.entries()) {
+        btn.classList.toggle("is-active", v === curView);
+      }
+    }
+    function openPageWindow(pageId) {
+      pruneClosed();
+      const maxTotal = getMaxWindows();
+      if (1 + popouts.size >= maxTotal) {
+        toast.show(
+          `已达到多窗口总数上限（含主窗口共 ${maxTotal} 个），可在「设置 → 常规」中调整上限`,
+          { kind: "warn" }
+        );
+        return null;
+      }
+      const targetPageId = pageId && store.findPage(pageId) ? pageId : store.activePage().id;
+      const id = uid("win");
+      const opener = opts.openWindowFn ?? ((u, t, f) => window.open(u, t, f));
+      const childWin = opener(
+        "",
+        `timeline_popout_${id}`,
+        "width=1120,height=760,resizable=yes,scrollbars=yes"
+      );
+      if (!childWin) {
+        toast.show("浏览器拦截了弹出窗口，请允许本页弹出窗口后重试", { kind: "warn" });
+        return null;
+      }
+      const childDoc = childWin.document;
+      childDoc.head.replaceChildren();
+      childDoc.body.replaceChildren();
+      mirrorStylesAndTheme(document, childDoc);
+      const bar = childDoc.createElement("header");
+      bar.className = "popout-bar";
+      const selectEl = childDoc.createElement("select");
+      selectEl.className = "split-pane-select popout-page-select";
+      selectEl.setAttribute("aria-label", "选择当前窗口显示的页面");
+      const viewGroup = childDoc.createElement("span");
+      viewGroup.className = "seg";
+      const viewBtns = /* @__PURE__ */ new Map();
+      const viewDefs = [
+        ["vertical", "纵向"],
+        ["horizontal", "横向"],
+        ["fishbone", "鱼骨图"]
+      ];
+      for (const [v, label] of viewDefs) {
+        const btn = childDoc.createElement("button");
+        btn.type = "button";
+        btn.className = "seg-btn";
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          store.setView(v);
+        });
+        viewBtns.set(v, btn);
+        viewGroup.appendChild(btn);
+      }
+      const zoomGroup = childDoc.createElement("span");
+      zoomGroup.className = "seg";
+      const btnZoomOut = childDoc.createElement("button");
+      btnZoomOut.type = "button";
+      btnZoomOut.className = "seg-btn";
+      btnZoomOut.textContent = "－";
+      const zoomValEl = childDoc.createElement("span");
+      zoomValEl.className = "seg-btn seg-value";
+      zoomValEl.textContent = "100%";
+      const btnZoomIn = childDoc.createElement("button");
+      btnZoomIn.type = "button";
+      btnZoomIn.className = "seg-btn";
+      btnZoomIn.textContent = "＋";
+      zoomGroup.appendChild(btnZoomOut);
+      zoomGroup.appendChild(zoomValEl);
+      zoomGroup.appendChild(btnZoomIn);
+      const focusMainBtn = childDoc.createElement("button");
+      focusMainBtn.type = "button";
+      focusMainBtn.className = "btn btn-small";
+      focusMainBtn.textContent = "回到主窗口";
+      focusMainBtn.addEventListener("click", () => {
+        window.focus();
+      });
+      bar.appendChild(selectEl);
+      bar.appendChild(viewGroup);
+      bar.appendChild(zoomGroup);
+      bar.appendChild(focusMainBtn);
+      const canvasEl = childDoc.createElement("section");
+      canvasEl.className = "canvas popout-canvas";
+      canvasEl.setAttribute("role", "tree");
+      canvasEl.setAttribute("aria-label", "独立窗口时间轴画布");
+      canvasEl.tabIndex = 0;
+      childDoc.body.appendChild(bar);
+      childDoc.body.appendChild(canvasEl);
+      const entry = {
+        id,
+        pageId: targetPageId,
+        win: childWin,
+        doc: childDoc,
+        selectEl,
+        zoomValEl,
+        viewBtns,
+        canvasView: null,
+        cleanup: () => {
+        }
+      };
+      entry.canvasView = createCanvasView({
+        canvasEl,
+        panelEl: null,
+        store,
+        assets,
+        hooks,
+        getPageId: () => entry.pageId,
+        onZoomChange: (scale) => {
+          zoomValEl.textContent = `${Math.round(scale * 100)}%`;
+        }
+      });
+      btnZoomOut.addEventListener("click", () => entry.canvasView.zoom.zoomOut());
+      btnZoomIn.addEventListener("click", () => entry.canvasView.zoom.zoomIn());
+      zoomValEl.addEventListener("click", () => entry.canvasView.zoom.reset());
+      selectEl.addEventListener("change", () => {
+        if (store.findPage(selectEl.value)) {
+          entry.pageId = selectEl.value;
+          updateEntryControls(entry);
+          entry.canvasView.renderFull();
+        }
+      });
+      const onChildKeyDown = (ev) => {
+        const target = ev.target;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+          return;
+        }
+        const mod = ev.ctrlKey || ev.metaKey;
+        if (mod && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
+          ev.preventDefault();
+          onUndo?.();
+        } else if (mod && (ev.key.toLowerCase() === "y" || ev.key.toLowerCase() === "z" && ev.shiftKey)) {
+          ev.preventDefault();
+          onRedo?.();
+        } else if (ev.key === "Delete" && !mod && !ev.altKey) {
+          ev.preventDefault();
+          onDeleteSelected?.();
+        }
+      };
+      childWin.addEventListener("keydown", onChildKeyDown);
+      const onUnload = () => {
+        entry.cleanup();
+        popouts.delete(id);
+      };
+      childWin.addEventListener("beforeunload", onUnload);
+      entry.cleanup = () => {
+        childWin.removeEventListener("keydown", onChildKeyDown);
+        childWin.removeEventListener("beforeunload", onUnload);
+        entry.canvasView.destroy();
+      };
+      popouts.set(id, entry);
+      updateEntryControls(entry);
+      entry.canvasView.renderFull();
+      return { id, pageId: entry.pageId, win: childWin };
+    }
+    function openPageInNewTabLan(pageId) {
+      if (!isLanServerMode()) return false;
+      const targetPageId = pageId && store.findPage(pageId) ? pageId : store.activePage().id;
+      const url = new URL(window.location.href);
+      url.searchParams.set("page", targetPageId);
+      const opened = window.open(url.toString(), "_blank");
+      if (!opened) {
+        toast.show("浏览器拦截了新标签页，请允许弹出窗口后重试", { kind: "warn" });
+        return false;
+      }
+      return true;
+    }
+    function renderAll() {
+      pruneClosed();
+      for (const entry of popouts.values()) {
+        updateEntryControls(entry);
+        entry.canvasView.renderFull();
+      }
+    }
+    function patchAll(nodeId) {
+      pruneClosed();
+      let any = false;
+      for (const entry of popouts.values()) {
+        if (entry.canvasView.patchNode(nodeId)) any = true;
+      }
+      return any;
+    }
+    function syncSelectionAll() {
+      pruneClosed();
+      for (const entry of popouts.values()) {
+        entry.canvasView.syncSelectionClasses();
+      }
+    }
+    function syncAppearance() {
+      pruneClosed();
+      for (const entry of popouts.values()) {
+        syncDocumentTheme(document, entry.doc);
+      }
+    }
+    function closeAll() {
+      for (const entry of Array.from(popouts.values())) {
+        try {
+          entry.cleanup();
+        } catch {
+        }
+        try {
+          if (!entry.win.closed) entry.win.close();
+        } catch {
+        }
+      }
+      popouts.clear();
+    }
+    const onMainBeforeUnload = () => {
+      closeAll();
+    };
+    window.addEventListener("beforeunload", onMainBeforeUnload);
+    return {
+      get count() {
+        pruneClosed();
+        return popouts.size;
+      },
+      getMaxWindows,
+      getWindows: () => {
+        pruneClosed();
+        return Array.from(popouts.values()).map((e) => ({
+          id: e.id,
+          pageId: e.pageId,
+          win: e.win
+        }));
+      },
+      openPageWindow,
+      openPageInNewTabLan,
+      closeAll,
+      renderAll,
+      patchAll,
+      syncSelectionAll,
+      syncAppearance,
+      destroy() {
+        window.removeEventListener("beforeunload", onMainBeforeUnload);
+        closeAll();
+      }
+    };
+  }
+
   // src/ui/unfiled/unfiled-workbench.ts
   function createUnfiledWorkbench(opts) {
     const { workbenchEl, canvasEl, store, assets, rename, resizer, hooks, menu, dialog, toast } = opts;
@@ -22948,6 +24382,7 @@ ${annotation}` : annotation;
     const printPreviewEl = document.getElementById("print-preview");
     const workspaceEl = document.getElementById("workspace");
     const workspaceCenterEl = document.getElementById("workspace-center");
+    const splitStageEl = document.getElementById("split-stage");
     const unfiledResizerEl = document.getElementById("unfiled-resizer");
     const unfiledToggleBtn = document.getElementById("btn-unfiled-toggle");
     const unfiledWorkbenchEl = document.getElementById("unfiled-workbench");
@@ -23004,6 +24439,8 @@ ${annotation}` : annotation;
       redoLabel: ""
     };
     let canvasView;
+    let splitView = null;
+    let multiWindow;
     let tabs;
     let topbarStatus;
     let topbarPopovers;
@@ -23284,8 +24721,22 @@ ${annotation}` : annotation;
           showPendingFeature("导入媒体素材");
         }
       },
-      renameAxis: (axisId) => canvasView.rename.startAxisRename(axisId),
+      renameAxis: (axisId) => (splitView ? splitView.getActiveCanvasView() : canvasView).rename.startAxisRename(axisId),
       renamePage: (pageId) => tabs.startRename(pageId),
+      openSplitRight: (pageId) => {
+        splitView?.openSplit(pageId, "horizontal");
+      },
+      openSplitDown: (pageId) => {
+        splitView?.openSplit(pageId, "vertical");
+      },
+      openInNewWindow: (pageId) => {
+        multiWindow.openPageWindow(pageId);
+      },
+      ...isLanServerMode() ? {
+        openInNewTabLan: (pageId) => {
+          multiWindow.openPageInNewTabLan(pageId);
+        }
+      } : {},
       saveNodeToKnowledge: (nodeId) => features.saveNodeToKnowledge?.(nodeId),
       createUnfiledCommentFromSelection: () => {
         unfiledWorkbench?.createCommentFromSelection();
@@ -23381,6 +24832,7 @@ ${annotation}` : annotation;
       store,
       assets,
       hooks,
+      getPageId: () => splitView ? splitView.getPrimaryPageId() : store.activePage().id,
       externalDnd: {
         onExternalDragOver: (clientX, clientY) => {
           if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
@@ -23407,6 +24859,64 @@ ${annotation}` : annotation;
         topbarStatus.render(lastInfo);
       }
     });
+    const externalDndBridge = {
+      onExternalDragOver: (clientX, clientY) => {
+        if (!unfiledWorkbenchEl || !unfiledWorkbench || !workspaceCenterEl) return false;
+        const collapsed = Boolean(unfiledResizer?.getState().collapsed);
+        const rect = unfiledWorkbenchEl.getBoundingClientRect();
+        const centerRect = workspaceCenterEl.getBoundingClientRect();
+        const topEdge = collapsed ? centerRect.bottom - 28 : rect.top;
+        const bottomEdge = collapsed ? centerRect.bottom + 8 : rect.bottom;
+        const leftEdge = collapsed ? centerRect.left : rect.left;
+        const rightEdge = collapsed ? centerRect.right : rect.right;
+        const over = clientX >= leftEdge && clientX <= rightEdge && clientY >= topEdge && clientY <= bottomEdge;
+        unfiledWorkbench.setDropHover(over, clientX, clientY);
+        return over;
+      },
+      onExternalDrop: (nodeIds, clientX, clientY) => {
+        if (!unfiledWorkbench) return false;
+        return unfiledWorkbench.acceptProjectDrop(nodeIds, clientX, clientY);
+      },
+      onExternalDragEnd: () => {
+        unfiledWorkbench?.clearDropHighlight();
+      }
+    };
+    multiWindow = createMultiWindowManager({
+      store,
+      assets,
+      toast,
+      hooks,
+      getConfiguredMaxWindows: () => features.getMultiWindowMaxCount?.() ?? 0,
+      onUndo: doUndo,
+      onRedo: doRedo,
+      onDeleteSelected: () => deleteNodesWithConfirm()
+    });
+    const syncSplitButtons = () => {
+      const closeBtn = document.getElementById("btn-split-close");
+      if (closeBtn) {
+        closeBtn.disabled = !splitView?.isSplit;
+      }
+    };
+    splitView = splitStageEl ? createSplitViewManager({
+      stageEl: splitStageEl,
+      primaryCanvasEl: canvasEl,
+      primaryCanvasView: canvasView,
+      panelEl,
+      store,
+      assets,
+      toast,
+      hooks,
+      externalDnd: externalDndBridge,
+      getConfiguredMaxPanes: () => features.getSplitMaxPanes?.() ?? 0,
+      onActiveZoomChange: () => {
+        topbarStatus.render(lastInfo);
+      },
+      onOpenInNewWindow: (pageId) => {
+        multiWindow.openPageWindow(pageId);
+      },
+      onSplitStateChange: syncSplitButtons
+    }) : null;
+    syncSplitButtons();
     function renderSidePanel() {
       if (!panelEl) return;
       if (unfiledWorkbench?.renderCommentPanel(panelEl)) return;
@@ -23463,7 +24973,7 @@ ${annotation}` : annotation;
     const detachNavBus = attachNavigationBus(canvasEl, canvasView);
     function render(info) {
       const nextInfo = info ?? lastInfo;
-      const committedCanvas = canvasView.rename.commitActive();
+      const committedCanvas = splitView ? splitView.commitAllRenames() : canvasView.rename.commitActive();
       const committedTab = tabs.commitRename();
       const committedComment = unfiledWorkbench?.flushInlineRename?.() ?? false;
       if (committedCanvas || committedTab || committedComment) return;
@@ -23473,10 +24983,12 @@ ${annotation}` : annotation;
         return;
       }
       if (nextInfo.origin === "panel" && nextInfo.nodeId && nextInfo.field !== "color") {
-        const patched = canvasView.patchNode(nextInfo.nodeId);
+        const patched = splitView ? splitView.patchAll(nextInfo.nodeId) : canvasView.patchNode(nextInfo.nodeId);
         const patchedUnfiled = unfiledWorkbench?.patchNode(nextInfo.nodeId) ?? false;
+        multiWindow.patchAll(nextInfo.nodeId);
         if (!patched && !patchedUnfiled) {
-          canvasView.renderFull();
+          if (splitView) splitView.renderAll();
+          else canvasView.renderFull();
           unfiledWorkbench?.render();
         }
         topbarStatus.render(nextInfo);
@@ -23487,7 +24999,9 @@ ${annotation}` : annotation;
         return;
       }
       if (nextInfo.origin === "select") {
-        canvasView.syncSelectionClasses();
+        if (splitView) splitView.syncSelectionAll();
+        else canvasView.syncSelectionClasses();
+        multiWindow.syncSelectionAll();
         unfiledWorkbench?.syncSelectionClasses(true);
         topbarStatus.render(nextInfo);
         const snap = focusKeeper.capture();
@@ -23499,7 +25013,10 @@ ${annotation}` : annotation;
         }
         return;
       }
-      canvasView.renderFull();
+      splitView?.syncOnActivePageChanged(store.activePage().id);
+      if (splitView) splitView.renderAll();
+      else canvasView.renderFull();
+      multiWindow.renderAll();
       unfiledWorkbench?.render();
       tabs.render();
       topbarStatus.render(nextInfo);
@@ -23551,6 +25068,9 @@ ${annotation}` : annotation;
         openHelp: () => {
           if (features.openHelp) void features.openHelp();
           else showPendingFeature("帮助");
+        },
+        splitRight: () => {
+          splitView?.openSplit(store.activePage().id, "horizontal");
         },
         focusSelection: () => {
           focusSelection(
@@ -23635,16 +25155,32 @@ ${annotation}` : annotation;
         store.setView("fishbone");
       }),
       bindClick("btn-zoom-out", () => {
-        canvasView.zoom.zoomOut();
+        (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.zoomOut();
       }),
       bindClick("btn-zoom-reset", () => {
-        canvasView.zoom.reset();
+        (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.reset();
       }),
       bindClick("btn-zoom-in", () => {
-        canvasView.zoom.zoomIn();
+        (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.zoomIn();
       }),
       bindClick("btn-zoom-fit", () => {
-        canvasView.zoom.fit();
+        (splitView ? splitView.getActiveCanvasView() : canvasView).zoom.fit();
+      }),
+      bindClick("btn-split-right", () => {
+        topbarPopovers.close();
+        splitView?.openSplit(store.activePage().id, "horizontal");
+      }),
+      bindClick("btn-split-down", () => {
+        topbarPopovers.close();
+        splitView?.openSplit(store.activePage().id, "vertical");
+      }),
+      bindClick("btn-split-close", () => {
+        topbarPopovers.close();
+        splitView?.closeAllSplits();
+      }),
+      bindClick("btn-open-new-window", () => {
+        topbarPopovers.close();
+        multiWindow.openPageWindow(store.activePage().id);
       }),
       bindClick("btn-help", () => {
         if (features.openHelp) void features.openHelp();
@@ -23799,6 +25335,8 @@ ${annotation}` : annotation;
       keyboardPaste.destroy();
       detachNavBus();
       focusKeeper.destroy();
+      splitView?.destroy();
+      multiWindow.destroy();
       canvasView.destroy();
       searchModal.close();
       menu.close();
@@ -23820,6 +25358,8 @@ ${annotation}` : annotation;
       unfiledWorkbench,
       searchModal,
       canvasView,
+      splitView,
+      multiWindow,
       focusKeeper,
       panel,
       actions,
@@ -25453,586 +26993,6 @@ ${annotation}` : annotation;
     };
   }
   var draftDb = createDraftDb();
-
-  // src/platform/lan-client.ts
-  function isLanServerMode() {
-    if (typeof document === "undefined") return false;
-    return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
-  }
-  function createLanClient(opts) {
-    const {
-      store,
-      onRemoteProject,
-      onPeerCount,
-      onAuthRequired,
-      onSettingsUpdated,
-      onKnowledgeUpdated,
-      onProjectSwitched,
-      onSyncConflict,
-      onRemoteProjectSwitchWhileDirty,
-      onServerSaveError
-    } = opts;
-    let ws = null;
-    let connected = false;
-    let destroyed = false;
-    let authRequiredNotified = false;
-    let reconnectTimer = null;
-    let peerId = null;
-    let serverRev = 0;
-    let sessionGen = 0;
-    let lastSyncedContent = structuredClone(store.content);
-    let lastSyncedProject = structuredClone(store.project);
-    let offlineDirty = false;
-    let applyingRemote = false;
-    let clientSeq = 0;
-    let syncPushQueued = false;
-    const sentSnapshots = /* @__PURE__ */ new Map();
-    let ackWaiters = [];
-    let sessionInfo = null;
-    const listeners = /* @__PURE__ */ new Set();
-    function hasPendingLocalChanges() {
-      return syncPushQueued || sentSnapshots.size > 0;
-    }
-    function peerHeaders() {
-      return peerId ? { "x-tl-peer-id": peerId } : {};
-    }
-    function notifyAckWaiters() {
-      if (sentSnapshots.size > 0 || ackWaiters.length === 0) return;
-      const list2 = ackWaiters;
-      ackWaiters = [];
-      for (const done of list2) done();
-    }
-    function emitInfo() {
-      if (!sessionInfo) return;
-      for (const fn of Array.from(listeners)) {
-        fn(sessionInfo);
-      }
-      onPeerCount?.(sessionInfo.peerCount);
-    }
-    function applyRemoteContent(remoteProject, nextRev, applyOpts) {
-      if (!applyOpts?.force && nextRev < serverRev) return;
-      applyingRemote = true;
-      try {
-        const localView = structuredClone(store.viewState);
-        const merged = {
-          ...remoteProject,
-          viewState: localView
-        };
-        store.load(merged, { unsaved: applyOpts?.unsaved === true });
-        serverRev = nextRev;
-        if (applyOpts?.updateBaseline !== false) {
-          lastSyncedContent = structuredClone(store.content);
-          lastSyncedProject = structuredClone(store.project);
-          if (!hasPendingLocalChanges()) {
-            offlineDirty = false;
-          }
-        }
-        onRemoteProject?.();
-      } finally {
-        applyingRemote = false;
-      }
-    }
-    function pushReplaceSnapshot(project, baseRev) {
-      const seq = ++clientSeq;
-      const snap = {
-        content: structuredClone(store.content),
-        project: structuredClone(project)
-      };
-      sentSnapshots.set(seq, snap);
-      const ok = sendJson({
-        type: "replace",
-        baseRev,
-        clientSeq: seq,
-        project
-      });
-      if (!ok) {
-        sentSnapshots.delete(seq);
-        offlineDirty = true;
-        return false;
-      }
-      return true;
-    }
-    async function fetchSession() {
-      try {
-        const res = await fetch("/api/session", { credentials: "include" });
-        if (res.status === 401) {
-          if (!authRequiredNotified) {
-            authRequiredNotified = true;
-            onAuthRequired?.();
-          }
-          return false;
-        }
-        if (!res.ok) return false;
-        authRequiredNotified = false;
-        const data = await res.json();
-        sessionInfo = {
-          rev: data.rev,
-          peerCount: data.peerCount,
-          projectPath: data.projectPath,
-          urls: data.urls,
-          localUrl: data.localUrl,
-          token: data.token
-        };
-        emitInfo();
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    function sendJson(payload) {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      ws.send(JSON.stringify(payload));
-      return true;
-    }
-    function handleSyncMerge(remoteProj, remoteRev) {
-      const merged = mergeProjects(lastSyncedProject, store.project, remoteProj, {});
-      if (merged.conflicts.length === 0) {
-        serverRev = Math.max(serverRev, remoteRev);
-        lastSyncedProject = structuredClone(remoteProj);
-        applyRemoteContent(merged.project, serverRev, {
-          force: true,
-          unsaved: true,
-          updateBaseline: false
-        });
-        pushReplaceSnapshot(merged.project, remoteRev);
-        return;
-      }
-      serverRev = Math.max(serverRev, remoteRev);
-      onSyncConflict?.({
-        local: structuredClone(store.project),
-        remote: structuredClone(remoteProj),
-        base: structuredClone(lastSyncedProject),
-        remoteRev,
-        conflictCount: merged.conflicts.length,
-        resolveWithLocal: () => {
-          pushReplaceSnapshot(store.project, remoteRev);
-        },
-        resolveWithRemote: () => {
-          sentSnapshots.clear();
-          syncPushQueued = false;
-          offlineDirty = false;
-          applyRemoteContent(remoteProj, remoteRev, { force: true });
-          notifyAckWaiters();
-        }
-      });
-    }
-    function connect() {
-      if (destroyed) return;
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${location.host}/ws`;
-      ws = new WebSocket(url);
-      ws.addEventListener("open", () => {
-        connected = true;
-        void fetchSession();
-      });
-      ws.addEventListener("message", (ev) => {
-        let msg;
-        try {
-          msg = JSON.parse(String(ev.data));
-        } catch {
-          return;
-        }
-        if (msg.type === "welcome" || msg.type === "sync-required") {
-          if (msg.type === "welcome" && typeof msg.peerId === "string") {
-            peerId = msg.peerId;
-          }
-          const remoteProj = normalizeProject(msg.project).project;
-          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
-          if (offlineDirty || hasPendingLocalChanges()) {
-            handleSyncMerge(remoteProj, remoteRev);
-          } else {
-            applyRemoteContent(remoteProj, remoteRev, { force: true });
-          }
-          if (sessionInfo) {
-            sessionInfo = {
-              ...sessionInfo,
-              rev: Math.max(sessionInfo.rev, remoteRev),
-              peerCount: typeof msg.peerCount === "number" ? msg.peerCount : sessionInfo.peerCount,
-              projectPath: typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo.projectPath
-            };
-            emitInfo();
-          }
-        } else if (msg.type === "patch") {
-          const patches = Array.isArray(msg.patches) ? msg.patches : [];
-          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
-          if (remoteRev <= serverRev) return;
-          if (remoteRev === serverRev + 1 && !hasPendingLocalChanges() && patches.length > 0) {
-            try {
-              const nextContent = applyPatches(store.content, patches);
-              const assembled = normalizeProject({
-                ...store.project,
-                meta: nextContent.meta,
-                assets: nextContent.assets,
-                pages: nextContent.pages,
-                nodes: nextContent.nodes,
-                globalUnfiled: nextContent.globalUnfiled ?? [],
-                globalUnfiledPos: nextContent.globalUnfiledPos ?? {},
-                globalUnfiledComments: nextContent.globalUnfiledComments ?? []
-              }).project;
-              applyRemoteContent(assembled, remoteRev);
-              if (sessionInfo) {
-                sessionInfo = { ...sessionInfo, rev: remoteRev };
-                emitInfo();
-              }
-              return;
-            } catch {
-            }
-          }
-          const gen = sessionGen;
-          void fetch("/api/session", { credentials: "include" }).then((r) => r.ok ? r.json() : null).then((d) => {
-            if (!d?.project || gen !== sessionGen) return;
-            const fetchedRev = typeof d.rev === "number" ? d.rev : remoteRev;
-            if (fetchedRev < serverRev) return;
-            const remoteProj = normalizeProject(d.project).project;
-            if (hasPendingLocalChanges() || offlineDirty) {
-              handleSyncMerge(remoteProj, fetchedRev);
-            } else {
-              applyRemoteContent(remoteProj, fetchedRev);
-            }
-            if (sessionInfo) {
-              sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, fetchedRev) };
-              emitInfo();
-            }
-          }).catch(() => {
-          });
-        } else if (msg.type === "project-updated") {
-          const remoteProj = normalizeProject(msg.project).project;
-          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
-          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
-          if (remoteRev <= serverRev) return;
-          if (hasPendingLocalChanges() || offlineDirty) {
-            handleSyncMerge(remoteProj, remoteRev);
-          } else {
-            applyRemoteContent(remoteProj, remoteRev, { unsaved: true });
-          }
-          if (sessionInfo) {
-            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
-            emitInfo();
-          }
-        } else if (msg.type === "project-switched") {
-          const remoteProj = normalizeProject(msg.project).project;
-          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
-          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : null;
-          const applySwitch = () => {
-            sessionGen++;
-            sentSnapshots.clear();
-            syncPushQueued = false;
-            offlineDirty = false;
-            onProjectSwitched?.();
-            applyRemoteContent(remoteProj, remoteRev, { force: true });
-            notifyAckWaiters();
-            if (sessionInfo) {
-              sessionInfo = { ...sessionInfo, rev: remoteRev, projectPath: nextPath };
-              emitInfo();
-            }
-          };
-          if (store.isDirty() || offlineDirty || hasPendingLocalChanges()) {
-            onRemoteProjectSwitchWhileDirty?.({
-              remoteProject: remoteProj,
-              remoteRev,
-              projectPath: nextPath,
-              applySwitch
-            });
-            return;
-          }
-          applySwitch();
-        } else if (msg.type === "project-saved") {
-          const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev;
-          const nextPath = typeof msg.projectPath === "string" ? msg.projectPath : sessionInfo?.projectPath ?? null;
-          if (remoteRev > serverRev) serverRev = remoteRev;
-          if (sessionInfo) {
-            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, remoteRev), projectPath: nextPath };
-            emitInfo();
-          }
-          if (!hasPendingLocalChanges() && !offlineDirty) {
-            store.markSaved("file", void 0, store.rev);
-          }
-        } else if (msg.type === "save-error") {
-          onServerSaveError?.(typeof msg.error === "string" ? msg.error : "服务端自动保存失败");
-        } else if (msg.type === "ack") {
-          if (typeof msg.rev === "number") {
-            serverRev = Math.max(serverRev, msg.rev);
-          }
-          if (typeof msg.clientSeq === "number") {
-            const ackSeq = msg.clientSeq;
-            const snap = sentSnapshots.get(ackSeq);
-            if (snap) {
-              lastSyncedContent = snap.content;
-              lastSyncedProject = snap.project;
-            }
-            for (const k of Array.from(sentSnapshots.keys())) {
-              if (k <= ackSeq) sentSnapshots.delete(k);
-            }
-            if (sentSnapshots.size === 0 && !syncPushQueued) {
-              offlineDirty = false;
-            }
-            notifyAckWaiters();
-          } else if (sentSnapshots.size === 0 && !syncPushQueued) {
-            lastSyncedContent = structuredClone(store.content);
-            lastSyncedProject = structuredClone(store.project);
-            offlineDirty = false;
-          }
-          if (sessionInfo) {
-            sessionInfo = { ...sessionInfo, rev: Math.max(sessionInfo.rev, serverRev) };
-            emitInfo();
-          }
-        } else if (msg.type === "peers") {
-          if (sessionInfo && typeof msg.peerCount === "number") {
-            sessionInfo = { ...sessionInfo, peerCount: msg.peerCount };
-            emitInfo();
-          }
-        } else if (msg.type === "settings-updated") {
-          onSettingsUpdated?.();
-        } else if (msg.type === "knowledge-updated") {
-          onKnowledgeUpdated?.();
-        }
-      });
-      ws.addEventListener("close", () => {
-        connected = false;
-        ws = null;
-        notifyAckWaiters();
-        if (!destroyed) {
-          reconnectTimer = setTimeout(connect, 1500);
-        }
-      });
-    }
-    function pushLocalContentNow() {
-      syncPushQueued = false;
-      if (destroyed || applyingRemote) return;
-      if (!connected) {
-        offlineDirty = true;
-        return;
-      }
-      pushReplaceSnapshot(store.project, serverRev);
-    }
-    async function waitForPendingAcks(timeoutMs = 1500) {
-      if (syncPushQueued) {
-        pushLocalContentNow();
-      }
-      if (sentSnapshots.size === 0 || !connected) return;
-      await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        const timer = setTimeout(() => {
-          ackWaiters = ackWaiters.filter((fn) => fn !== done);
-          resolve();
-        }, timeoutMs);
-        ackWaiters.push(done);
-      });
-    }
-    const unsubStore = store.subscribe((info) => {
-      if (applyingRemote || info.transient || info.origin === "select" || info.origin === "view" || info.origin === "io") {
-        return;
-      }
-      if (!connected) {
-        offlineDirty = true;
-        return;
-      }
-      if (!syncPushQueued) {
-        syncPushQueued = true;
-        queueMicrotask(pushLocalContentNow);
-      }
-    });
-    void fetchSession().then((ok) => {
-      if (ok && !destroyed) {
-        connect();
-      }
-    });
-    async function authenticate(token) {
-      try {
-        const res = await fetch("/api/auth", {
-          method: "POST",
-          credentials: "include",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ token: token.trim() })
-        });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          return { ok: false, error: errBody.error || "协作口令不正确" };
-        }
-        authRequiredNotified = false;
-        await fetchSession();
-        reconnect();
-        return { ok: true };
-      } catch {
-        return { ok: false, error: "无法连接到局域网服务端" };
-      }
-    }
-    function reconnect() {
-      if (destroyed) return;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (ws) {
-        try {
-          ws.close();
-        } catch {
-        }
-        ws = null;
-      }
-      connect();
-    }
-    async function uploadAsset(scope, id, file, name, mime) {
-      const q = new URLSearchParams({ scope, id, name, mime });
-      const body = file instanceof Uint8Array ? file : await file.arrayBuffer();
-      const res = await fetch(`/api/assets?${q.toString()}`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": mime || "application/octet-stream" },
-        body
-      });
-      if (!res.ok) throw new Error("上传媒体失败");
-      return await res.json();
-    }
-    async function openServerProject(diskPath) {
-      const res = await fetch("/api/projects/open", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json", ...peerHeaders() },
-        body: JSON.stringify({ diskPath })
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      sessionGen++;
-      sentSnapshots.clear();
-      syncPushQueued = false;
-      offlineDirty = false;
-      onProjectSwitched?.();
-      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
-      notifyAckWaiters();
-      if (sessionInfo) {
-        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
-        emitInfo();
-      }
-      return true;
-    }
-    async function saveServerProject(target) {
-      await waitForPendingAcks();
-      const payload = typeof target === "string" ? { diskPath: target } : target ? { parentDir: target.parentDir, folderName: target.folderName } : {};
-      const res = await fetch("/api/projects/save", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json", ...peerHeaders() },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (typeof data.rev === "number" && data.rev > serverRev) {
-        serverRev = data.rev;
-      }
-      if (sessionInfo) {
-        sessionInfo = { ...sessionInfo, projectPath: data.projectPath, rev: Math.max(sessionInfo.rev, data.rev) };
-        emitInfo();
-      }
-      return true;
-    }
-    async function newServerProject() {
-      const res = await fetch("/api/projects/new", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json", ...peerHeaders() },
-        body: "{}"
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      sessionGen++;
-      sentSnapshots.clear();
-      syncPushQueued = false;
-      offlineDirty = false;
-      onProjectSwitched?.();
-      applyRemoteContent(normalizeProject(data.project).project, data.rev, { force: true });
-      notifyAckWaiters();
-      if (sessionInfo) {
-        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };
-        emitInfo();
-      }
-      return true;
-    }
-    async function replaceServerProject(project) {
-      const res = await fetch("/api/projects/replace", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json", ...peerHeaders() },
-        body: JSON.stringify({ project })
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      sessionGen++;
-      sentSnapshots.clear();
-      syncPushQueued = false;
-      offlineDirty = false;
-      if (typeof data.rev === "number") serverRev = data.rev;
-      lastSyncedContent = structuredClone(store.content);
-      lastSyncedProject = structuredClone(store.project);
-      notifyAckWaiters();
-      if (sessionInfo) {
-        sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
-        emitInfo();
-      }
-      return true;
-    }
-    async function browseServerDirs(dir) {
-      const q = dir ? `?dir=${encodeURIComponent(dir)}` : "";
-      const res = await fetch(`/api/projects/browse-dirs${q}`, { credentials: "include" });
-      if (!res.ok) throw new Error("浏览服务端目录失败");
-      return await res.json();
-    }
-    async function listServerProjects() {
-      const res = await fetch("/api/projects", { credentials: "include" });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.projects ?? [];
-    }
-    function destroy() {
-      destroyed = true;
-      unsubStore();
-      syncPushQueued = false;
-      sentSnapshots.clear();
-      notifyAckWaiters();
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      ws?.close();
-      ws = null;
-    }
-    return {
-      get connected() {
-        return connected;
-      },
-      get peerCount() {
-        return sessionInfo?.peerCount ?? 0;
-      },
-      get rev() {
-        return serverRev;
-      },
-      get peerId() {
-        return peerId;
-      },
-      get projectPath() {
-        return sessionInfo?.projectPath ?? null;
-      },
-      getSessionInfo: () => sessionInfo,
-      authenticate,
-      reconnect,
-      uploadAsset,
-      openServerProject,
-      saveServerProject,
-      newServerProject,
-      replaceServerProject,
-      browseServerDirs,
-      listServerProjects,
-      onStateChange(fn) {
-        listeners.add(fn);
-        if (sessionInfo) fn(sessionInfo);
-        return () => listeners.delete(fn);
-      },
-      destroy
-    };
-  }
 
   // src/platform/knowledge-fs.ts
   var DB_NAME3 = "timeline-editor-knowledge";
@@ -37731,6 +38691,65 @@ ${annotation}` : annotation;
           }
         });
       });
+      const autoSplitRec = recommendedSplitMaxPanes(window.innerWidth);
+      const scr = window.screen;
+      const autoWinRec = recommendedMultiWindowCap(scr?.width ?? 1440, Boolean(scr?.isExtended));
+      const splitCapSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "split-max-panes"
+        },
+        [
+          h("option", { value: "0" }, `按屏幕宽度自动（当前推荐 ${autoSplitRec} 格）`),
+          ...Array.from({ length: MAX_SPLIT_PANES_HARD }, (_, idx) => {
+            const n = idx + 1;
+            return h("option", { value: String(n) }, n === 1 ? "1 格（关闭分屏）" : `${n} 格`);
+          })
+        ]
+      );
+      splitCapSelect.value = String(prefs.splitMaxPanes ?? 0);
+      splitCapSelect.addEventListener("change", () => {
+        const nextCap = Number(splitCapSelect.value);
+        void savePreferenceChange(
+          (p) => {
+            p.splitMaxPanes = Number.isFinite(nextCap) ? nextCap : 0;
+          },
+          nextCap === 0 ? "已恢复按屏幕自动推荐分屏上限" : `已保存分屏窗格上限：${nextCap} 格`
+        ).then((ok) => {
+          if (!ok) {
+            splitCapSelect.value = String(workspace.getSettings().preferences.splitMaxPanes ?? 0);
+          }
+        });
+      });
+      const winCapSelect = h(
+        "select",
+        {
+          class: "select general-select",
+          "data-setting": "multi-window-max-count"
+        },
+        [
+          h("option", { value: "0" }, `按屏幕分辨率自动（当前推荐共 ${autoWinRec} 个窗口）`),
+          ...Array.from({ length: MAX_MULTI_WINDOWS_HARD }, (_, idx) => {
+            const n = idx + 1;
+            return h("option", { value: String(n) }, n === 1 ? "仅主窗口（禁用新窗口）" : `最多共 ${n} 个窗口`);
+          })
+        ]
+      );
+      winCapSelect.value = String(prefs.multiWindowMaxCount ?? 0);
+      winCapSelect.addEventListener("change", () => {
+        const nextCap = Number(winCapSelect.value);
+        void savePreferenceChange(
+          (p) => {
+            p.multiWindowMaxCount = Number.isFinite(nextCap) ? nextCap : 0;
+          },
+          nextCap === 0 ? "已恢复按屏幕自动推荐窗口上限" : `已保存多窗口上限：共 ${nextCap} 个`
+        ).then((ok) => {
+          if (!ok) {
+            winCapSelect.value = String(workspace.getSettings().preferences.multiWindowMaxCount ?? 0);
+          }
+        });
+      });
       generalTabEl = h("div", { class: "settings-tab-body general-tab", "data-tab": "general" }, [
         h(
           "p",
@@ -37789,6 +38808,24 @@ ${annotation}` : annotation;
               h("div", { class: "general-theme-row" }, [themeSelect, themeSwatches])
             ])
           ])
+        ]),
+        h("section", { class: "general-section" }, [
+          h("h3", { class: "general-section-title" }, "分屏视图与多窗口上限"),
+          h("div", { class: "general-grid" }, [
+            h("label", { class: "general-field" }, [
+              h("span", { class: "general-field-label" }, "分屏窗格上限"),
+              splitCapSelect
+            ]),
+            h("label", { class: "general-field" }, [
+              h("span", { class: "general-field-label" }, "多窗口总数上限（含主窗口）"),
+              winCapSelect
+            ])
+          ]),
+          h(
+            "p",
+            { class: "general-hint" },
+            "默认按当前屏幕宽度与扩展屏自动推荐，也可手动指定 1～6；所有分屏与子窗口共享同一编辑状态与撤销栈。"
+          )
         ]),
         generalStatusEl
       ]);
@@ -39575,6 +40612,7 @@ ${annotation}` : annotation;
       }
       fonts.applyTypographyCssVars(settings);
       void fonts.refresh(settings);
+      controller.multiWindow.syncAppearance();
       controller.topbarStatus.syncShortcutTitles();
       controller.topbarStatus.render();
       helpModal.refreshShortcuts();
@@ -39597,6 +40635,7 @@ ${annotation}` : annotation;
       onTypographyApplied: () => {
         controller.canvasView.zoom.syncSizer();
         controller.canvasView.connectors.schedule();
+        controller.multiWindow.syncAppearance();
       },
       onChange: () => {
         if (print.isOpen) {
@@ -39704,6 +40743,8 @@ ${annotation}` : annotation;
       getDraftSavedHint: () => isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft ? "草稿含自动保存项目" : "",
       getAutoSaveEnabled: () => isAutoSaveOn(),
       getHasAutoDraft: () => isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft,
+      getSplitMaxPanes: () => workspace.getSettings().preferences.splitMaxPanes ?? 0,
+      getMultiWindowMaxCount: () => workspace.getSettings().preferences.multiWindowMaxCount ?? 0,
       getShortcuts: () => workspace.getSettings().shortcuts,
       isOverlayOpen: () => player.isOpen || helpModal.isOpen,
       isPrintOpen: () => print.isOpen,
@@ -39810,6 +40851,13 @@ ${annotation}` : annotation;
         }
         fonts.init();
         await fonts.ready();
+        try {
+          const reqPage = new URLSearchParams(window.location.search).get("page");
+          if (reqPage && store.findPage(reqPage)) {
+            store.setActivePage(reqPage);
+          }
+        } catch {
+        }
         workspace.syncBanner();
         controller.topbarStatus.syncShortcutTitles();
         controller.topbarStatus.render();
@@ -39944,6 +40992,8 @@ ${annotation}` : annotation;
       search: controller.searchModal,
       zoom: controller.canvasView.zoom,
       canvas: controller.canvasView,
+      splitView: controller.splitView,
+      multiWindow: controller.multiWindow,
       unfiled: controller.unfiledWorkbench,
       unfiledResizer: controller.unfiledResizer,
       panel: controller.panel,

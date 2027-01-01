@@ -11,6 +11,7 @@ import {
   decodePng,
   DIST_INDEX_URL,
   type BrowserHelper,
+  type TestSuite,
 } from '../harness/helpers.ts';
 
 interface AxisSegMeasure {
@@ -2507,6 +2508,146 @@ async function runUnfiledSection(
   });
 }
 
+async function runSplitWindowSection(suite: TestSuite, page: CdpPage): Promise<void> {
+  await suite.check('分屏视图：支持左右/上下分屏、同页多窗格实时同步编辑、独立切页、屏幕上限保护与关闭回归单窗格', async () => {
+    const res = await page.evaluate<{
+      initialDirty: boolean;
+      afterSplitDirty: boolean;
+      paneCountAfter2: number;
+      samePageCount: number;
+      bothSyncedTitle: boolean;
+      verticalDirOk: boolean;
+      capBlockedAt4: boolean;
+      backToSinglePane: boolean;
+      singleHeaderHidden: boolean;
+    }>(`
+      TL.splitView.closeAllSplits();
+      TL.store.reset();
+      const p1 = TL.store.activePage().id;
+      const ax1 = TL.store.activePage().axes[0].id;
+      const n1 = TL.store.addNodeToAxis(ax1);
+      TL.store.setField(n1, 'title', '初始标题');
+      const p2 = TL.store.addPage('第二页');
+      const ax2 = TL.store.findPage(p2).axes[0].id;
+      const n2 = TL.store.addNodeToAxis(ax2);
+      TL.store.setField(n2, 'title', '第二页节点');
+      TL.store.setActivePage(p1);
+      TL.store.markSaved('file');
+
+      const initialDirty = TL.store.isDirty();
+      // 1) 同页右侧分屏（不标脏）
+      const opened1 = TL.splitView.openSplit(p1, 'horizontal');
+      const afterSplitDirty = TL.store.isDirty();
+      const paneCountAfter2 = TL.splitView.getPanes().length;
+      const samePageCount = TL.splitView.getPanes().filter((p) => p.pageId === p1).length;
+
+      // 2) 编辑节点标题 -> 两个同页窗格均实时同步渲染新标题
+      TL.store.setField(n1, 'title', '双窗格同步标题');
+      const cardsInStage = Array.from(document.querySelectorAll('#split-stage .node-title')).map((el) => el.textContent);
+      const bothSyncedTitle = cardsInStage.filter((t) => t === '双窗格同步标题').length === 2;
+
+      // 3) 切换第二个窗格独立浏览第二页 + 切上下分屏方向
+      const secondId = TL.splitView.getPanes()[1].id;
+      TL.splitView.setPanePage(secondId, p2);
+      TL.splitView.setDirection('vertical');
+      const verticalDirOk =
+        document.getElementById('split-stage')?.classList.contains('split-dir-vertical') === true &&
+        TL.splitView.getPanes()[0].pageId === p1 &&
+        TL.splitView.getPanes()[1].pageId === p2;
+
+      // 4) 1440px 默认上限为 3 格：第 3 格成功，第 4 格被上限拦截
+      const opened3 = TL.splitView.openSplit(p1, 'vertical');
+      const opened4 = TL.splitView.openSplit(p2, 'vertical');
+      const capBlockedAt4 = opened1 && opened3 && !opened4 && TL.splitView.getPanes().length === TL.splitView.getMaxPanes();
+
+      // 5) 关闭分屏回归单窗格，顶栏隐藏
+      TL.splitView.closeAllSplits();
+      const backToSinglePane = TL.splitView.getPanes().length === 1 && !TL.splitView.isSplit;
+      const singleHeaderHidden = Boolean(document.querySelector('.split-pane-header')?.hidden);
+      return {
+        initialDirty,
+        afterSplitDirty,
+        paneCountAfter2,
+        samePageCount,
+        bothSyncedTitle,
+        verticalDirOk,
+        capBlockedAt4,
+        backToSinglePane,
+        singleHeaderHidden,
+      };
+    `);
+
+    assert.strictEqual(res.initialDirty, false);
+    assert.strictEqual(res.afterSplitDirty, false, '打开分屏属纯 ViewState，不得标脏项目');
+    assert.strictEqual(res.paneCountAfter2, 2);
+    assert.strictEqual(res.samePageCount, 2, '应支持同页多窗格对照');
+    assert.strictEqual(res.bothSyncedTitle, true, '同页双窗格应实时同步节点修改');
+    assert.strictEqual(res.verticalDirOk, true, '应支持上下分屏且各窗格独立显示不同页面');
+    assert.strictEqual(res.capBlockedAt4, true, '超过屏幕默认分屏上限时应阻止继续分屏');
+    assert.strictEqual(res.backToSinglePane, true);
+    assert.strictEqual(res.singleHeaderHidden, true, '单窗格模式下应隐藏分屏头保持界面干净');
+  });
+
+  await suite.check('新窗口打开：同源 about:blank 子窗口实时同步编辑、共享撤销栈并受窗口数量上限约束', async () => {
+    const res = await page.evaluate<{
+      openedCount: number;
+      childHasNode: boolean;
+      realtimeSynced: boolean;
+      sharedUndoWorks: boolean;
+      capEnforced: boolean;
+      closedCount: number;
+    }>(`
+      TL.multiWindow.closeAll();
+      TL.store.reset();
+      const p1 = TL.store.activePage().id;
+      const ax1 = TL.store.activePage().axes[0].id;
+      const n1 = TL.store.addNodeToAxis(ax1);
+      TL.store.setField(n1, 'title', '主窗初始节点');
+      TL.store.markSaved('file');
+
+      const w1 = TL.multiWindow.openPageWindow(p1);
+      const childHasNode = Boolean(
+        w1 && Array.from(w1.win.document.querySelectorAll('.node-title')).some((el) => el.textContent === '主窗初始节点')
+      );
+
+      // 在主窗口修改 -> 子窗口实时同步
+      TL.store.setField(n1, 'title', '跨窗口同步文本');
+      const realtimeSynced = Boolean(
+        w1 && Array.from(w1.win.document.querySelectorAll('.node-title')).some((el) => el.textContent === '跨窗口同步文本')
+      );
+
+      // 在子窗口触发 Ctrl+Z 撤销 -> 共享撤销栈回退到「主窗初始节点」
+      if (w1) {
+        w1.win.dispatchEvent(new w1.win.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      }
+      const sharedUndoWorks = TL.store.findNode(n1)?.title === '主窗初始节点';
+
+      // 验证多窗口数量上限（含主窗口共 getMaxWindows() 个）
+      const maxTotal = TL.multiWindow.getMaxWindows();
+      let capEnforced = false;
+      for (let i = 0; i < maxTotal + 2; i++) {
+        const next = TL.multiWindow.openPageWindow(p1);
+        if (!next) {
+          capEnforced = TL.multiWindow.count === maxTotal - 1;
+          break;
+        }
+      }
+      const openedCount = TL.multiWindow.count;
+      TL.multiWindow.closeAll();
+      const closedCount = TL.multiWindow.count;
+
+      return { openedCount, childHasNode, realtimeSynced, sharedUndoWorks, capEnforced, closedCount };
+    `);
+
+    assert.strictEqual(res.childHasNode, true, '新窗口应渲染目标页面节点');
+    assert.strictEqual(res.realtimeSynced, true, '主窗口编辑应实时同步到新窗口');
+    assert.strictEqual(res.sharedUndoWorks, true, '子窗口 Ctrl+Z 应与主窗口共享同一撤销栈');
+    assert.strictEqual(res.capEnforced, true, '新窗口数量应受屏幕分辨率默认上限保护');
+    assert.ok(res.openedCount >= 1);
+    assert.strictEqual(res.closedCount, 0);
+  });
+}
+
 async function main(): Promise<void> {
   const suite = createSuite('e2e-canvas');
   const browser = await launch();
@@ -2521,6 +2662,7 @@ async function main(): Promise<void> {
     await suite.section('alt', () => runAltSection(suite, page, ui));
     await suite.section('zoom', () => runZoomSection(suite, page));
     await suite.section('unfiled', () => runUnfiledSection(suite, page));
+    await suite.section('split-window', () => runSplitWindowSection(suite, page));
 
     await suite.check('全程零控制台错误与未捕获异常', () => {
       assert.strictEqual(page.errors.length, 0, `发现异常：${page.errors.join(' | ')}`);

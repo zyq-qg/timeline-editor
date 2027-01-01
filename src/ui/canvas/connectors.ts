@@ -605,7 +605,8 @@ export function createConnectors(
     const rawScale = getScale();
     const scale = rawScale > 0 ? rawScale : 1;
 
-    const frag = document.createDocumentFragment();
+    const ownerDoc = canvasEl.ownerDocument;
+    const frag = ownerDoc.createDocumentFragment();
     const axes = host.querySelectorAll<HTMLElement>('.axis');
     for (let i = 0; i < axes.length; i++) {
       const axisEl = axes[i]!;
@@ -645,9 +646,11 @@ export function createConnectors(
     draw();
   }
 
-  window.addEventListener('resize', schedule);
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready
+  const ownerDoc = canvasEl.ownerDocument;
+  const ownerWin = ownerDoc.defaultView ?? window;
+  ownerWin.addEventListener('resize', schedule);
+  if (ownerDoc.fonts && ownerDoc.fonts.ready) {
+    ownerDoc.fonts.ready
       .then(() => {
         if (!destroyed) schedule();
       })
@@ -667,7 +670,7 @@ export function createConnectors(
       observer.disconnect();
       observer = null;
     }
-    window.removeEventListener('resize', schedule);
+    ownerWin.removeEventListener('resize', schedule);
     canvasEl.removeEventListener('load', schedule, true);
   }
 

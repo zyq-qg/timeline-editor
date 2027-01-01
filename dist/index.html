@@ -208,6 +208,18 @@
       <span class="popover-label">画布背景点阵</span>
       <span class="popover-check" id="canvas-grid-check-mark" aria-hidden="true">✓</span>
     </button>
+    <div class="popover-sep" role="separator"></div>
+    <div class="popover-section">
+      <span class="popover-section-label">分屏与多窗口</span>
+      <span class="seg seg-full" role="group" aria-label="分屏操作">
+        <button class="seg-btn" type="button" id="btn-split-right" title="在右侧分屏打开当前页（Ctrl+\）">右侧分屏</button>
+        <button class="seg-btn" type="button" id="btn-split-down" title="在下方分屏打开当前页">下方分屏</button>
+        <button class="seg-btn" type="button" id="btn-split-close" title="关闭多余分屏恢复单窗格" disabled>单窗格</button>
+      </span>
+    </div>
+    <button class="popover-item" type="button" id="btn-open-new-window" title="在独立新窗口中同步浏览并编辑当前页">
+      <span class="popover-label">在新窗口打开当前页…</span>
+    </button>
   </div>
 
   <div class="topbar-popover popover-favorites" id="favorites-popover" role="dialog" aria-label="已收藏的时间轴" hidden></div>
@@ -223,7 +235,11 @@
   <main class="workspace" id="workspace">
     <div class="mobile-drawer-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
     <div class="workspace-center" id="workspace-center">
-      <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
+      <div class="split-stage split-dir-horizontal" id="split-stage">
+        <div class="split-pane is-active" data-pane-id="primary">
+          <section class="canvas" id="canvas" role="tree" aria-label="时间轴画布" tabindex="0"></section>
+        </div>
+      </div>
       <div class="unfiled-resizer dock-resizer dock-resizer-bottom" id="unfiled-resizer" role="separator" aria-orientation="horizontal" aria-label="调节自由画板高度" tabindex="0">
         <button class="dock-collapse-btn unfiled-collapse-btn" id="btn-unfiled-toggle" type="button" title="展开自由画板" aria-label="展开自由画板">
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5L5 6.5L8 3.5"/></svg>

@@ -3216,6 +3216,123 @@ body.has-modal .toast.toast-has-action {
 .data-merge-radios { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .data-merge-radio-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); cursor: pointer; }
 .data-merge-status { min-height: 18px; font-size: 12.5px; color: var(--danger); }
+
+/* ---------------- 分屏视图（Split View）与多窗口 ---------------- */
+.split-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  position: relative;
+}
+.split-stage.split-dir-vertical {
+  flex-direction: column;
+}
+.split-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+.split-stage.is-split > .split-pane {
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.split-stage.is-split > .split-pane.is-active {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.split-pane-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.split-pane-header[hidden] {
+  display: none;
+}
+.split-pane.is-active > .split-pane-header {
+  background: var(--surface);
+  border-bottom-color: var(--accent-soft, var(--line-strong));
+}
+.split-pane-select {
+  min-width: 110px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.split-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.split-pane-btn {
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+.split-pane-close {
+  padding: 2px 7px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+.split-resizer {
+  flex: none;
+  background: var(--line);
+  position: relative;
+  z-index: 4;
+  transition: background 0.12s ease;
+}
+.split-stage.split-dir-horizontal > .split-resizer {
+  width: 5px;
+  cursor: col-resize;
+}
+.split-stage.split-dir-vertical > .split-resizer {
+  height: 5px;
+  cursor: row-resize;
+}
+.split-resizer:hover,
+.split-resizer.is-dragging {
+  background: var(--accent);
+}
+.popout-body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--canvas-bg, var(--bg));
+  color: var(--text);
+}
+.popout-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.popout-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .settings-lead { margin: 0; }
 .shortcut-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 8px 0 6px; }
 .shortcut-group-title { margin: 0; font-size: 14px; }

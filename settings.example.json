@@ -18,6 +18,7 @@
     "edit.copy": "Ctrl+C",
     "edit.cut": "Ctrl+X",
     "edit.duplicate": "Ctrl+D",
+    "view.splitRight": "Ctrl+\\",
     "help.open": "Ctrl+H",
     "node.addAfter": "Enter",
     "node.addChild": "Tab",
@@ -71,6 +72,8 @@
     "assetThresholdMb": 50,
     "authPromptPolicy": "ondemand",
     "appearance": "light",
-    "canvasGrid": false
+    "canvasGrid": false,
+    "splitMaxPanes": 0,
+    "multiWindowMaxCount": 0
   }
 }

@@ -903,6 +903,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     }
     fonts.applyTypographyCssVars(settings);
     void fonts.refresh(settings);
+    controller.multiWindow.syncAppearance();
     controller.topbarStatus.syncShortcutTitles();
     controller.topbarStatus.render();
     helpModal.refreshShortcuts();
@@ -928,6 +929,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     onTypographyApplied: () => {
       controller.canvasView.zoom.syncSizer();
       controller.canvasView.connectors.schedule();
+      controller.multiWindow.syncAppearance();
     },
     onChange: () => {
       if (print.isOpen) {
@@ -1047,6 +1049,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     getAutoSaveEnabled: () => isAutoSaveOn(),
     getHasAutoDraft: () =>
       isAutoSaveOn() && !hasSavedTarget() && drafts.hasAutoDraft,
+    getSplitMaxPanes: () => workspace.getSettings().preferences.splitMaxPanes ?? 0,
+    getMultiWindowMaxCount: () => workspace.getSettings().preferences.multiWindowMaxCount ?? 0,
     getShortcuts: () => workspace.getSettings().shortcuts,
     isOverlayOpen: () => player.isOpen || helpModal.isOpen,
     isPrintOpen: () => print.isOpen,
@@ -1159,6 +1163,15 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       }
       fonts.init();
       await fonts.ready();
+      // 支持通过 URL ?page=<pageId> 定位初始页面（局域网新标签页独立打开）
+      try {
+        const reqPage = new URLSearchParams(window.location.search).get('page');
+        if (reqPage && store.findPage(reqPage)) {
+          store.setActivePage(reqPage);
+        }
+      } catch {
+        /* 忽略非法 URL */
+      }
       workspace.syncBanner();
       controller.topbarStatus.syncShortcutTitles();
       controller.topbarStatus.render();

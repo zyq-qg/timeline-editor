@@ -18,6 +18,10 @@ export interface ContextMenusDeps {
   requestImportMedia(nodeId: string, acceptKind?: 'image' | 'av' | 'all'): void;
   renameAxis(axisId: string): void;
   renamePage(pageId: string): void;
+  openSplitRight?(pageId: string): void;
+  openSplitDown?(pageId: string): void;
+  openInNewWindow?(pageId: string): void;
+  openInNewTabLan?(pageId: string): void;
   saveNodeToKnowledge?(nodeId: string): void;
   createUnfiledCommentFromSelection?(): void;
   findCommentContainingNode?(nodeId: string): { comment: { id: string; title: string } } | null;
@@ -255,6 +259,28 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
     const onlyOnePage = store.project.pages.length <= 1;
 
     const items: MenuItem[] = [
+      {
+        label: '在右侧分屏打开',
+        hint: 'Ctrl+\\',
+        onClick: () => deps.openSplitRight?.(pageId),
+      },
+      {
+        label: '在下方分屏打开',
+        onClick: () => deps.openSplitDown?.(pageId),
+      },
+      {
+        label: '在新窗口打开',
+        onClick: () => deps.openInNewWindow?.(pageId),
+      },
+      ...(deps.openInNewTabLan
+        ? [
+            {
+              label: '在新标签页独立打开',
+              onClick: () => deps.openInNewTabLan?.(pageId),
+            } as MenuItem,
+          ]
+        : []),
+      { separator: true },
       {
         label: '重命名页面',
         onClick: () => deps.renamePage(pageId),

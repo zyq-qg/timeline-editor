@@ -53,6 +53,9 @@ export function attachCanvasPanAndMarquee(
     store.selectMany(ids);
   }
 
+  const ownerDoc = canvasEl.ownerDocument;
+  const ownerWin = ownerDoc.defaultView ?? window;
+
   function updateMarquee(clientX: number, clientY: number): void {
     const left = Math.min(startClientX, clientX);
     const top = Math.min(startClientY, clientY);
@@ -61,7 +64,7 @@ export function attachCanvasPanAndMarquee(
 
     if (!marqueeBox) {
       marqueeBox = h('div', { class: 'canvas-marquee', 'aria-hidden': 'true' }) as HTMLDivElement;
-      document.body.appendChild(marqueeBox);
+      ownerDoc.body.appendChild(marqueeBox);
     }
     marqueeBox.style.left = `${Math.round(left)}px`;
     marqueeBox.style.top = `${Math.round(top)}px`;
@@ -87,11 +90,11 @@ export function attachCanvasPanAndMarquee(
   function onKeyDown(ev: KeyboardEvent): void {
     if (ev.code !== 'Space' || ev.repeat) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-    if (isEditableElement(ev.target) || isEditableElement(document.activeElement)) return;
+    if (isEditableElement(ev.target) || isEditableElement(ownerDoc.activeElement)) return;
     if (
-      document.body.classList.contains('has-modal') ||
-      document.body.classList.contains('help-open') ||
-      Boolean(document.querySelector('.menu, .search-overlay'))
+      ownerDoc.body.classList.contains('has-modal') ||
+      ownerDoc.body.classList.contains('help-open') ||
+      Boolean(ownerDoc.querySelector('.menu, .search-overlay'))
     ) {
       return;
     }
@@ -198,26 +201,26 @@ export function attachCanvasPanAndMarquee(
     marqueeActive = false;
   }
 
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', onWindowBlur);
+  ownerWin.addEventListener('keydown', onKeyDown);
+  ownerWin.addEventListener('keyup', onKeyUp);
+  ownerWin.addEventListener('blur', onWindowBlur);
   canvasEl.addEventListener('pointerdown', onPointerDown);
-  window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerup', finishPointer);
-  window.addEventListener('pointercancel', finishPointer);
+  ownerWin.addEventListener('pointermove', onPointerMove);
+  ownerWin.addEventListener('pointerup', finishPointer);
+  ownerWin.addEventListener('pointercancel', finishPointer);
 
   return {
     get recentlyDragged(): boolean {
       return Date.now() - lastDragEndAt < 180;
     },
     destroy(): void {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onWindowBlur);
+      ownerWin.removeEventListener('keydown', onKeyDown);
+      ownerWin.removeEventListener('keyup', onKeyUp);
+      ownerWin.removeEventListener('blur', onWindowBlur);
       canvasEl.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finishPointer);
-      window.removeEventListener('pointercancel', finishPointer);
+      ownerWin.removeEventListener('pointermove', onPointerMove);
+      ownerWin.removeEventListener('pointerup', finishPointer);
+      ownerWin.removeEventListener('pointercancel', finishPointer);
       canvasEl.classList.remove('is-pan-ready', 'is-panning');
       removeMarqueeBox();
     },

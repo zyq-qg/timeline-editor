@@ -14,7 +14,7 @@
 | `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts)、[unit/unit-unfiled-snap.test.ts](unit/unit-unfiled-snap.test.ts)、[unit/unit-knowledge.test.ts](unit/unit-knowledge.test.ts)、[unit/unit-qr-ws.test.ts](unit/unit-qr-ws.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 6 轴对齐 / 知识库 / QR 与 WS 编解码 / 三方合并 / 设置与快捷键 / 元信息清单守护 | 不支持（纯 `node --test`） |
 | `unit-markdown` | Node 单元 | [unit/unit-markdown.test.ts](unit/unit-markdown.test.ts) | Markdown 双向映射、转义与断链预检 | 不支持（纯 `node --test`） |
 | `unit-platform` | Node 单元 | [unit/unit-platform.test.ts](unit/unit-platform.test.ts) | 项目注册表 / fsio 句柄与并发安全 / 草稿备份与删除 / 服务端 Range、鉴权、Host 安全与保存广播 | 不支持（纯 `node --test`） |
-| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与游离节点工作区 | `layout`, `connectors`, `alt`, `zoom`, `unfiled` |
+| `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放、游离节点工作区与分屏/多窗口 | `layout`, `connectors`, `alt`, `zoom`, `unfiled`, `split-window` |
 | `e2e-editing` | 浏览器 E2E | [e2e/e2e-editing.ts](e2e/e2e-editing.ts) | 节点 CRUD、就地改名、多选、五级粘贴、分级删除、标签与菜单 | `crud`, `rename`, `multiselect`, `paste`, `delete`, `tabs-menus` |
 | `e2e-dnd` | 浏览器 E2E | [e2e/e2e-dnd.ts](e2e/e2e-dnd.ts) | 节点与时间轴拖拽排序、触屏长按拖拽、防环与边缘自动滚动 | `sort`, `autoscroll` |
 | `e2e-panel-focus` | 浏览器 E2E | [e2e/e2e-panel-focus.ts](e2e/e2e-panel-focus.ts) | 四态属性面板、单卡局部重绘、焦点保持与折叠输入浮标 | `panel`, `repaint`, `focus`, `hint`, `perf` |
@@ -24,7 +24,7 @@
 | `e2e-drafts-merge` | 浏览器 E2E | [e2e/e2e-drafts-merge.ts](e2e/e2e-drafts-merge.ts) | 双态草稿、启动恢复、三方冲突合并、写回备份与安全边界 | `lifecycle`, `list`, `startup`, `merge`, `backup`, `p1-safety` |
 | `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入、往返还原与真实 UI 流程 | `export`, `precheck`, `import`, `roundtrip`, `ui-flow` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | 打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出 | `print`, `png` |
-| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、四档素材策略、28 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
+| `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、四档素材策略、29 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
 | `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权与免口令、Range 206 流式媒体、双端实时同步、二维码弹窗、服务端保存、CLI md2png/md2pdf 导出与知识库/切换保护） | `auth-and-range`, `realtime-sync`, `cli-export`, `knowledge-and-conflicts` |
 | `stress` | 压力测试 | [e2e/stress.ts](e2e/stress.ts) | 1500 步随机操作 / 3000 层深树 / 2000 节点 <16ms 局部重绘 | `fuzz`, `limits`, `perf` |
 
