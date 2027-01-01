@@ -88,7 +88,7 @@ node tests/run-all.ts
 | 修改的源文件 | 必跑最小测试集 | 可选补充 E2E（涉及交互闭环时） |
 |---|---|---|
 | `src/core/constants.ts`, `src/core/index.ts` | `unit-core` | 视具体修改常量加跑对应 E2E |
-| `src/core/utils/id.ts`, `format.ts`, `color.ts`, `bus.ts` | `unit-core` | 改配色/格式化可加 `e2e-canvas --section=layout` |
+| `src/core/utils/id.ts`, `format.ts`, `hash.ts`, `color.ts`, `bus.ts` | `unit-core` | 改配色/格式化可加 `e2e-canvas --section=layout` |
 | `src/core/model/types.ts`, `tree.ts`, `schema.ts` | `unit-core` | 改校验/树结构建议加 `e2e-io --section=safety` |
 | `src/core/ops/nodes.ts`, `pages-axes.ts`, `clipboard.ts` | `unit-core` | `e2e-editing --section=crud,multiselect,delete` |
 | `src/core/ops/links-assets.ts` | `unit-core` | `e2e-media-links --section=import,links` |
@@ -108,6 +108,7 @@ node tests/run-all.ts
 |---|---|
 | `src/platform/fsio.ts` | `unit-platform` + `e2e-io`（`--section=folder,registry,safety`） |
 | `src/platform/project-registry.ts` | `unit-platform` + `e2e-io`（`--section=registry`） |
+| `src/platform/data-dir-merge.ts` | `unit-platform` + `e2e-settings-help --section=workspace` |
 | `src/platform/asset-handle-db.ts` | `e2e-media-links --section=import` + `e2e-io` |
 | `src/platform/draft-db.ts` | `unit-platform` + `e2e-drafts-merge --section=lifecycle,list,backup` |
 | `src/platform/knowledge-fs.ts` | `unit-core` + `e2e-canvas --section=unfiled` |
@@ -125,6 +126,7 @@ node tests/run-all.ts
 | `src/ui/shell/panel-resizer.ts` | `e2e-panel-focus --section=panel` |
 | `src/ui/shell/unfiled-resizer.ts` | `e2e-canvas --section=unfiled` |
 | `src/ui/shell/tabs.ts` | `e2e-editing --section=tabs-menus` |
+| `src/ui/shell/split-view.ts`, `multi-window.ts` | `e2e-canvas --section=split-window` + `e2e-editing --section=tabs-menus` |
 | `src/ui/shell/toast.ts`, `dialog.ts` | `e2e-editing --section=delete,tabs-menus` |
 | `src/ui/shell/menu.ts` | `e2e-editing --section=tabs-menus` |
 | `src/ui/shell/search-modal.ts` | `e2e-a11y-search --section=scope,search` |
@@ -172,7 +174,7 @@ node tests/run-all.ts
 | `src/ui/features/markdown/markdown-ui.ts` | `e2e-markdown`（`--section=export,precheck,import,roundtrip,ui-flow`） |
 | `src/ui/features/print/print-view.ts` | `e2e-print-png --section=print` |
 | `src/ui/features/print/png-canvas.ts` | `e2e-print-png --section=png` + `e2e-settings-help --section=fonts` |
-| `src/ui/features/settings/workspace.ts` | `e2e-settings-help --section=workspace` |
+| `src/ui/features/settings/workspace.ts`, `data-dir-merge-modal.ts` | `e2e-settings-help --section=workspace` |
 | `src/ui/features/settings/fonts-runtime.ts` | `e2e-settings-help --section=fonts` + `e2e-print-png --section=png` |
 | `src/ui/features/settings/settings-modal.ts` | `e2e-settings-help --section=general,shortcuts,fonts` |
 | `src/ui/features/settings/help-modal.ts` | `e2e-settings-help --section=help` |

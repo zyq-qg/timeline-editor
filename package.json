@@ -1,6 +1,6 @@
 {
   "name": "timeline-editor",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "private": true,
   "description": "多时间轴图文故事板编排工具（离线单页 + 局域网扫码协作 + timeline CLI）",
   "type": "module",
