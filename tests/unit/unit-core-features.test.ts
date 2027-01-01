@@ -1,6 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GLOBAL_UNFILED_ID } from '../../src/core/constants.ts';
 import { createStore } from '../../src/core/store/store.ts';
+import { safeFileName } from '../../src/core/utils/format.ts';
+import { safeMdName } from '../../src/core/markdown/slug.ts';
 import { excerpt, keywords, searchNodes } from '../../src/core/search/search.ts';
 import {
   applyParsedOutlineToStore,
@@ -33,7 +39,7 @@ import {
   serializeAppSettings,
 } from '../../src/core/settings/settings.ts';
 
-describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与设置校验 (R-03.5, R-07.4, R-13.1~13.3)', () => {
+describe('unit-core (part 2): 搜索、粘贴五级分流、快捷键与设置校验 (R-03.5, R-07.4, R-13.1~13.3)', () => {
   it('searchNodes：多关键词跨字段 AND、当前页优先、字段权重排序与上下文摘要', () => {
     const s = createStore();
     const p1 = s.activePage().id;
@@ -397,5 +403,127 @@ describe('unit-core (part 2): 搜索、粘贴五级分流、27 项快捷键与�
     assert.equal(s.viewState.theme, 'forest');
     assert.equal(s.setView('fishbone'), true);
     assert.equal(s.viewState.view, 'fishbone');
+  });
+
+  it('Windows 保留文件名、快捷键失效别名释放、非法大纲深度与 final-sigma 搜索摘要边界', () => {
+    const reservedRe = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+    assert.ok(!reservedRe.test(safeFileName('CON')));
+    assert.ok(!reservedRe.test(safeFileName('CON.txt')));
+    assert.ok(!reservedRe.test(safeMdName('CON.txt')));
+    assert.equal(safeMdName('CON'), '_CON');
+
+    const bindings = { ...defaultShortcutBindings(), 'edit.redo': 'Ctrl+Shift+R' };
+    assert.equal(validateShortcutBinding('canvas.focus', 'Ctrl+Shift+Z', bindings).ok, true);
+
+    // 非有限 depth 应归一化或原子回滚，不得抛 RangeError 且不得残留半截节点
+    const s = createStore();
+    const beforeCount = Object.keys(s.content.nodes).length;
+    let thrown: unknown = null;
+    try {
+      applyParsedOutlineToStore(s, null, [
+        { depth: 0, title: '第一行' },
+        { depth: Number.NaN, title: '坏行' },
+      ]);
+    } catch (err) {
+      thrown = err;
+    }
+    if (thrown !== null) {
+      assert.ok(!(thrown instanceof RangeError));
+      assert.equal(Object.keys(s.content.nodes).length, beforeCount);
+    }
+
+    // 搜索摘要与整串小写命中一致（Greek final sigma）
+    const text = 'A'.repeat(80) + ' ΟΣ';
+    const words = keywords('ος');
+    assert.deepEqual(words, ['ος']);
+    assert.ok(text.toLowerCase().includes('ος'));
+    const snippet = excerpt(text, words);
+    assert.ok(snippet.toLowerCase().includes('ος'));
+
+    // 全局自由画板选择与容器查询基础行为
+    const g = s.addGlobalUnfiled({ x: 10, y: 10 })!;
+    s.select(g);
+    assert.equal(s.containerList(GLOBAL_UNFILED_ID)?.includes(g), true);
+  });
+
+  it('静态契约与防漂移清单：CSS/打印接线、settings.example、版本号与 TESTING/run-all 元信息同步', () => {
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const readRepo = (rel: string): string => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+
+    // 1. UI-CSS 接线契约
+    const appCss = readRepo('src/styles/app.css');
+    const dialogTs = readRepo('src/ui/shell/dialog.ts');
+    if (appCss.includes('.dialog-box')) {
+      assert.ok(dialogTs.includes('dialog-box'), 'app.css 存在 .dialog-box 死规则');
+    }
+    const mergeTs = readRepo('src/ui/features/drafts/draft-merge-modal.ts');
+    const openIdx = mergeTs.indexOf("title: '本地项目与草稿不一致'");
+    assert.ok(openIdx >= 0);
+    const snippet = mergeTs.slice(Math.max(0, openIdx - 400), openIdx + 600);
+    if (appCss.includes('.dialog-merge')) {
+      assert.ok(snippet.includes('dialog-merge'), '合并弹窗未挂载 .dialog-merge 类');
+    }
+    const printCss = readRepo('src/styles/print.css');
+    const mediaIdx = printCss.indexOf('@media print');
+    assert.ok(mediaIdx >= 0);
+    const printSection = printCss.slice(mediaIdx);
+    for (const sel of ['.mobile-dock', '.workspace-banner', '.help-overlay', '.search-overlay']) {
+      assert.ok(printSection.includes(sel), `@media print 缺少隐藏选择器 ${sel}`);
+    }
+
+    // 2. settings.example.json 与 defaultAppSettings() 严格一致
+    const exampleSettings = JSON.parse(readRepo('settings.example.json')) as unknown;
+    assert.deepEqual(exampleSettings, defaultAppSettings(), 'settings.example.json 与 defaultAppSettings() 漂移');
+
+    // 3. package.json 与 package-lock.json 版本号一致 & 快捷键定义完整
+    const pkg = JSON.parse(readRepo('package.json')) as { version: string };
+    const lock = JSON.parse(readRepo('package-lock.json')) as {
+      version?: string;
+      packages?: Record<string, { version?: string }>;
+    };
+    assert.equal(lock.version, pkg.version, 'package-lock.json 顶层 version 与 package.json 不一致');
+    assert.equal(lock.packages?.['']?.version, pkg.version, 'package-lock.json packages[""].version 与 package.json 不一致');
+    const defBindings = defaultShortcutBindings();
+    for (const action of SHORTCUT_ACTIONS) {
+      assert.equal(defBindings[action.id], action.defaultKey);
+    }
+
+    // 4. tests/unit/*.test.ts 文件集 === tests/run-all.ts unit 套件注册并集
+    const unitFilesOnDisk = fs
+      .readdirSync(path.join(repoRoot, 'tests/unit'))
+      .filter((f) => f.endsWith('.test.ts'))
+      .map((f) => `tests/unit/${f}`)
+      .sort();
+    const runAllSrc = readRepo('tests/run-all.ts');
+    const unitFilesInRunAll = [...runAllSrc.matchAll(/'(tests\/unit\/[^']+\.test\.ts)'/g)]
+      .map((m) => m[1]!)
+      .sort();
+    assert.deepEqual(unitFilesOnDisk, unitFilesInRunAll, 'tests/unit 文件集与 run-all.ts 注册列表不一致');
+
+    // 5. TESTING.md 套件数与 E2E --section 节名和实际源码 suite.section(...) 一致
+    const suiteIds = [...runAllSrc.matchAll(/id:\s*'([^']+)'/g)].map((m) => m[1]!);
+    const testingMd = readRepo('tests/TESTING.md');
+    assert.ok(
+      testingMd.includes(`全部 ${suiteIds.length} 个测试套件一览表`),
+      `TESTING.md 标题套件数应为 ${suiteIds.length}`,
+    );
+
+    const e2eSections = new Map<string, Set<string>>();
+    const suiteFileMatches = [
+      ...runAllSrc.matchAll(/id:\s*'([^']+)'[\s\S]*?files:\s*\[\s*'([^']+)'/g),
+    ];
+    for (const [, id, relFile] of suiteFileMatches) {
+      if (!id || !relFile || !relFile.startsWith('tests/e2e/')) continue;
+      const src = readRepo(relFile);
+      const secs = new Set([...src.matchAll(/suite\.section\(\s*'([^']+)'/g)].map((m) => m[1]!));
+      e2eSections.set(id, secs);
+    }
+    for (const [, suiteId, secList] of testingMd.matchAll(/`(e2e-[a-z-]+|stress)\s+--section=([a-z0-9,-]+)`/g)) {
+      const valid = e2eSections.get(suiteId!);
+      assert.ok(valid, `TESTING.md 引用了未知套件 ${suiteId}`);
+      for (const sec of secList!.split(',').map((s) => s.trim()).filter(Boolean)) {
+        assert.ok(valid!.has(sec), `TESTING.md 引用了 ${suiteId} 中不存在的节 --section=${sec}`);
+      }
+    }
   });
 });

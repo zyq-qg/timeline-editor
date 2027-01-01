@@ -107,9 +107,10 @@ async function resetApp(page: CdpPage): Promise<void> {
 }
 
 const suite = createSuite('e2e-markdown');
-const browser = await launch({});
+let browser: Awaited<ReturnType<typeof launch>> | null = null;
 
 try {
+  browser = await launch({});
   const page = await browser.newPage(DIST_INDEX_URL);
   const hlp = attachBrowser(browser, page);
   await waitReady(page);
@@ -260,10 +261,211 @@ try {
     });
   });
 
+  await suite.section('ui-flow', async () => {
+    const UI_HELPERS = `
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      async function waitForCond(fn, label, timeoutMs = 6000) {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+          const v = fn();
+          if (v) return v;
+          await sleep(50);
+        }
+        throw new Error('等待超时：' + label);
+      }
+      function topOverlay() {
+        const list = Array.from(document.querySelectorAll('.overlay'));
+        return list.length ? list[list.length - 1] : null;
+      }
+      async function clickTopDialogButton(text) {
+        await waitForCond(() => {
+          const ov = topOverlay();
+          if (!ov) return false;
+          return Array.from(ov.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === text && !b.disabled);
+        }, '弹窗按钮 ' + text);
+        const ov = topOverlay();
+        const btn = Array.from(ov.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === text && !b.disabled);
+        btn.click();
+        await sleep(80);
+      }
+      function installMemoryDirPicker() {
+        window.__picked = { files: {}, pickerCalls: 0 };
+        const makeDir = (name, prefix) => ({
+          name, kind: 'directory',
+          async queryPermission() { return 'granted'; },
+          async requestPermission() { return 'granted'; },
+          async getDirectoryHandle(n) {
+            const full = prefix ? prefix + '/' + n : n;
+            return makeDir(n, full);
+          },
+          async getFileHandle(n) {
+            const full = prefix ? prefix + '/' + n : n;
+            return {
+              name: n, kind: 'file',
+              async createWritable() {
+                const chunks = [];
+                return {
+                  async write(d) { chunks.push(d instanceof Uint8Array ? d : new Uint8Array(d)); },
+                  async close() {
+                    let len = 0; for (const c of chunks) len += c.byteLength;
+                    const all = new Uint8Array(len); let off = 0;
+                    for (const c of chunks) { all.set(c, off); off += c.byteLength; }
+                    window.__picked.files[full] = { size: all.byteLength };
+                  }
+                };
+              }
+            };
+          }
+        });
+        window.showDirectoryPicker = async () => { window.__picked.pickerCalls++; return makeDir('内存导出目录', ''); };
+      }
+    `;
+
+    await suite.check('真实点击 UI 导出含媒体单轴到内存目录，写出 .md 与 assets/ 且 toast 提示已导出', async () => {
+      await resetApp(page);
+      const res = await page.evaluate<{ files: string[]; toastText: string }>(`
+        ${UI_HELPERS}
+        TL.store.setProjectTitle('UI导出项目');
+        const axId = TL.store.activePage().axes[0].id;
+        const nodeId = TL.store.addNodeToAxis(axId);
+        TL.store.setField(nodeId, 'title', '含图节点');
+        const png = new Uint8Array(${JSON.stringify(pngBytes)});
+        const a = TL.store.addAsset({ name: 'tiny.png', mime: 'image/png', mode: 'embed', size: png.length }, nodeId);
+        TL.assets.adopt(a.id, png, 'image/png');
+        installMemoryDirPicker();
+
+        document.getElementById('btn-file-menu').click();
+        await sleep(60);
+        document.getElementById('btn-markdown').click();
+        await waitForCond(() => topOverlay(), 'Markdown 入口弹窗');
+        await clickTopDialogButton('导出 Markdown');
+        await waitForCond(() => document.querySelector('.md-tree'), '导出勾选树');
+        await clickTopDialogButton('下一步');
+
+        await waitForCond(() => {
+          const ks = Object.keys(window.__picked.files);
+          const toast = document.querySelector('.toast-text')?.textContent || '';
+          return ks.some((f) => f.endsWith('.md')) && ks.some((f) => f.startsWith('assets/') || f.includes('/assets/')) && toast.includes('已导出');
+        }, '内存目录写出与已导出 toast', 10000);
+        const toastText = document.querySelector('.toast-text')?.textContent || '';
+        TL.controller.dialog.closeAll();
+        return { files: Object.keys(window.__picked.files), toastText };
+      `);
+      assert.ok(res.files.some((f) => f.endsWith('.md')));
+      assert.ok(res.files.some((f) => f.startsWith('assets/') || f.includes('/assets/')));
+      assert.ok(res.toastText.includes('已导出'));
+    });
+
+    await suite.check('入口弹窗不虚标 zip 支持且提供可见文件夹导入入口；无 picker 回退保留媒体且取消再勾回不误退单 md', async () => {
+      await resetApp(page);
+      const entryRes = await page.evaluate<{
+        hintText: string;
+        accepts: string[];
+        hasDirBtn: boolean;
+      }>(`
+        ${UI_HELPERS}
+        document.getElementById('btn-file-menu').click();
+        await sleep(60);
+        document.getElementById('btn-markdown').click();
+        await waitForCond(() => topOverlay(), 'Markdown 入口弹窗');
+        const ov = topOverlay();
+        const hintText = ov.querySelector('.dialog-hint')?.textContent || '';
+        const hasDirBtn = Array.from(ov.querySelectorAll('button')).some((b) => {
+          const t = b.textContent || '';
+          return t.includes('文件夹') || t.includes('目录导入');
+        });
+        window.__fileAccepts = [];
+        const origClick = HTMLInputElement.prototype.click;
+        HTMLInputElement.prototype.click = function () {
+          if (this.type === 'file') {
+            window.__fileAccepts.push(this.accept || '');
+            setTimeout(() => { this.dispatchEvent(new Event('change')); }, 0);
+          } else {
+            return origClick.call(this);
+          }
+        };
+        try {
+          await clickTopDialogButton('导入 Markdown');
+          await waitForCond(() => window.__fileAccepts.length > 0, '文件选择框触发');
+        } finally {
+          HTMLInputElement.prototype.click = origClick;
+          TL.controller.dialog.closeAll();
+        }
+        return { hintText, accepts: window.__fileAccepts, hasDirBtn };
+      `);
+      const claimsZip = entryRes.hintText.includes('zip');
+      const acceptsZip = entryRes.accepts.some((a) => a.toLowerCase().includes('.zip'));
+      assert.ok(!claimsZip || acceptsZip);
+      assert.strictEqual(entryRes.hasDirBtn, true);
+
+      // 无 showDirectoryPicker 回退不丢媒体
+      await resetApp(page);
+      const fbFiles = await page.evaluate<string[]>(`
+        ${UI_HELPERS}
+        const axId = TL.store.activePage().axes[0].id;
+        const nodeId = TL.store.addNodeToAxis(axId);
+        TL.store.setField(nodeId, 'title', '回退导出节点');
+        const png = new Uint8Array(${JSON.stringify(pngBytes)});
+        const a = TL.store.addAsset({ name: 'fallback.png', mime: 'image/png', mode: 'embed', size: png.length }, nodeId);
+        TL.assets.adopt(a.id, png, 'image/png');
+        const origPicker = window.showDirectoryPicker;
+        const origAnchorClick = HTMLAnchorElement.prototype.click;
+        const downloads = [];
+        window.showDirectoryPicker = undefined;
+        HTMLAnchorElement.prototype.click = function () {
+          downloads.push(this.download || '');
+        };
+        try {
+          document.getElementById('btn-file-menu').click();
+          await sleep(60);
+          document.getElementById('btn-markdown').click();
+          await waitForCond(() => topOverlay(), 'Markdown 入口弹窗');
+          await clickTopDialogButton('导出 Markdown');
+          await waitForCond(() => document.querySelector('.md-tree'), '导出勾选树');
+          await clickTopDialogButton('下一步');
+          await waitForCond(() => downloads.some((n) => /\\.png$/i.test(n)), '回退下载含图片', 8000);
+          await sleep(150);
+          return downloads;
+        } finally {
+          window.showDirectoryPicker = origPicker;
+          HTMLAnchorElement.prototype.click = origAnchorClick;
+          TL.controller.dialog.closeAll();
+        }
+      `);
+      assert.ok(fbFiles.some((n) => /\.png$/i.test(n)));
+
+      // 单轴取消再勾回后保持整页目录导出
+      await resetApp(page);
+      const recheckRes = await page.evaluate<{ visuallyChecked: boolean; pickerCalls: number }>(`
+        ${UI_HELPERS}
+        installMemoryDirPicker();
+        document.getElementById('btn-file-menu').click();
+        await sleep(60);
+        document.getElementById('btn-markdown').click();
+        await waitForCond(() => topOverlay(), 'Markdown 入口弹窗');
+        await clickTopDialogButton('导出 Markdown');
+        await waitForCond(() => document.querySelector('.md-tree'), '导出勾选树');
+        const axisInput = document.querySelector('.md-axis input[type="checkbox"]');
+        axisInput.click();
+        await sleep(50);
+        axisInput.click();
+        await sleep(50);
+        const pageCheckbox = document.querySelector('.md-page-title input[type="checkbox"]');
+        const visuallyChecked = Boolean(pageCheckbox?.checked);
+        await clickTopDialogButton('下一步');
+        await waitForCond(() => window.__picked.pickerCalls === 1, '整页目录选择器调用', 6000);
+        TL.controller.dialog.closeAll();
+        return { visuallyChecked, pickerCalls: window.__picked.pickerCalls };
+      `);
+      assert.strictEqual(recheckRes.visuallyChecked, true);
+      assert.strictEqual(recheckRes.pickerCalls, 1);
+    });
+  });
+
   await sleep(30);
   assert.strictEqual(page.errors.length, 0, `页面脚本报错：${page.errors.join(' | ')}`);
 } finally {
-  await browser.close();
+  await browser?.close();
 }
 
 suite.finish();

@@ -5,14 +5,15 @@
 
 ---
 
-## 1. 全部 15 个测试套件一览表
+## 1. 全部 16 个测试套件一览表
 
 下表与 [tests/run-all.ts](run-all.ts) 注册表及各 `tests/e2e/e2e-*.ts` 源码中 `suite.section(...)` 严格同步：
 
 | 套件 ID | 类型 | 脚本文件 | 覆盖功能域 | 支持的 `--section=` 节名 |
 |---|---|---|---|---|
-| `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts)、[unit/unit-unfiled-snap.test.ts](unit/unit-unfiled-snap.test.ts)、[unit/unit-knowledge.test.ts](unit/unit-knowledge.test.ts)、[unit/unit-qr-ws.test.ts](unit/unit-qr-ws.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 6 轴对齐 / 知识库 / QR 与 WS 编解码 / 三方合并 / 设置与快捷键 | 不支持（纯 `node --test`） |
+| `unit-core` | Node 单元 | [unit/unit-core-store.test.ts](unit/unit-core-store.test.ts)、[unit/unit-core-features.test.ts](unit/unit-core-features.test.ts)、[unit/unit-core-merge.test.ts](unit/unit-core-merge.test.ts)、[unit/unit-unfiled-snap.test.ts](unit/unit-unfiled-snap.test.ts)、[unit/unit-knowledge.test.ts](unit/unit-knowledge.test.ts)、[unit/unit-qr-ws.test.ts](unit/unit-qr-ws.test.ts) | 模型校验 / Store 撤销栈 / 搜索 / 粘贴 / 6 轴对齐 / 知识库 / QR 与 WS 编解码 / 三方合并 / 设置与快捷键 / 元信息清单守护 | 不支持（纯 `node --test`） |
 | `unit-markdown` | Node 单元 | [unit/unit-markdown.test.ts](unit/unit-markdown.test.ts) | Markdown 双向映射、转义与断链预检 | 不支持（纯 `node --test`） |
+| `unit-platform` | Node 单元 | [unit/unit-platform.test.ts](unit/unit-platform.test.ts) | 项目注册表 / fsio 句柄与并发安全 / 草稿备份与删除 / 服务端 Range、鉴权、Host 安全与保存广播 | 不支持（纯 `node --test`） |
 | `e2e-canvas` | 浏览器 E2E | [e2e/e2e-canvas.ts](e2e/e2e-canvas.ts) | 纵/横/鱼骨图三视图布局、连接线、Alt 加号、缩放与游离节点工作区 | `layout`, `connectors`, `alt`, `zoom`, `unfiled` |
 | `e2e-editing` | 浏览器 E2E | [e2e/e2e-editing.ts](e2e/e2e-editing.ts) | 节点 CRUD、就地改名、多选、五级粘贴、分级删除、标签与菜单 | `crud`, `rename`, `multiselect`, `paste`, `delete`, `tabs-menus` |
 | `e2e-dnd` | 浏览器 E2E | [e2e/e2e-dnd.ts](e2e/e2e-dnd.ts) | 节点与时间轴拖拽排序、触屏长按拖拽、防环与边缘自动滚动 | `sort`, `autoscroll` |
@@ -21,10 +22,10 @@
 | `e2e-media-links` | 浏览器 E2E | [e2e/e2e-media-links.ts](e2e/e2e-media-links.ts) | 媒体双模式导入与重关联、灯箱/音视频预览与四类链接 | `import`, `player`, `links` |
 | `e2e-io` | 浏览器 E2E | [e2e/e2e-io.ts](e2e/e2e-io.ts) | 文件夹项目打开/保存/另存为、注册表列表与安全边界 | `folder`, `registry`, `safety` |
 | `e2e-drafts-merge` | 浏览器 E2E | [e2e/e2e-drafts-merge.ts](e2e/e2e-drafts-merge.ts) | 双态草稿、启动恢复、三方冲突合并、写回备份与安全边界 | `lifecycle`, `list`, `startup`, `merge`, `backup`, `p1-safety` |
-| `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入与往返还原 | `export`, `precheck`, `import`, `roundtrip` |
+| `e2e-markdown` | 浏览器 E2E | [e2e/e2e-markdown.ts](e2e/e2e-markdown.ts) | Markdown 导出/预检/三级导入、往返还原与真实 UI 流程 | `export`, `precheck`, `import`, `roundtrip`, `ui-flow` |
 | `e2e-print-png` | 浏览器 E2E | [e2e/e2e-print-png.ts](e2e/e2e-print-png.ts) | 打印范围、A4 大纲/PDF 文字流与 Canvas 2D PNG 导出 | `print`, `png` |
 | `e2e-settings-help` | 浏览器 E2E | [e2e/e2e-settings-help.ts](e2e/e2e-settings-help.ts) | 工作空间绑定、通用偏好、四档素材策略、28 项快捷键、字体库与帮助页 | `workspace`, `shortcuts`, `fonts`, `help`, `general` |
-| `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权与免口令、Range 206 流式媒体、双端实时同步、二维码弹窗、服务端保存与 CLI md2png/md2pdf 导出） | `auth-and-range`, `realtime-sync`, `cli-export` |
+| `e2e-lan-collab` | 浏览器 E2E | [e2e/e2e-lan-collab.ts](e2e/e2e-lan-collab.ts) | Node 局域网协作（Token 鉴权与免口令、Range 206 流式媒体、双端实时同步、二维码弹窗、服务端保存、CLI md2png/md2pdf 导出与知识库/切换保护） | `auth-and-range`, `realtime-sync`, `cli-export`, `knowledge-and-conflicts` |
 | `stress` | 压力测试 | [e2e/stress.ts](e2e/stress.ts) | 1500 步随机操作 / 3000 层深树 / 2000 节点 <16ms 局部重绘 | `fuzz`, `limits`, `perf` |
 
 ---
@@ -38,7 +39,7 @@
    git diff --name-only
    git status --short
    ```
-2. **静态检查并重新打包**（凡改动 `src/` 后必须先重打 `dist/`，因为 `run-all.ts` 仅在 `dist/app.js` 不存在时自动构建，已有旧产物不会自动重编）：
+2. **静态检查并重新打包**（凡改动 `src/` 后必须执行 `typecheck` + `build`；通过 `run-all.ts` 运行浏览器套件时也会默认先执行 `node build.mjs` 确保 `dist/` 最新，可传 `--no-build` 跳过）：
    ```powershell
    npm run typecheck
    npm run build
@@ -54,7 +55,7 @@
 node tests/run-all.ts --list
 node tests/run-all.ts --stress --list
 
-# 仅跑纯 Node 单元测试（unit-core + unit-markdown）
+# 仅跑纯 Node 单元测试（unit-core + unit-markdown + unit-platform）
 npm run test:unit
 
 # 按套件精确运行
@@ -105,14 +106,14 @@ node tests/run-all.ts
 
 | 修改的源文件 | 必跑最小测试集 |
 |---|---|
-| `src/platform/fsio.ts` | `e2e-io`（`--section=folder,registry,safety`） |
-| `src/platform/project-registry.ts` | `e2e-io`（`--section=registry`） |
+| `src/platform/fsio.ts` | `unit-platform` + `e2e-io`（`--section=folder,registry,safety`） |
+| `src/platform/project-registry.ts` | `unit-platform` + `e2e-io`（`--section=registry`） |
 | `src/platform/asset-handle-db.ts` | `e2e-media-links --section=import` + `e2e-io` |
-| `src/platform/draft-db.ts` | `e2e-drafts-merge --section=lifecycle,list,backup` |
+| `src/platform/draft-db.ts` | `unit-platform` + `e2e-drafts-merge --section=lifecycle,list,backup` |
 | `src/platform/knowledge-fs.ts` | `unit-core` + `e2e-canvas --section=unfiled` |
 | `src/platform/workspace-db.ts` | `e2e-settings-help --section=workspace,fonts` |
 | `src/platform/lan-client.ts` | `e2e-lan-collab` |
-| `src/server/*`（`ws-server.ts`, `lan-server.ts`, `cli.ts`, `headless-export.ts`）与 `timeline.cmd` | `unit-core` + `e2e-lan-collab` |
+| `src/server/*`（`ws-server.ts`, `lan-server.ts`, `cli.ts`, `headless-export.ts`）与 `timeline.cmd` | `unit-core,unit-platform` + `e2e-lan-collab` |
 
 ### 3.3 外壳层（`src/ui/shell/*`、`src/ui/dom.ts`、`src/ui/types.ts`）
 
@@ -153,7 +154,7 @@ node tests/run-all.ts
 | 修改的源文件 | 必跑最小测试集 |
 |---|---|
 | `src/ui/controller/app-controller.ts` | `e2e-editing --section=delete,tabs-menus` + `e2e-panel-focus --section=repaint,focus` |
-| `src/ui/controller/asset-runtime.ts` | `e2e-media-links --section=import,player` + `e2e-io --section=handle` |
+| `src/ui/controller/asset-runtime.ts` | `e2e-media-links --section=import,player` + `e2e-io --section=folder,safety` |
 | `src/ui/controller/context-menus.ts` | `e2e-editing --section=tabs-menus` + `e2e-media-links --section=links` |
 | `src/ui/controller/keyboard-paste.ts` | `e2e-editing --section=crud,multiselect,paste` + `e2e-a11y-search` |
 | `src/ui/controller/navigation.ts` | `e2e-a11y-search --section=search` + `e2e-media-links --section=links` |
@@ -168,7 +169,7 @@ node tests/run-all.ts
 | `src/ui/features/drafts/draft-session.ts` | `e2e-drafts-merge --section=lifecycle,startup` |
 | `src/ui/features/drafts/draft-list-modal.ts` | `e2e-drafts-merge --section=list,backup` |
 | `src/ui/features/drafts/draft-merge-modal.ts` | `e2e-drafts-merge --section=merge,backup` |
-| `src/ui/features/markdown/markdown-ui.ts` | `e2e-markdown`（`--section=export,precheck,import,roundtrip`） |
+| `src/ui/features/markdown/markdown-ui.ts` | `e2e-markdown`（`--section=export,precheck,import,roundtrip,ui-flow`） |
 | `src/ui/features/print/print-view.ts` | `e2e-print-png --section=print` |
 | `src/ui/features/print/png-canvas.ts` | `e2e-print-png --section=png` + `e2e-settings-help --section=fonts` |
 | `src/ui/features/settings/workspace.ts` | `e2e-settings-help --section=workspace` |

@@ -194,7 +194,7 @@ export function pdfTextStreams(buf: Buffer): PdfTextStats {
   };
 }
 
-/** 解析命令行中的 `--section=a,b`（或 `--section a,b`）；未传时返回 null */
+/** 解析命令行中的 `--section=a,b`（或 `--section a,b`）；未传时返回 null；显式传空值时返回空 Set */
 export function parseSectionFilter(argv: readonly string[] = process.argv.slice(2)): Set<string> | null {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
@@ -204,15 +204,16 @@ export function parseSectionFilter(argv: readonly string[] = process.argv.slice(
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      return list.length > 0 ? new Set(list) : null;
+      return new Set(list);
     }
-    if (arg === '--section' && i + 1 < argv.length) {
+    if (arg === '--section') {
       const nextArg = argv[i + 1] ?? '';
+      if (!nextArg || nextArg.startsWith('-')) return new Set();
       const list = nextArg
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      return list.length > 0 ? new Set(list) : null;
+      return new Set(list);
     }
   }
   return null;
@@ -223,13 +224,23 @@ export function createSuite(suiteName?: string, argv?: readonly string[]): TestS
   const filter = parseSectionFilter(argv);
   let passed = 0;
   const failures: SuiteFailure[] = [];
+  const declaredSections = new Set<string>();
+  const matchedSections = new Set<string>();
+
+  if (filter !== null && filter.size === 0) {
+    console.error(`${suiteName ? `[${suiteName}] ` : ''}--section 不能为空`);
+    process.exit(2);
+  }
 
   if (suiteName) {
     console.log(`[${suiteName}]${filter ? `（仅运行节：${[...filter].join(', ')}）` : ''}`);
   }
 
   function wantSection(sectionId: string): boolean {
-    return filter === null || filter.has(sectionId);
+    declaredSections.add(sectionId);
+    const hit = filter === null || filter.has(sectionId);
+    if (hit) matchedSections.add(sectionId);
+    return hit;
   }
 
   async function section(sectionId: string, fn: () => Promise<void> | void): Promise<void> {
@@ -261,11 +272,22 @@ export function createSuite(suiteName?: string, argv?: readonly string[]): TestS
       process.exitCode = 1;
       return false;
     }
-    if (filter !== null && passed === 0 && failures.length === 0) {
-      const label = suiteName ? `${suiteName}：` : '';
-      console.log(`${label}未命中任何测试节（--section=${[...filter].join(',')}）`);
-      process.exitCode = 1;
-      return false;
+    if (filter !== null) {
+      const unknown = [...filter].filter((id) => !declaredSections.has(id));
+      if (unknown.length > 0) {
+        const label = suiteName ? `${suiteName}：` : '';
+        console.log(
+          `${label}存在未知测试节（${unknown.join(', ')}）；可用节：${[...declaredSections].join(', ')}`,
+        );
+        process.exitCode = 1;
+        return false;
+      }
+      if (passed === 0 || matchedSections.size === 0) {
+        const label = suiteName ? `${suiteName}：` : '';
+        console.log(`${label}未执行任何测试断言（--section=${[...filter].join(',')}）`);
+        process.exitCode = 1;
+        return false;
+      }
     }
     const defaultMsg = suiteName ? `${suiteName}：全部 ${passed} 项通过` : `全部 ${passed} 项通过`;
     console.log(okMessage ?? defaultMsg);

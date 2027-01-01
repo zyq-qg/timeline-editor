@@ -16,6 +16,8 @@ import { normalizeProject } from '../../src/core/model/schema.ts';
 import { emptyProject } from '../../src/core/model/tree.ts';
 import { computeMovePlan } from '../../src/core/ops/nodes.ts';
 import { createStore } from '../../src/core/store/store.ts';
+import type { Project } from '../../src/core/model/types.ts';
+import type { AssetRuntimeProvider } from '../../src/ui/types.ts';
 
 describe('unit-core (part 1): 工具函数、v4 结构校验与 Immer 补丁 Store (R-01 ~ R-03)', () => {
   it('通用工具函数边界：cnNum、safeFileName、formatSize、配色', () => {
@@ -689,5 +691,139 @@ describe('unit-core (part 1): 工具函数、v4 结构校验与 Immer 补丁 Sto
       s.project.pages.map((p) => p.id),
       [p2, p3, p1]
     );
+  });
+
+  it('保存点撤销边界：异步保存期间 coalesce 继续输入后，一次撤销回到保存快照且不脏', () => {
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    s.setField(n, 'title', '初始', 'action');
+    s.markSaved('file');
+    s.setField(n, 'title', '保存快照文本', 'action');
+    const snapRev = s.rev;
+    s.setField(n, 'title', '保存快照文本+后续输入', 'action');
+    s.markSaved('file', undefined, snapRev);
+    assert.equal(s.findNode(n)?.title, '保存快照文本+后续输入');
+    s.undo();
+    assert.equal(s.findNode(n)?.title, '保存快照文本');
+    assert.equal(s.isDirty(), false);
+  });
+
+  it('跨项目粘贴：同 assetId 不同图不偷换素材，且配合 getAssetBytes 与 assets.adopt 完整保留图片字节', () => {
+    const s = createStore();
+    const axA = s.activePage().axes[0]!.id;
+    const nA = s.addNodeToAxis(axA)!;
+    s.addAsset({ id: 'as_fixed', name: '项目A的图.png', mime: 'image/png', mode: 'embed' }, nA);
+    assert.deepEqual(s.copyNodes([nA]), [nA]);
+    const projA = JSON.parse(s.serialize()) as Project;
+
+    const projB = structuredClone(projA);
+    for (const k of Object.keys(projB.nodes)) delete projB.nodes[k];
+    projB.pages[0]!.axes[0]!.nodes = [];
+    projB.pages[0]!.unfiled = [];
+    projB.globalUnfiled = [];
+    projB.assets = {
+      as_fixed: { name: '项目B的另一张图.png', mime: 'image/png', mode: 'embed', path: '', file: 'assets/as_fixed.png' },
+    };
+    s.load(projB);
+    const diffRes = s.paste({ axisId: s.activePage().axes[0]!.id });
+    assert.ok(diffRes && diffRes.roots.length === 1);
+    const pastedDiff = s.findNode(diffRes!.roots[0]!)!;
+    assert.equal(s.content.assets[pastedDiff.media[0]!.asset]?.name, '项目A的图.png');
+
+    // 同项目粘贴共享原素材字节
+    const map = new Map<string, Uint8Array>();
+    const runtime: AssetRuntimeProvider = {
+      urlOf: (id) => (map.has(id) ? `mock://${id}` : null),
+      has: (id) => map.has(id),
+      bytesOf: (id) => map.get(id) ?? null,
+      missingIds: (project) =>
+        Object.entries(project.assets)
+          .filter(([id, a]) => a.mode === 'embed' && !map.has(id))
+          .map(([id]) => id),
+      embeddedSize: () => 0,
+      adopt: (id, bytes) => {
+        map.set(id, new Uint8Array(bytes));
+        return `mock://${id}`;
+      },
+      drop: (id) => {
+        map.delete(id);
+      },
+      clear: () => map.clear(),
+    };
+
+    const s2 = createStore();
+    const ax1 = s2.activePage().axes[0]!.id;
+    const ax2 = s2.addAxis(s2.activePage().id, '第二轴')!;
+    const nLocal = s2.addNodeToAxis(ax1)!;
+    s2.addAsset({ id: 'as_local_pic', name: 'local.png', mime: 'image/png', mode: 'embed' }, nLocal);
+    runtime.adopt('as_local_pic', new Uint8Array([7, 7, 7]), 'image/png');
+    s2.copyNodes([nLocal], { getAssetBytes: (id) => runtime.bytesOf(id) });
+    const sameRes = s2.paste({ axisId: ax2 });
+    assert.ok(sameRes && sameRes.roots.length === 1);
+    const sameAid = s2.findNode(sameRes!.roots[0]!)!.media[0]!.asset;
+    assert.deepEqual(Array.from(runtime.bytesOf(sameAid) ?? []), [7, 7, 7]);
+
+    // 跨项目新建（先清空运行时字节再 reset）粘贴后通过 restoredAssetBytes 回填运行时字节
+    const nCross = s2.addNodeToAxis(ax1)!;
+    s2.setField(nCross, 'title', '项目A带图节点');
+    s2.addAsset({ id: 'as_cross_pic', name: 'photo.png', mime: 'image/png', mode: 'embed' }, nCross);
+    runtime.adopt('as_cross_pic', new Uint8Array([101, 102, 103, 104]), 'image/png');
+    s2.copyNodes([nCross], { getAssetBytes: (id) => runtime.bytesOf(id) });
+
+    runtime.clear();
+    s2.reset();
+    const crossRes = s2.paste({ axisId: s2.activePage().axes[0]!.id });
+    assert.ok(crossRes && crossRes.roots.length === 1);
+    if (crossRes?.restoredAssetBytes) {
+      for (const [aid, bytes] of Object.entries(crossRes.restoredAssetBytes)) {
+        const meta = s2.content.assets[aid];
+        runtime.adopt(aid, bytes, meta?.mime ?? 'application/octet-stream');
+      }
+    }
+    const pastedCross = s2.findNode(crossRes!.roots[0]!)!;
+    assert.equal(pastedCross.media.length, 1);
+    const newAid = pastedCross.media[0]!.asset;
+    assert.deepEqual(Array.from(runtime.bytesOf(newAid) ?? []), [101, 102, 103, 104]);
+  });
+
+  it('守护：normalizeProject 与 store.addAsset 两侧一致拒绝 "__proto__" 资产 ID，无效 containerId 粘贴返回 null 且不改内容', () => {
+    const baseJson = JSON.parse(createStore().serialize()) as Record<string, unknown>;
+    const assetsObj = baseJson.assets as Record<string, unknown>;
+    Object.defineProperty(assetsObj, '__proto__', {
+      value: { name: 'p.png', mime: 'image/png', mode: 'embed', path: '', file: 'assets/p.png' },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const rawText = JSON.stringify(baseJson);
+
+    let schemaAccepts = false;
+    try {
+      normalizeProject(JSON.parse(rawText));
+      schemaAccepts = true;
+    } catch {
+      schemaAccepts = false;
+    }
+
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    let runtimeAccepts = false;
+    try {
+      s.addAsset({ id: '__proto__', name: 'p2.png', mime: 'image/png', mode: 'embed' }, n);
+      runtimeAccepts = true;
+    } catch {
+      runtimeAccepts = false;
+    }
+    assert.equal(schemaAccepts, false, 'normalizeProject 必须拒绝 "__proto__" 资产 ID');
+    assert.equal(runtimeAccepts, false, 'store.addAsset 必须拒绝 "__proto__" 资产 ID');
+
+    // 无效 containerId + 有效 axisId 维持现状返回 null 且不污染 store 内容
+    s.copyNodes([n]);
+    const beforeSnapshot = s.serialize();
+    const r = s.paste({ containerId: 'unfiled:__no_such_page_id__', axisId: ax });
+    assert.equal(r, null);
+    assert.equal(s.serialize(), beforeSnapshot);
   });
 });

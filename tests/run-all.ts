@@ -62,6 +62,13 @@ const SUITES: readonly SuiteDefinition[] = [
     files: ['tests/unit/unit-markdown.test.ts'],
   },
   {
+    id: 'unit-platform',
+    kind: 'unit',
+    label: '平台层与服务端单元测试（纯 Node）',
+    coverage: '项目注册表 / fsio 句柄与并发安全 / 草稿备份与删除 / 服务端 Range、鉴权、Host 安全与保存广播',
+    files: ['tests/unit/unit-platform.test.ts'],
+  },
+  {
     id: 'e2e-canvas',
     kind: 'e2e',
     label: '画布渲染与视口交互 E2E',
@@ -207,9 +214,13 @@ if (only) {
   selected = SUITES.filter((s) => s.kind !== 'stress');
 }
 
-if (sections && sections.length > 0) {
-  if (!only) {
-    console.error('--section 需要配合 --only=<套件> 使用（各套件的节名不同）。');
+if (sectionArg !== undefined) {
+  if (!sections || sections.length === 0) {
+    console.error('--section 不能为空；示例：--only=e2e-canvas --section=zoom');
+    process.exit(2);
+  }
+  if (!only || selected.length !== 1) {
+    console.error('--section 仅支持搭配单个 --only=<套件> 使用（各套件的节名不同）。');
     process.exit(2);
   }
   const unitSelected = selected.filter((s) => s.kind === 'unit');
@@ -240,14 +251,67 @@ function say(line: string): void {
   appendLog(`${line}\n`);
 }
 
-function runProcess(args: readonly string[]): Promise<{ code: number; output: string }> {
+const DEFAULT_SUITE_TIMEOUT_MS = Number(process.env.TL_SUITE_TIMEOUT_MS) > 0
+  ? Number(process.env.TL_SUITE_TIMEOUT_MS)
+  : 180_000;
+
+function killProcessTree(pid: number): void {
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    killer.on('error', () => {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* 进程已退出 */
+      }
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* 进程已退出 */
+    }
+  }
+}
+
+function runProcess(
+  args: readonly string[],
+  timeoutMs = DEFAULT_SUITE_TIMEOUT_MS,
+): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [...args], {
       cwd: NEXT_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env,
+      detached: process.platform !== 'win32',
     });
     let output = '';
+    let settled = false;
+    let timedOut = false;
+
+    const finish = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, output });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const msg = `\n[run-all] 子进程执行超时（>${timeoutMs}ms），正在终止进程树...\n`;
+      output += msg;
+      process.stderr.write(msg);
+      if (child.pid) killProcessTree(child.pid);
+      setTimeout(() => finish(124), 1500).unref();
+    }, timeoutMs);
+
     child.stdout.on('data', (chunk: Buffer | string) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       output += text;
@@ -262,18 +326,18 @@ function runProcess(args: readonly string[]): Promise<{ code: number; output: st
       const msg = `\n进程启动失败：${err.message}\n`;
       output += msg;
       process.stderr.write(msg);
-      resolve({ code: 1, output });
+      finish(1);
     });
     child.on('close', (code) => {
-      resolve({ code: code ?? 1, output });
+      finish(timedOut ? 124 : (code ?? 1));
     });
   });
 }
 
 async function ensureDistBuilt(): Promise<boolean> {
-  if (fs.existsSync(DIST_APP_JS)) return true;
-  say('检测到 dist/app.js 不存在，正在执行 node build.mjs...');
-  const res = await runProcess(['build.mjs']);
+  if (hasFlag('no-build') && fs.existsSync(DIST_APP_JS)) return true;
+  say('正在执行 node build.mjs 确保 dist/ 产物与当前 src/ 同步...');
+  const res = await runProcess(['build.mjs'], 60_000);
   appendLog(res.output);
   if (res.code !== 0 || !fs.existsSync(DIST_APP_JS)) {
     say(`自动构建失败（退出码 ${res.code}），中止 E2E 测试。`);
@@ -286,9 +350,9 @@ async function ensureDistBuilt(): Promise<boolean> {
 async function runSuite(suite: SuiteDefinition): Promise<SuiteResult> {
   const missing = missingFiles(suite);
   if (missing.length > 0) {
-    const reason = `待实现：缺少 ${missing.join(', ')}`;
-    say(`跳过  ${suite.id}（${reason}）`);
-    return { suite, status: 'skip', code: 0, ms: 0, reason };
+    const reason = `缺失测试文件：${missing.join(', ')}`;
+    say(`失败  ${suite.id}（${reason}）`);
+    return { suite, status: 'fail', code: 2, ms: 0, reason };
   }
 
   const started = Date.now();
@@ -326,7 +390,7 @@ async function main(): Promise<void> {
   }
   say('');
 
-  // 若有任意已实现的浏览器套件需要运行且 dist/app.js 缺失，先触发 build.mjs
+  // 若有任意浏览器套件需要运行，先触发 build.mjs 确保 dist 最新
   const needsBrowserBuild = selected.some(
     (s) => s.kind !== 'unit' && missingFiles(s).length === 0,
   );
@@ -353,11 +417,14 @@ async function main(): Promise<void> {
   let passedCount = 0;
   let failedCount = 0;
   let skippedCount = 0;
+  let hasMissingFileError = false;
 
   for (const r of results) {
     if (r.status === 'pass') passedCount++;
-    else if (r.status === 'fail') failedCount++;
-    else skippedCount++;
+    else if (r.status === 'fail') {
+      failedCount++;
+      if (r.code === 2) hasMissingFileError = true;
+    } else skippedCount++;
 
     const tag = r.status === 'pass' ? '通过  ' : r.status === 'fail' ? '失败  ' : '跳过  ';
     const timeCol = r.status === 'skip' ? '   -- ' : `${(r.ms / 1000).toFixed(2).padStart(5)}s`;
@@ -379,7 +446,7 @@ async function main(): Promise<void> {
     console.log(`日志已写入 ${path.relative(NEXT_ROOT, logFile)}`);
   }
 
-  process.exitCode = failedCount > 0 ? 1 : 0;
+  process.exitCode = hasMissingFileError ? 2 : failedCount > 0 ? 1 : 0;
 }
 
 await main();

@@ -2,7 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../../src/core/store/store.ts';
 import { eqProject, lineDiff, mergeProjects } from '../../src/core/merge/merge.ts';
-import type { Project } from '../../src/core/model/types.ts';
+import { normalizeProject } from '../../src/core/model/schema.ts';
+import type { Page, Project, ProjectContent } from '../../src/core/model/types.ts';
 
 function cloneProj(p: Project): Project {
   return JSON.parse(JSON.stringify(p)) as Project;
@@ -300,5 +301,220 @@ describe('unit-core (part 3): 三方结构合并与行级差异对比 (R-10.4)',
 
     assert.ok(elapsed < 2000, `3000 层合并应远快于 2000ms，实际 ${elapsed.toFixed(1)}ms`);
     assert.ok(res.conflicts.some((c) => c.id === 'delete:node:n_0'), '应检测到根节点子树删改冲突');
+  });
+
+  function makeFreeformBase() {
+    const s = createStore();
+    const page1 = s.activePage().id;
+    const ax = s.activePage().axes[0]!.id;
+    const n = s.addNodeToAxis(ax)!;
+    s.setField(n, 'title', '主线节点');
+    const u = s.addUnfiled(page1, { x: 10, y: 20 })!;
+    s.setField(u, 'title', '游离甲');
+    const g = s.addGlobalUnfiled({ x: 100, y: 200 })!;
+    s.setField(g, 'title', '全局甲');
+    const cid = s.createUnfiledComment(s.unfiledId(page1), [u], undefined, '原备注', '#123456')!;
+    return { s, page1, ax, n, u, g, cid, snap: () => JSON.parse(s.serialize()) as Project };
+  }
+
+  it('eqProject：页内 unfiledPos 与全局 globalUnfiledPos 坐标变化均判为内容不同', () => {
+    const { u, g, snap } = makeFreeformBase();
+    const a = snap();
+    const b1 = structuredClone(a);
+    b1.pages[0]!.unfiledPos![u] = { x: 999, y: 888 };
+    assert.equal(eqProject(a, b1), false);
+
+    const b2 = structuredClone(a);
+    b2.globalUnfiledPos![g] = { x: 555, y: 444 };
+    assert.equal(eqProject(a, b2), false);
+  });
+
+  it('三方合并：单边移动游离坐标、修改备注标题与解散备注组均正确保留不回退不复活', () => {
+    const { page1, u, cid, snap } = makeFreeformBase();
+    const base = snap();
+
+    // 单边移动坐标
+    const lsPos = createStore();
+    lsPos.load(structuredClone(base));
+    lsPos.setUnfiledPositions(`unfiled:${page1}`, { [u]: { x: 321, y: 654 } });
+    const resPos = mergeProjects(base, lsPos.project, structuredClone(base), {});
+    assert.deepEqual(resPos.project.pages[0]!.unfiledPos?.[u], { x: 321, y: 654 });
+
+    // 单边改备注标题
+    const lsTitle = createStore();
+    lsTitle.load(structuredClone(base));
+    lsTitle.updateUnfiledComment(`unfiled:${page1}`, cid, { title: '本地修改后的备注' });
+    const resTitle = mergeProjects(base, lsTitle.project, structuredClone(base), {});
+    const cm = (resTitle.project.pages[0]!.unfiledComments ?? []).find((c) => c.id === cid);
+    assert.equal(cm?.title, '本地修改后的备注');
+
+    // 单边解散备注组
+    const lsDissolve = createStore();
+    lsDissolve.load(structuredClone(base));
+    lsDissolve.dissolveUnfiledComment(`unfiled:${page1}`, cid);
+    const resDissolve = mergeProjects(base, lsDissolve.project, structuredClone(base), {});
+    const ids = (resDissolve.project.pages[0]!.unfiledComments ?? []).map((c) => c.id);
+    assert.ok(!ids.includes(cid));
+  });
+
+  it('三方合并：本地删页 + 草稿仅改该页游离坐标时应触发页面删改冲突', () => {
+    const { page1, snap } = makeFreeformBase();
+    const s = createStore();
+    s.load(structuredClone(snap()));
+    s.setActivePage(page1);
+    const page2 = s.addPage('第二页');
+    s.setActivePage(page1);
+    const u2 = s.addUnfiled(page2, { x: 10, y: 10 })!;
+    const base = JSON.parse(s.serialize()) as Project;
+
+    const ls = createStore();
+    ls.load(structuredClone(base));
+    ls.deletePage(page2);
+    const ds = createStore();
+    ds.load(structuredClone(base));
+    ds.setUnfiledPositions(`unfiled:${page2}`, { [u2]: { x: 200, y: 300 } });
+
+    const res = mergeProjects(base, ls.project, ds.project, {});
+    const hasPageDeleteConflict = res.conflicts.some(
+      (c) => c.kind === 'delete' && c.entityType === 'page' && c.entityId === page2,
+    );
+    assert.ok(hasPageDeleteConflict);
+  });
+
+  it('编译期内容字段穷尽契约与 merge(base, X, X) 自反零冲突守护', () => {
+    const contentKeys: Record<keyof ProjectContent, true> = {
+      meta: true,
+      assets: true,
+      pages: true,
+      nodes: true,
+      globalUnfiled: true,
+      globalUnfiledPos: true,
+      globalUnfiledComments: true,
+    };
+    const pageKeys: Record<keyof Page, true> = {
+      id: true,
+      title: true,
+      axes: true,
+      unfiled: true,
+      unfiledPos: true,
+      unfiledComments: true,
+    };
+    assert.equal(Object.keys(contentKeys).length, 7);
+    assert.equal(Object.keys(pageKeys).length, 6);
+
+    const { snap, n } = makeFreeformBase();
+    const base = snap();
+    const ls = createStore();
+    ls.load(structuredClone(base));
+    ls.setField(n, 'body', '只改正文');
+    const res = mergeProjects(base, ls.project, structuredClone(ls.project), {});
+    assert.equal(res.conflicts.length, 0);
+    assert.ok(eqProject(res.project, ls.project));
+  });
+
+  it('双方删除不同节点不误报顺序冲突，且零冲突合并对同一输入确定并保持各方内部相对顺序', () => {
+    const s = createStore();
+    const ax = s.activePage().axes[0]!.id;
+    const A = s.addNodeToAxis(ax)!;
+    s.setField(A, 'title', 'A');
+    const B = s.addNodeToAxis(ax)!;
+    s.setField(B, 'title', 'B');
+    const C = s.addNodeToAxis(ax)!;
+    s.setField(C, 'title', 'C');
+    const baseDel = JSON.parse(s.serialize()) as Project;
+
+    const lsDel = createStore();
+    lsDel.load(structuredClone(baseDel));
+    lsDel.deleteNode(A);
+    const dsDel = createStore();
+    dsDel.load(structuredClone(baseDel));
+    dsDel.deleteNode(C);
+    const resDel = mergeProjects(baseDel, lsDel.project, dsDel.project, {});
+    assert.equal(resDel.conflicts.length, 0);
+    assert.deepEqual(
+      resDel.project.pages[0]!.axes[0]!.nodes.map((id) => resDel.project.nodes[id]?.title),
+      ['B'],
+    );
+    assert.deepEqual(resDel.project.pages[0]!.unfiled, []);
+
+    // 同一输入重复合并结果确定、零冲突、节点不丢且各方内部新增相对顺序不打散（允许随角色参数变化）
+    const baseS = createStore();
+    const ax2 = baseS.activePage().axes[0]!.id;
+    const n0 = baseS.addNodeToAxis(ax2)!;
+    baseS.setField(n0, 'title', '原有节点');
+    const base = JSON.parse(baseS.serialize()) as Project;
+
+    const L = createStore();
+    L.load(structuredClone(base));
+    const l1 = L.addNodeToAxis(ax2)!;
+    L.setField(l1, 'title', '本地1');
+    const l2 = L.addNodeToAxis(ax2)!;
+    L.setField(l2, 'title', '本地2');
+
+    const D = createStore();
+    D.load(structuredClone(base));
+    const d1 = D.addNodeToAxis(ax2)!;
+    D.setField(d1, 'title', '草稿1');
+    const d2 = D.addNodeToAxis(ax2)!;
+    D.setField(d2, 'title', '草稿2');
+
+    const rA = mergeProjects(base, L.project, D.project, {});
+    const rB = mergeProjects(base, L.project, D.project, {});
+    assert.equal(rA.conflicts.length, 0);
+    assert.equal(rB.conflicts.length, 0);
+    assert.ok(eqProject(rA.project, rB.project), '同一输入重复合并结果必须确定一致');
+    const titles = rA.project.pages[0]!.axes[0]!.nodes.map((id) => rA.project.nodes[id]?.title ?? '');
+    assert.equal(titles.length, 5);
+    assert.ok(titles.includes('原有节点'));
+    assert.ok(titles.indexOf('本地1') < titles.indexOf('本地2'), '本地侧新增相对顺序不得打散');
+    assert.ok(titles.indexOf('草稿1') < titles.indexOf('草稿2'), '草稿侧新增相对顺序不得打散');
+  });
+
+  it('固定种子随机并发合并产物恒通过 normalizeProject 与备注成员唯一性不变量', () => {
+    let seed = 20261231;
+    const rnd = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    for (let round = 0; round < 40; round++) {
+      const baseS = createStore();
+      const ax = baseS.activePage().axes[0]!.id;
+      const a = baseS.addNodeToAxis(ax)!;
+      baseS.addChild(a);
+      const u = baseS.addUnfiled(undefined, { x: 30, y: 40 })!;
+      const base = JSON.parse(baseS.serialize()) as Project;
+
+      const makeSide = (tag: string): Project => {
+        const st = createStore();
+        st.load(structuredClone(base));
+        for (let k = 0; k < 4; k++) {
+          const ids = Object.keys(st.content.nodes);
+          const pick = ids[rnd(ids.length)]!;
+          if (rnd(5) === 0) st.setField(pick, 'title', `${tag}-${round}-${k}`);
+          else if (rnd(5) === 1) st.deleteNode(pick);
+          else if (rnd(5) === 2) st.addUnfiled(undefined, { x: rnd(300), y: rnd(300) });
+          else if (rnd(5) === 3) {
+            st.setUnfiledPositions(st.unfiledId(st.activePage().id), {
+              [u]: { x: rnd(200), y: rnd(200) },
+            });
+          } else st.addChild(pick);
+        }
+        return JSON.parse(st.serialize()) as Project;
+      };
+      const L = makeSide('L');
+      const D = makeSide('D');
+      const res = mergeProjects(base, L, D, {});
+      const checked = normalizeProject(JSON.parse(JSON.stringify(res.project)));
+      assert.ok(checked.project.pages.length >= 1);
+      for (const pg of res.project.pages) {
+        const seenNodes = new Set<string>();
+        for (const cm of pg.unfiledComments ?? []) {
+          for (const nid of cm.nodeIds) {
+            assert.ok(!seenNodes.has(nid), '同一节点被放入两个备注组');
+            seenNodes.add(nid);
+          }
+        }
+      }
+    }
   });
 });

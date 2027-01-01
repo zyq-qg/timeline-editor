@@ -386,4 +386,15 @@ describe('unit-unfiled-snap: 异形卡片 6 轴智能对齐与项目全局游离
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
     );
   });
+
+  it('computeAutoTidyWithComments：无备注组时同样遵守传入的 gap 间距参数', () => {
+    const cards = [
+      { id: 'c1', width: 100, height: 60 },
+      { id: 'c2', width: 100, height: 60 },
+      { id: 'c3', width: 100, height: 60 },
+    ];
+    const withGap60 = computeAutoTidyWithComments(cards, [], 400, 60, 20);
+    const withGap20 = computeAutoTidyWithComments(cards, [], 400, 20, 20);
+    assert.notDeepEqual(withGap60, withGap20);
+  });
 });

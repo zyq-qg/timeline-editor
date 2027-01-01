@@ -16,6 +16,7 @@ import {
   escapeMarkdownBody,
   expandExportSelectionForLinks,
   exportMarkdown,
+  inspectMarkdownFolderEntries,
   inspectMarkdownZipEntries,
   parseMarkdown,
   precheckMarkdownExport,
@@ -352,5 +353,143 @@ describe('unit-markdown: 纯 Markdown 导出、链接预检、三级包识别与
       () => inspectMarkdownZipEntries(entries),
       /所选文件夹或归档内存在路径冲突的重复文件/
     );
+  });
+
+  function importExportedEntries(
+    entries: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
+    mediaStrategy: 'embed' | 'downgrade' = 'embed',
+  ) {
+    const source = inspectMarkdownFolderEntries(
+      entries as Array<{ name: string; bytes: Uint8Array }>,
+    );
+    const prepared = prepareMarkdownImport(source, { mediaStrategy });
+    const target = createStore();
+    applyMarkdownImportToStore(target, prepared, { mode: 'append' });
+    return target;
+  }
+
+  it('往返对称性：失效链接块级转义、Windows 反斜杠与 .md 相对 file 链接无损还原', () => {
+    // 失效链接 label 含 "# " 不得注入标题节点
+    const s1 = createStore();
+    const ax1 = s1.activePage().axes[0]!.id;
+    const n1 = s1.addNodeToAxis(ax1)!;
+    s1.setField(n1, 'title', '主根');
+    const p2 = s1.addPage('外部页');
+    const ax2 = s1.findPage(p2)!.axes[0]!.id;
+    const n2 = s1.addNodeToAxis(ax2)!;
+    s1.setField(n2, 'title', '外部目标');
+    s1.addLink(n1, { type: 'node', target: n2, label: '# 注入标题' });
+    const c1 = s1.addChild(n1)!;
+    s1.setField(c1, 'title', '主根下的子节点');
+
+    const out1 = buildMarkdownExport(s1.project, [ax1], () => null);
+    const entries1 =
+      out1.kind === 'md'
+        ? [{ name: out1.fileName, bytes: toBytes(out1.text) }]
+        : out1.entries;
+    const imported1 = importExportedEntries(entries1, 'downgrade');
+    const titles1 = Object.values(imported1.content.nodes).map((n) => n.title);
+    assert.deepEqual(titles1.filter((t) => t.startsWith('注入标题')), []);
+    assert.ok(titles1.includes('主根') && titles1.includes('主根下的子节点'));
+
+    // 相对 Windows 反斜杠 file 链接、相对 .md file 链接、web 与绝对路径链接往返
+    const s2 = createStore();
+    const ax = s2.activePage().axes[0]!.id;
+    const nr = s2.addNodeToAxis(ax)!;
+    s2.setField(nr, 'title', '链接测试');
+    s2.addLink(nr, { type: 'file', target: 'sub\\a.pdf', label: '相对文件' });
+    s2.addLink(nr, { type: 'file', target: 'notes.md', label: '笔记文件' });
+    s2.addLink(nr, { type: 'web', target: 'https://example.com/a_(b)?x=1', label: '官网[定稿]' });
+    s2.addLink(nr, { type: 'file', target: 'D:\\绝对 路径\\报告.pdf', label: '本地PDF' });
+
+    const out2 = buildMarkdownExport(s2.project, [ax], () => null);
+    const entries2 =
+      out2.kind === 'md'
+        ? [{ name: out2.fileName, bytes: toBytes(out2.text) }]
+        : out2.entries;
+    const imported2 = importExportedEntries(entries2);
+    const links2 = Object.values(imported2.content.nodes).flatMap((nd) => nd.links);
+    assert.ok(links2.some((l) => l.type === 'file' && l.target === 'sub\\a.pdf'));
+    assert.ok(links2.some((l) => l.type === 'file' && l.target === 'notes.md'));
+    assert.ok(links2.some((l) => l.type === 'web' && l.target.includes('example.com/a_(b)')));
+    assert.ok(links2.some((l) => l.type === 'file' && l.target === 'D:\\绝对 路径\\报告.pdf'));
+  });
+
+  it('往返对称性：非标准扩展名 MIME、空 caption、无冒号前缀 caption 与高风险正文块完整还原', () => {
+    // 非标准扩展名 clip.dat 保留 video/mp4 MIME
+    const sVid = createStore();
+    const axVid = sVid.activePage().axes[0]!.id;
+    const nVid = sVid.addNodeToAxis(axVid)!;
+    sVid.setField(nVid, 'title', '视频节点');
+    sVid.addAsset({ id: 'as_vid', name: 'clip.dat', mime: 'video/mp4', mode: 'embed' }, nVid);
+    const outVid = buildMarkdownExport(sVid.project, [axVid], (id) =>
+      id === 'as_vid' ? new Uint8Array([1, 2, 3, 4]) : null,
+    );
+    assert.equal(outVid.kind, 'folder');
+    if (outVid.kind === 'folder') {
+      const impVid = importExportedEntries(outVid.entries);
+      const found = Object.values(impVid.content.assets).find((a) => a.name === 'clip.dat');
+      assert.equal(found?.mime, 'video/mp4');
+    }
+
+    // 空 caption 往返仍为空串
+    const sDoc = createStore();
+    const axDoc = sDoc.activePage().axes[0]!.id;
+    const nDoc = sDoc.addNodeToAxis(axDoc)!;
+    sDoc.setField(nDoc, 'title', '附件节点');
+    sDoc.addAsset({ id: 'as_doc', name: 'report.pdf', mime: 'application/pdf', mode: 'embed' }, nDoc);
+    const outDoc = buildMarkdownExport(sDoc.project, [axDoc], (id) =>
+      id === 'as_doc' ? new Uint8Array([10, 20, 30]) : null,
+    );
+    assert.equal(outDoc.kind, 'folder');
+    if (outDoc.kind === 'folder') {
+      const impDoc = importExportedEntries(outDoc.entries);
+      const withMedia = Object.values(impDoc.content.nodes).filter((nd) => nd.media.length > 0);
+      assert.equal(withMedia.length, 1);
+      assert.equal(withMedia[0]!.media[0]!.caption, '');
+    }
+
+    // 无冒号 caption「视频教程」不被截断
+    const sCap = createStore();
+    const axCap = sCap.activePage().axes[0]!.id;
+    const nCap = sCap.addNodeToAxis(axCap)!;
+    sCap.setField(nCap, 'title', '附件节点');
+    sCap.addAsset({ id: 'as_doc2', name: 'guide.pdf', mime: 'application/pdf', mode: 'embed' }, nCap);
+    sCap.setMediaCaption(nCap, 0, '视频教程');
+    const outCap = buildMarkdownExport(sCap.project, [axCap], (id) =>
+      id === 'as_doc2' ? new Uint8Array([5, 6, 7]) : null,
+    );
+    assert.equal(outCap.kind, 'folder');
+    if (outCap.kind === 'folder') {
+      const impCap = importExportedEntries(outCap.entries);
+      const cap = Object.values(impCap.content.nodes).find((nd) => nd.media.length > 0)?.media[0]?.caption;
+      assert.equal(cap, '视频教程');
+    }
+
+    // 正文高风险块结构（4 空格缩进、仿标签、代码围栏）
+    const sBody = createStore();
+    const axBody = sBody.activePage().axes[0]!.id;
+    const nBody = sBody.addNodeToAxis(axBody)!;
+    const body = [
+      '第一行正文',
+      '    # 四空格缩进井号仍是正文',
+      '**链接：**',
+      '普通文字',
+      '```text',
+      '# 代码块里的井号',
+      '```',
+    ].join('\n');
+    sBody.setField(nBody, 'title', '固定标题');
+    sBody.setField(nBody, 'body', body);
+    const outBody = buildMarkdownExport(sBody.project, [axBody], () => null);
+    const entriesBody =
+      outBody.kind === 'md'
+        ? [{ name: outBody.fileName, bytes: toBytes(outBody.text) }]
+        : outBody.entries;
+    const impBody = importExportedEntries(entriesBody);
+    assert.equal(Object.keys(impBody.content.nodes).length, 1);
+    const rootId = impBody.content.pages[0]!.axes[0]!.nodes[0]!;
+    const norm = (v: string): string => v.replace(/\s+$/gm, '').trim();
+    assert.equal(norm(impBody.content.nodes[rootId]!.body), norm(body));
   });
 });

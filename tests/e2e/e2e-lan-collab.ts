@@ -14,27 +14,33 @@ import { startLanServer } from '../../src/server/lan-server.ts';
 const suite = createSuite('e2e-lan-collab');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-lan-e2e-'));
 const projDir = path.join(tmpRoot, 'SampleProject');
-const server = await startLanServer({
-  rootDir: tmpRoot,
-  distDir: DIST_DIR,
-  port: 0,
-  host: '127.0.0.1',
-});
-
-const strictServer = await startLanServer({
-  rootDir: tmpRoot,
-  distDir: DIST_DIR,
-  port: 0,
-  host: '127.0.0.1',
-  strictLocalToken: true,
-});
-
-const browser = await launch({});
+let server: Awaited<ReturnType<typeof startLanServer>> | null = null;
+let strictServer: Awaited<ReturnType<typeof startLanServer>> | null = null;
+let browser: Awaited<ReturnType<typeof launch>> | null = null;
 
 try {
+  const srv = await startLanServer({
+    rootDir: tmpRoot,
+    distDir: DIST_DIR,
+    port: 0,
+    host: '127.0.0.1',
+  });
+  server = srv;
+
+  const strictSrv = await startLanServer({
+    rootDir: tmpRoot,
+    distDir: DIST_DIR,
+    port: 0,
+    host: '127.0.0.1',
+    strictLocalToken: true,
+  });
+  strictServer = strictSrv;
+
+  const br = await launch({});
+  browser = br;
   await suite.section('auth-and-range', async () => {
     await suite.check('严格鉴权下未带 Token 返回 401 且支持 POST /api/auth 口令登录；默认本机 127.0.0.1 免口令直连且 Range 206 流式读取正常', async () => {
-      const strictBase = `http://127.0.0.1:${strictServer.port}`;
+      const strictBase = `http://127.0.0.1:${strictSrv.port}`;
       const unauth = await fetch(`${strictBase}/api/session`);
       assert.strictEqual(unauth.status, 401, '未授权访问 API 必须返回 401');
 
@@ -48,13 +54,13 @@ try {
       const goodAuth = await fetch(`${strictBase}/api/auth`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token: strictServer.token }),
+        body: JSON.stringify({ token: strictSrv.token }),
       });
       assert.strictEqual(goodAuth.status, 200, '正确口令 POST /api/auth 应返回 200');
       assert.ok(goodAuth.headers.get('set-cookie')?.includes('tl_lan_token='), '登录成功应下发 HttpOnly Cookie');
 
       // 默认模式本机回环免口令直连
-      const base = `http://127.0.0.1:${server.port}`;
+      const base = `http://127.0.0.1:${srv.port}`;
       const localRes = await fetch(`${base}/api/session`);
       assert.strictEqual(localRes.status, 200, '默认模式下本机 127.0.0.1 应免口令直连');
       const session = (await localRes.json()) as { rev: number; project: { meta: { title: string } } };
@@ -97,10 +103,10 @@ try {
 
   await suite.section('realtime-sync', async () => {
     await suite.check('双端（桌面免口令 + 手机视口）工作空间自动就绪、实时同步编辑与并发合并、视图独立、跨设备媒体流式加载及服务端保存/重开', async () => {
-      const localEntryUrl = `http://127.0.0.1:${server.port}/`;
-      const mobileEntryUrl = `http://127.0.0.1:${server.port}/?token=${server.token}`;
-      const desktop = await browser.newPage(localEntryUrl);
-      const mobile = await browser.newPage(mobileEntryUrl);
+      const localEntryUrl = `http://127.0.0.1:${srv.port}/`;
+      const mobileEntryUrl = `http://127.0.0.1:${srv.port}/?token=${srv.token}`;
+      const desktop = await br.newPage(localEntryUrl);
+      const mobile = await br.newPage(mobileEntryUrl);
       await mobile.call('Emulation.setDeviceMetricsOverride', {
         width: 390,
         height: 844,
@@ -273,10 +279,14 @@ try {
   });
 
   await suite.section('cli-export', async () => {
-    await suite.check('CLI md2png 与 md2pdf 可将 Markdown 文件一键转为有效 PNG 与 PDF', async () => {
-      const mdPath = path.join(tmpRoot, 'sample.md');
-      const pngOut = path.join(tmpRoot, 'sample.png');
-      const pdfOut = path.join(tmpRoot, 'sample.pdf');
+    await suite.check('CLI md2png 与 md2pdf 在隔离临时根目录中将 Markdown 文件转为有效 PNG 与 PDF', async () => {
+      // 隔离到临时目录，绝不以仓库根作为导出服务的 rootDir
+      const isolatedRoot = path.join(tmpRoot, 'cli-export-root');
+      fs.cpSync(DIST_DIR, path.join(isolatedRoot, 'dist'), { recursive: true });
+
+      const mdPath = path.join(isolatedRoot, 'sample.md');
+      const pngOut = path.join(isolatedRoot, 'sample.png');
+      const pdfOut = path.join(isolatedRoot, 'sample.pdf');
       fs.writeFileSync(
         mdPath,
         '# 启程\n- 时刻：2026-01\n\n开启全新的时间轴故事板。\n\n## 里程碑\n完成局域网协作与命令行导出。\n',
@@ -287,7 +297,7 @@ try {
         inputPath: mdPath,
         outputPath: pngOut,
         scale: 1,
-        rootDir: path.resolve(DIST_DIR, '..'),
+        rootDir: isolatedRoot,
       });
       assert.strictEqual(fs.existsSync(pngOut), true);
       assert.ok(pngRes.width > 100 && pngRes.height > 100);
@@ -301,7 +311,7 @@ try {
       const pdfRes = await exportInputToPdf({
         inputPath: mdPath,
         outputPath: pdfOut,
-        rootDir: path.resolve(DIST_DIR, '..'),
+        rootDir: isolatedRoot,
       });
       assert.strictEqual(fs.existsSync(pdfOut), true);
       assert.ok(pdfRes.bytes > 1000);
@@ -309,12 +319,84 @@ try {
       assert.strictEqual(pdfHead, '%PDF-', 'md2pdf 产物必须具备合法 PDF 文件头');
     });
   });
+
+  await suite.section('knowledge-and-conflicts', async () => {
+    await suite.check('知识库重载无自激 PUT 回环、纯选择不触发整库写盘，且他端 project-switched 不静默覆盖本机脏编辑', async () => {
+      const guardPage = await browser!.newPage(`http://127.0.0.1:${server!.port}/`);
+      await guardPage.evaluate('await TL.readyPromise; return true;');
+      await sleep(250);
+
+      const sessionInfo = await guardPage.evaluate<{ collabVisible: boolean }>(`
+        return { collabVisible: !document.getElementById('btn-collab')?.hidden };
+      `);
+      assert.strictEqual(sessionInfo.collabVisible, true, '服务端模式下「协作」按钮应可见');
+
+      // 1. 知识库重载后静置窗口内 PUT 净增为 0
+      const kbLoop = await guardPage.evaluate<{ delta: number }>(`
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        let count = 0;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = (init && init.method) || (typeof input === 'object' && input && 'method' in input ? input.method : 'GET');
+          if (url.includes('/api/knowledge') && String(method).toUpperCase() === 'PUT') count++;
+          return origFetch(input, init);
+        };
+        try {
+          TL.knowledgeStore.load(TL.knowledgeStore.data);
+          await sleep(900);
+          const first = count;
+          await sleep(1400);
+          return { delta: count - first };
+        } finally {
+          window.fetch = origFetch;
+        }
+      `);
+      assert.strictEqual(kbLoop.delta, 0, '知识库加载后无编辑时不得出现自激 PUT 回环');
+
+      // 2. 纯选择操作不触发 PUT /api/knowledge
+      const selectPut = await guardPage.evaluate<number>(`
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        let count = 0;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = (init && init.method) || (typeof input === 'object' && input && 'method' in input ? input.method : 'GET');
+          if (url.includes('/api/knowledge') && String(method).toUpperCase() === 'PUT') count++;
+          return origFetch(input, init);
+        };
+        try {
+          await sleep(700);
+          count = 0;
+          TL.knowledgeStore.select(null);
+          await sleep(800);
+          return count;
+        } finally {
+          window.fetch = origFetch;
+        }
+      `);
+      assert.strictEqual(selectPut, 0, '资料库纯选择态变更不得触发整库持久化 PUT');
+
+      // 3. 本地有未保存编辑时，他端新建项目触发 project-switched 不得无提示覆盖本机标题
+      const switchRes = await guardPage.evaluate<{ dirtyBefore: boolean; titleAfter: string }>(`
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        TL.store.setProjectTitle('本机尚未保存的重要修改');
+        const dirtyBefore = TL.store.isDirty();
+        await fetch('/api/projects/new', { method: 'POST' });
+        await sleep(450);
+        return { dirtyBefore, titleAfter: TL.store.project.meta.title };
+      `);
+      assert.strictEqual(switchRes.dirtyBefore, true);
+      assert.strictEqual(switchRes.titleAfter, '本机尚未保存的重要修改');
+      assert.strictEqual(guardPage.errors.length, 0, `页面脚本报错：${guardPage.errors.join(' | ')}`);
+    });
+  });
 } finally {
-  await browser.close();
-  await server.close();
-  await strictServer.close();
+  await browser?.close();
+  await server?.close();
+  await strictServer?.close();
   try {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {
     /* 忽略临时目录清理 */
   }

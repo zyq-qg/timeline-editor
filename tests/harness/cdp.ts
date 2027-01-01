@@ -94,6 +94,7 @@ function formatExceptionDetails(details: ExceptionDetails): string {
 
 /** 启动无头 Chrome/Edge 并建立 CDP 会话 */
 export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
+  const chromeBin = findChrome();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-chrome-'));
   const width = options.width ?? 1440;
   const height = options.height ?? 900;
@@ -122,10 +123,43 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
   }
   args.push('about:blank');
 
-  const proc = spawn(findChrome(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let proc: ReturnType<typeof spawn> | null = null;
+  const cleanupStartup = (): void => {
+    try {
+      proc?.kill();
+    } catch {
+      /* 进程可能已退出 */
+    }
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* 忽略清理失败 */
+    }
+  };
+
+  let stderrTail = '';
+  const spawnState: { err: Error | null } = { err: null };
+  const exitState: { info: { code: number | null; signal: NodeJS.Signals | null } | null } = {
+    info: null,
+  };
+  let exitedResolve: (() => void) | null = null;
+  const exitedPromise = new Promise<void>((resolve) => {
+    exitedResolve = resolve;
+  });
+
+  try {
+    proc = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (err) {
+    cleanupStartup();
+    throw err;
+  }
+
+  proc.on('error', (err) => {
+    spawnState.err = err;
+    exitedResolve?.();
+  });
 
   // 收集 stderr 尾部：启动失败时（如沙箱拦截子进程 / crashpad）输出清晰诊断信息
-  let stderrTail = '';
   if (proc.stderr) {
     proc.stderr.on('data', (chunk: Buffer | string) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -136,18 +170,16 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
     });
   }
 
-  const exitState: { info: { code: number | null; signal: NodeJS.Signals | null } | null } = {
-    info: null,
-  };
   proc.on('exit', (code, signal) => {
     exitState.info = { code, signal };
+    exitedResolve?.();
   });
 
   const portFile = path.join(profile, 'DevToolsActivePort');
   let port: number | null = null;
   let wsPath = '';
 
-  for (let i = 0; i < 100 && port === null; i++) {
+  for (let i = 0; i < 100 && port === null && !spawnState.err; i++) {
     if (fs.existsSync(portFile)) {
       try {
         const lines = fs
@@ -166,6 +198,7 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
         // Chrome 正在写这个文件时可能短暂 EBUSY / EACCES / EPERM：下一轮再读
         const code = (err as NodeJS.ErrnoException | null)?.code;
         if (code !== 'EBUSY' && code !== 'EACCES' && code !== 'EPERM') {
+          cleanupStartup();
           throw err;
         }
       }
@@ -173,16 +206,10 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
     if (port === null) await sleep(100);
   }
 
-  if (port === null) {
-    try {
-      proc.kill();
-    } catch {
-      /* 进程可能已退出 */
-    }
-    try {
-      fs.rmSync(profile, { recursive: true, force: true });
-    } catch {
-      /* 忽略清理失败 */
+  if (spawnState.err || port === null) {
+    cleanupStartup();
+    if (spawnState.err) {
+      throw new Error(`启动 Chrome 失败：${spawnState.err.message}`);
     }
     const detail = [
       exitState.info
@@ -200,12 +227,22 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
 
   // DevToolsActivePort 第二行已包含完整的 WebSocket 路径（如 /devtools/browser/<id>）
   const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener('open', () => resolve(), { once: true });
-    ws.addEventListener('error', () => reject(new Error('连接 Chrome 调试端口失败')), {
-      once: true,
+  try {
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', () => reject(new Error('连接 Chrome 调试端口失败')), {
+        once: true,
+      });
     });
-  });
+  } catch (err) {
+    try {
+      ws.close();
+    } catch {
+      /* 忽略 */
+    }
+    cleanupStartup();
+    throw err;
+  }
 
   let nextId = 1;
   const pending = new Map<number, PendingRequest>();
@@ -397,16 +434,20 @@ export async function launch(options: LaunchOptions = {}): Promise<CdpBrowser> {
     } catch {
       /* 忽略关闭错误 */
     }
-    await sleep(300);
-    try {
-      proc.kill();
-    } catch {
-      /* 忽略进程已退出 */
+    await Promise.race([exitedPromise, sleep(2000)]);
+    if (!exitState.info) {
+      try {
+        proc?.kill();
+      } catch {
+        /* 忽略进程已退出 */
+      }
+      await Promise.race([exitedPromise, sleep(500)]);
     }
     try {
-      fs.rmSync(profile, { recursive: true, force: true });
-    } catch {
-      /* 忽略临时目录清理错误 */
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[cdp] 残留临时配置目录清理失败（${profile}）：${msg}`);
     }
   }
 

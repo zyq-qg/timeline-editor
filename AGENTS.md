@@ -15,7 +15,7 @@
 
 ## Git 提交与版本演进规范
 
-1. **Conventional Commits 格式**：所有提交信息必须遵循 `<类型>(<模块>): <中文简明摘要>`（类型限 `feat` / `fix` / `docs` / `style` / `refactor` / `perf` / `test` / `chore`，例如 `fix(collab): v2.0.1 修复虚拟网卡过滤与二维码位序`）。
+1. **Conventional Commits 格式**：所有提交信息必须遵循 `<类型>(<模块>): <版本号> <中文简明摘要>`（类型限 `feat` / `fix` / `docs` / `style` / `refactor` / `perf` / `test` / `chore`，例如 `fix(collab): v2.0.1 修复虚拟网卡过滤与二维码位序`）。
 2. **原子提交与提交前门禁**：
    - 每次提交只围绕一个清晰主题，不把无关重构与功能改动混在同一笔提交中；
    - 凡修改 `src/`，提交前必须先执行 **`npm run check`**（串联 `typecheck` + `build` + `test:unit` + 暂存区个人文件拦截）并运行对应的最小 E2E 测试集，同时将最新 `dist/` 一并提交；
@@ -33,3 +33,4 @@
    - 纯核心层改动优先跑：`npm run test:unit`（约 0.5 s）
 4. **低频压力测试**：`tests/e2e/stress.ts` 仅在改核心数据层或发版前通过 `--stress` 或 `--only=stress` 运行（`npm run test:stress`）。
 5. **日志纪律**：不要手动往 `tests/` 根目录写 `.log`；需要落盘日志时显式加 `--log`（写入 `tests/logs/`）。
+6. **跨模型审计与测试提案约定**：当用户使用其它模型对本程序进行测试或审计时，统一将测试报告写入 `tests/logs/` 目录下，命名方式为 `<测试报告名>(by <模型名>).md`（例如 `tests/logs/timeline-editor-audit-and-test-review(by Kimi-K3.2-Flash).md`）；提案目录统一放入 `tests/` 目录下，命名方式为 `audit-proposed(by <模型名>)`（例如 `tests/audit-proposed(by Kimi-K3.2-Flash)`）。

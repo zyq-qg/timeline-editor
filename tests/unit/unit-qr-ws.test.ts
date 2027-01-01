@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 import {
   encodeQrMatrix,
   renderQrSvgData,
@@ -13,6 +16,7 @@ import { parseCliArgs, resolveProjectTarget } from '../../src/server/cli.ts';
 import { filterAndSortLanInterfaces } from '../../src/server/lan-server.ts';
 import {
   computeWsAcceptKey,
+  createWsHub,
   decodeWsFrame,
   encodeWsFrame,
 } from '../../src/server/ws-server.ts';
@@ -247,6 +251,139 @@ describe('unit-qr-ws: 零依赖 QR Code 生成、反向解码、虚拟网卡过�
       assert.equal(resolveProjectTarget(p1, tmp, tmp), p1);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('WS 分片状态机与 RFC 6455 协议约束：累计 16MB 限流、打断拒绝、控制帧 <=125B 与客户端强制掩码', () => {
+    class FakeSocket extends EventEmitter {
+      written: Buffer[] = [];
+      destroyed = false;
+      ended = false;
+      write(buf: Buffer): boolean {
+        this.written.push(Buffer.from(buf));
+        return true;
+      }
+      end(): void {
+        this.ended = true;
+      }
+      destroy(): void {
+        this.destroyed = true;
+      }
+      closeFrameCodes(): number[] {
+        const codes: number[] = [];
+        for (const frame of this.written) {
+          if ((frame[0]! & 0x0f) === 0x08 && frame.length >= 4) {
+            codes.push(frame.readUInt16BE(2));
+          }
+        }
+        return codes;
+      }
+    }
+
+    const makeSession = (onMessage?: (text: string) => void) => {
+      const hub = createWsHub(onMessage ? { onMessage: (_c, t) => onMessage(t) } : {});
+      const sock = new FakeSocket();
+      const req = {
+        headers: { 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' },
+      } as unknown as http.IncomingMessage;
+      hub.handleUpgrade(req, sock as unknown as Duplex);
+      return { hub, sock };
+    };
+
+    const encodeFrame = (opcode: number, payload: Buffer, fin = true, masked = true): Buffer => {
+      const maskKey = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+      const len = payload.length;
+      const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+      const maskBit = masked ? 0x80 : 0;
+      let header: Buffer;
+      if (len < 126) {
+        header = Buffer.from([b0, maskBit | len]);
+      } else if (len < 65536) {
+        header = Buffer.allocUnsafe(4);
+        header[0] = b0;
+        header[1] = maskBit | 126;
+        header.writeUInt16BE(len, 2);
+      } else {
+        header = Buffer.allocUnsafe(10);
+        header[0] = b0;
+        header[1] = maskBit | 127;
+        header.writeBigUInt64BE(BigInt(len), 2);
+      }
+      const body = Buffer.from(payload);
+      if (masked) {
+        for (let i = 0; i < body.length; i++) body[i] = body[i]! ^ maskKey[i % 4]!;
+        return Buffer.concat([header, maskKey, body]);
+      }
+      return Buffer.concat([header, body]);
+    };
+
+    // 1. 分片累计超 16MB -> 1009 关闭
+    {
+      const { sock } = makeSession();
+      const chunk = Buffer.alloc(1024 * 1024, 0x41);
+      sock.emit('data', encodeFrame(0x01, chunk, false));
+      for (let i = 0; i < 16; i++) sock.emit('data', encodeFrame(0x00, chunk, false));
+      assert.equal(sock.ended, true);
+      assert.ok(sock.closeFrameCodes().includes(1009));
+    }
+
+    // 2. 分片未完成时新非 FIN text 帧打断 -> 协议拒绝
+    {
+      const received: string[] = [];
+      const { sock } = makeSession((t) => received.push(t));
+      sock.emit('data', encodeFrame(0x01, Buffer.from('part1'), false));
+      sock.emit('data', encodeFrame(0x01, Buffer.from('part2'), false));
+      sock.emit('data', encodeFrame(0x00, Buffer.from('tail'), true));
+      assert.equal(received.includes('part2tail'), false);
+      assert.equal(sock.ended, true);
+    }
+
+    // 3. 控制帧 payload > 125B -> 拒绝且不回 pong
+    {
+      const { sock } = makeSession();
+      sock.emit('data', encodeFrame(0x09, Buffer.alloc(200, 0x50), true));
+      const pongFrames = sock.written.filter((f) => (f[0]! & 0x0f) === 0x0a);
+      assert.equal(pongFrames.length, 0);
+      assert.equal(sock.ended, true);
+    }
+
+    // 4. 未掩码客户端帧 -> 拒绝
+    {
+      const received: string[] = [];
+      const { sock } = makeSession((t) => received.push(t));
+      sock.emit('data', encodeFrame(0x01, Buffer.from('unmasked hello'), true, false));
+      assert.deepEqual(received, []);
+      assert.equal(sock.ended, true);
+    }
+
+    // 5. 常规掩码文本帧 -> 正常解码送达
+    {
+      const received: string[] = [];
+      const { sock } = makeSession((t) => received.push(t));
+      sock.emit('data', encodeFrame(0x01, Buffer.from('你好 WS', 'utf8'), true, true));
+      assert.deepEqual(received, ['你好 WS']);
+      assert.equal(sock.ended, false);
+    }
+  });
+
+  it('CLI 健壮性：未知子命令显式报错、缺参选项不吞后续开关、畸形 projects.json 不抛 TypeError', () => {
+    const unknown = parseCliArgs(['listt']);
+    assert.equal(unknown.command, 'unknown');
+    assert.ok(unknown.error && unknown.error.length > 0);
+
+    const missingVal = parseCliArgs(['open', '--port', '--no-open']);
+    assert.equal(missingVal.openBrowser, false);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-cli-malformed-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpRoot, 'projects.json'),
+        JSON.stringify({ projects: [{ diskPath: 'C:\\missing' }] }),
+        'utf8',
+      );
+      assert.equal(resolveProjectTarget('某项目名', tmpRoot, tmpRoot), null);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });
