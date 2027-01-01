@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FORBIDDEN_STAGED = [
+  /^AGENTS\.md$/i,
   /^settings\.json$/i,
   /^fonts\//i,
   /^projects\.json$/i,
@@ -13,6 +14,7 @@ const FORBIDDEN_STAGED = [
   /^tests\/logs\//i,
   /^tests\/shots\//i,
   /^tests\/downloads\//i,
+  /^tests\/proposals\//i,
   /^node_modules\//i,
 ];
 
@@ -35,7 +37,7 @@ runStep('单文件 IIFE 打包构建', 'npm', ['run', 'build']);
 runStep('纯 Node 单元测试', 'npm', ['run', 'test:unit']);
 
 console.log('\n==> [check] 校验 Git 暂存区未混入个人运行期文件');
-const staged = spawnSync('git', ['diff', '--cached', '--name-only'], {
+const staged = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
   cwd: rootDir,
   encoding: 'utf8',
 });

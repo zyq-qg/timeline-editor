@@ -1,15 +1,15 @@
 node_modules/
 
-AGENTS.md
+/AGENTS.md
 
 tests/logs/
 tests/shots/
 tests/downloads/
 tests/proposals/
-CHANGELOG.md
+/CHANGELOG.md
 
-settings.json
-projects.json
-fonts/
-drafts/
-knowledge/
+/settings.json
+/projects.json
+/fonts/
+/drafts/
+/knowledge/

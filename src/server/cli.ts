@@ -276,9 +276,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '2.5.2';
+    return pkg.version || '2.5.3';
   } catch {
-    return '2.5.2';
+    return '2.5.3';
   }
 }
 
