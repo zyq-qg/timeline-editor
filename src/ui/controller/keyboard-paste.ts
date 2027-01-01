@@ -2,8 +2,13 @@ import {
   applyParsedOutlineToStore,
   bus,
   classifyPasteText,
+  extractClipboardData,
+  GLOBAL_UNFILED_ID,
+  hasOwn,
   matchShortcutAction,
   mediaKindOfFile,
+  type ClipboardData,
+  type FreeformPos,
   type PasteResult,
   type ShortcutBindings,
   type TimelineStore,
@@ -46,7 +51,9 @@ export interface KeyboardPasteDeps {
     removeSelected(): void;
     importMediaFiles(nodeId: string, files: File[]): Promise<string | void> | string | void;
     hasMediaImporter(): boolean;
+    getAssetBytes?(id: string): Uint8Array | null;
     onPasteResult?(result: PasteResult): void;
+    onClearFreeformSelection?(): boolean;
   };
 }
 
@@ -126,20 +133,54 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
       return false;
     }
 
-    const containerId = loc.parentId ?? loc.axisId ?? store.unfiledId(loc.pageId);
+    const containerId = loc.globalUnfiled
+      ? GLOBAL_UNFILED_ID
+      : loc.parentId ?? loc.axisId ?? store.unfiledId(loc.pageId);
     if (!containerId) return false;
+
+    let dropPos: FreeformPos | undefined;
+    if (containerId === GLOBAL_UNFILED_ID) {
+      const gPos = store.project.globalUnfiledPos;
+      if (gPos && hasOwn(gPos, firstId)) dropPos = gPos[firstId];
+    } else if (!loc.parentId && !loc.axisId) {
+      const pPos = store.findPage(loc.pageId)?.unfiledPos;
+      if (pPos && hasOwn(pPos, firstId)) dropPos = pPos[firstId];
+    }
 
     // 往后移传 to + 2，经 moveNodes 剔除插入点前被移动项后正好落在 to + 1
     const index = delta < 0 ? from - 1 : to + 2;
-    const moved = store.moveNodes(tops, containerId, index);
+    const moved = store.moveNodes(tops, containerId, index, dropPos);
     if (moved && store.selection.nodeId) {
       bus.emit('focus-node', { nodeId: store.selection.nodeId });
     }
     return moved;
   }
 
+  function visibleCanvasOrder(): string[] {
+    const page = store.activePage();
+    const out: string[] = [];
+    const stack: string[] = [];
+    for (const axis of page.axes) {
+      for (let i = axis.nodes.length - 1; i >= 0; i--) {
+        stack.push(axis.nodes[i]!);
+      }
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        const node = store.findNode(id);
+        if (!node) continue;
+        out.push(id);
+        if (!store.isCollapsed(id) && node.children.length > 0) {
+          for (let i = node.children.length - 1; i >= 0; i--) {
+            stack.push(node.children[i]!);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   function navigateCanvas(key: 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'): boolean {
-    const order = store.pageOrder();
+    const order = visibleCanvasOrder();
     if (order.length === 0) return false;
 
     const current = store.selection.nodeId;
@@ -195,6 +236,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
   }
 
   function onKeyDown(ev: KeyboardEvent): void {
+    if (ev.defaultPrevented) return;
     if (dialog.openCount > 0 || searchModal.isOpen || menu.isOpen || deps.isOverlayOpen()) {
       return;
     }
@@ -220,7 +262,6 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
         const digitStr = keyMatch?.[0] ?? codeMatch?.[1];
         if (digitStr) {
           ev.preventDefault();
-          setAlt(false);
           deps.onAction.gotoFavoriteByIndex(Number(digitStr) - 1);
           return;
         }
@@ -260,6 +301,7 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
       if (nodeId || store.selection.axisId) {
         store.select(null);
       }
+      deps.onAction.onClearFreeformSelection?.();
       return;
     }
 
@@ -298,6 +340,17 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
     }
   }
 
+  function resolveNodesClipboard(ids: readonly string[]): ClipboardData | null {
+    const valid = store.topmost(ids.filter((id) => Boolean(store.findNode(id))));
+    if (valid.length > 0) {
+      const extracted = extractClipboardData(store.project, valid, {
+        getAssetBytes: deps.onAction.getAssetBytes,
+      });
+      if (extracted) return extracted;
+    }
+    return store.clipboard;
+  }
+
   function applyTextPasteToNode(
     targetId: string,
     classified: Exclude<ReturnType<typeof classifyPasteText>, { kind: 'none' }>
@@ -306,9 +359,10 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
     if (!node) return '';
 
     if (classified.kind === 'nodes') {
-      if (!store.clipboard) return '剪贴板里没有可粘贴的节点';
+      const clipData = resolveNodesClipboard(classified.ids);
+      if (!clipData) return '剪贴板里没有可粘贴的节点';
       const before = node.children.length;
-      const result = store.paste({ nodeId: targetId, asChild: true });
+      const result = store.paste({ nodeId: targetId, asChild: true }, clipData);
       if (!result) return '没有可以粘贴的位置';
       deps.onAction.onPasteResult?.(result);
       const after = store.findNode(targetId)?.children.length ?? before;
@@ -386,12 +440,36 @@ export function attachKeyboardAndPaste(deps: KeyboardPasteDeps): KeyboardPasteAp
 
     ev.preventDefault();
 
-    if (classified.kind === 'nodes' && !store.clipboard) {
-      toast.show('剪贴板里没有可粘贴的节点');
-      return true;
+    if (classified.kind === 'nodes') {
+      const clipData = resolveNodesClipboard(classified.ids);
+      if (!clipData) {
+        toast.show('剪贴板里没有可粘贴的节点');
+        return true;
+      }
+      if (!onCanvas) {
+        const pageId = store.activePage().id;
+        const result = store.paste({ containerId: store.unfiledId(pageId) }, clipData);
+        if (!result) {
+          toast.show('没有可以粘贴的位置', { kind: 'warn' });
+          return true;
+        }
+        deps.onAction.onPasteResult?.(result);
+        toast.show(`已粘贴 ${result.roots.length} 个节点到自由画板`, { kind: 'warn' });
+        return true;
+      }
     }
 
     if (!onCanvas) {
+      if (classified.kind === 'outline') {
+        const result = applyParsedOutlineToStore(store, null, classified.rows);
+        toast.show(
+          result.count > 0
+            ? `已按大纲新建 ${result.count} 个节点（已放入「自由画板」，拖到时间轴上即可归类）`
+            : '已在自由画板新建节点',
+          { kind: 'warn' }
+        );
+        return true;
+      }
       const pageId = store.activePage().id;
       const newId = store.addUnfiled(pageId);
       if (!newId) return false;

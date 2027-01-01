@@ -362,9 +362,16 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
         ? `当前文件：${fileName}（点击修改项目名称）`
         : '尚未保存到文件（点击修改项目名称）';
     }
+    const neverSaved =
+      !lastInfo.dirty && !store.lastSavedAt && !fileName && store.lastSavedKind !== 'draft';
     if (projectDirtyDotEl) {
       projectDirtyDotEl.classList.toggle('is-dirty', Boolean(lastInfo.dirty));
-      projectDirtyDotEl.title = lastInfo.dirty ? '有未保存的修改' : '已保存';
+      projectDirtyDotEl.classList.toggle('is-unsaved', neverSaved);
+      projectDirtyDotEl.title = lastInfo.dirty
+        ? '有未保存的修改'
+        : neverSaved
+          ? '尚未保存到文件'
+          : '已保存';
     }
     if (mobileDockPanelBtn) {
       const selCount = store.selectedIds().length;
@@ -396,6 +403,9 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
     }
 
     const savedAt = formatTime(store.lastSavedAt);
+    const fileName = getFileName();
+    const neverSaved =
+      !lastInfo.dirty && !store.lastSavedAt && !fileName && store.lastSavedKind !== 'draft';
     if (lastInfo.dirty) {
       parts.push('已修改，尚未保存');
       if (savedAt) {
@@ -408,6 +418,8 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       if (savedAt) {
         parts.push(`草稿保存于 ${savedAt}`);
       }
+    } else if (neverSaved) {
+      parts.push('尚未保存');
     } else {
       parts.push('已保存');
       if (savedAt) {
@@ -420,7 +432,6 @@ export function createTopbarAndStatus(opts: TopbarStatusOptions): TopbarStatusAp
       parts.push(draftHint);
     }
 
-    const fileName = getFileName();
     if (fileName) {
       parts.push(fileName);
     }

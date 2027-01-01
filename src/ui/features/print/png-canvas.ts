@@ -571,34 +571,55 @@ async function decodeImageAsset(
       const blob = new Blob([toBlobPart(bytes)], { type: mime });
       if (typeof createImageBitmap === 'function') {
         const dims = sniffImageDimensions(bytes);
-        const resizeOptions: ImageBitmapOptions = dims
-          ? (() => {
-              const r = Math.min(1, targetMaxW / dims.width, targetMaxH / dims.height);
-              return {
-                resizeWidth: Math.max(1, Math.round(dims.width * r)),
-                resizeHeight: Math.max(1, Math.round(dims.height * r)),
-                resizeQuality: 'high',
-              };
-            })()
-          : {
-              resizeWidth: targetMaxW,
-              resizeHeight: targetMaxH,
-              resizeQuality: 'high',
-            };
-        try {
-          const bitmap = await createImageBitmap(blob, resizeOptions);
-          if (bitmap.width > 0 && bitmap.height > 0) {
-            return {
-              drawable: bitmap,
-              width: bitmap.width,
-              height: bitmap.height,
-              bitmap,
-            };
-          }
-          bitmap.close();
-        } catch {
+        if (!dims) {
+          // 无法嗅探头尺寸（BMP/AVIF 等）时先按原尺寸解码，再按真实宽高比缩放，避免被拉伸到固定框
           try {
-            const bitmap = await createImageBitmap(blob);
+            const rawBitmap = await createImageBitmap(blob);
+            if (rawBitmap.width > 0 && rawBitmap.height > 0) {
+              const r = Math.min(1, targetMaxW / rawBitmap.width, targetMaxH / rawBitmap.height);
+              if (r < 1) {
+                try {
+                  const resized = await createImageBitmap(rawBitmap, {
+                    resizeWidth: Math.max(1, Math.round(rawBitmap.width * r)),
+                    resizeHeight: Math.max(1, Math.round(rawBitmap.height * r)),
+                    resizeQuality: 'high',
+                  });
+                  rawBitmap.close();
+                  return {
+                    drawable: resized,
+                    width: resized.width,
+                    height: resized.height,
+                    bitmap: resized,
+                  };
+                } catch {
+                  return {
+                    drawable: rawBitmap,
+                    width: rawBitmap.width,
+                    height: rawBitmap.height,
+                    bitmap: rawBitmap,
+                  };
+                }
+              }
+              return {
+                drawable: rawBitmap,
+                width: rawBitmap.width,
+                height: rawBitmap.height,
+                bitmap: rawBitmap,
+              };
+            }
+            rawBitmap.close();
+          } catch {
+            // 例如 SVG 等格式在部分浏览器不支持 createImageBitmap，降级为 HTMLImageElement
+          }
+        } else {
+          const r = Math.min(1, targetMaxW / dims.width, targetMaxH / dims.height);
+          const resizeOptions: ImageBitmapOptions = {
+            resizeWidth: Math.max(1, Math.round(dims.width * r)),
+            resizeHeight: Math.max(1, Math.round(dims.height * r)),
+            resizeQuality: 'high',
+          };
+          try {
+            const bitmap = await createImageBitmap(blob, resizeOptions);
             if (bitmap.width > 0 && bitmap.height > 0) {
               return {
                 drawable: bitmap,
@@ -609,7 +630,20 @@ async function decodeImageAsset(
             }
             bitmap.close();
           } catch {
-            // 例如 SVG 等格式在部分浏览器不支持 createImageBitmap，降级为 HTMLImageElement
+            try {
+              const bitmap = await createImageBitmap(blob);
+              if (bitmap.width > 0 && bitmap.height > 0) {
+                return {
+                  drawable: bitmap,
+                  width: bitmap.width,
+                  height: bitmap.height,
+                  bitmap,
+                };
+              }
+              bitmap.close();
+            } catch {
+              // 例如 SVG 等格式在部分浏览器不支持 createImageBitmap，降级为 HTMLImageElement
+            }
           }
         }
       }

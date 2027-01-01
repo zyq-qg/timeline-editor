@@ -167,14 +167,34 @@ export function createMediaPlayer(opts: MediaPlayerOptions): MediaPlayer {
     activeNodeId = null;
   }
 
+  function hasUpperOverlay(): boolean {
+    if (!overlay) return false;
+    const children = Array.from(document.body.children);
+    const idx = children.indexOf(overlay);
+    if (idx < 0) return false;
+    for (let i = idx + 1; i < children.length; i++) {
+      const child = children[i];
+      if (
+        child instanceof HTMLElement &&
+        child.id !== 'toast' &&
+        child.matches('.overlay, .dialog, .search-overlay, .menu, .help-overlay')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function onKeyDown(ev: KeyboardEvent): void {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'Escape') {
+      if (hasUpperOverlay()) return;
       ev.preventDefault();
-      ev.stopPropagation();
+      ev.stopImmediatePropagation();
       close();
       return;
     }
-    if (!imgEl) return;
+    if (!imgEl || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key === 'ArrowLeft') {
       ev.preventDefault();
       step(-1);

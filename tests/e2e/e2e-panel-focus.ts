@@ -156,6 +156,7 @@ try {
         switchIncomplete: boolean;
         switchOpenDisabled: boolean;
         storedWhileIncompleteType: string;
+        storedWhileTypingType: string;
         linksAfterEdit: Array<{ type: string; target: string; label: string }>;
         linksAfterRemove: number;
       }>(`
@@ -221,6 +222,9 @@ try {
         targetIn2.value = 'D:\\\\docs\\\\v1.pdf';
         targetIn2.dispatchEvent(new Event('input', { bubbles: true }));
         await new Promise(r => requestAnimationFrame(r));
+        const storedWhileTypingType = s.findNode(${JSON.stringify(ids.n1)}).links[0].type;
+        targetIn2.dispatchEvent(new Event('blur'));
+        await new Promise(r => requestAnimationFrame(r));
         const linksAfterEdit = structuredClone(s.findNode(${JSON.stringify(ids.n1)}).links);
 
         savedRow.querySelector('button[aria-label="移除这个链接"]').click();
@@ -244,6 +248,7 @@ try {
           switchIncomplete,
           switchOpenDisabled,
           storedWhileIncompleteType,
+          storedWhileTypingType,
           linksAfterEdit,
           linksAfterRemove,
         };
@@ -265,6 +270,7 @@ try {
       assert.strictEqual(res.switchIncomplete, true);
       assert.strictEqual(res.switchOpenDisabled, true);
       assert.strictEqual(res.storedWhileIncompleteType, 'web', '未填目标前不应覆盖原链接');
+      assert.strictEqual(res.storedWhileTypingType, 'web', 'U11：切换类型输入期间未失焦/回车前不应覆盖原链接');
       assert.deepStrictEqual(res.linksAfterEdit, [
         { type: 'file', target: 'D:\\docs\\v1.pdf', label: '设计文档' },
       ]);

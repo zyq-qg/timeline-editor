@@ -376,27 +376,51 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
     let targetControl: HTMLInputElement | HTMLSelectElement | null = null;
     let labelControl: HTMLInputElement | null = null;
     let openButton: HTMLButtonElement | null = null;
+    let hintEl: HTMLElement | null = null;
 
     function stored(): LinkRef | undefined {
       return store.findNode(nodeId)?.links[index];
     }
 
-    function commit(): void {
+    function setHint(text: string): void {
+      if (hintEl) hintEl.textContent = text;
+    }
+
+    function commit(force = false): void {
       if (!typeControl || !targetControl || !labelControl || !openButton) return;
+      const base = stored();
       const rawType = typeControl.value;
       const type: LinkType = isLinkType(rawType) ? rawType : 'web';
       const target = targetControl.value.trim();
       const label = labelControl.value;
       const next: LinkRef = { type, target, label };
+      const isDraftSwitch = Boolean(draftType && base && draftType !== base.type);
       const complete = Boolean(target);
 
+      // 切换类型进入草稿态时，文本输入仅在失焦/回车/显式提交时才覆盖原链接（防首字符即不可逆替换）
+      if (isDraftSwitch && !force && (type === 'web' || type === 'file')) {
+        setHint('请先填写链接目标，失焦或按回车后才会替换原来的链接');
+        row.classList.add('is-incomplete');
+        openButton.disabled = true;
+        return;
+      }
+
       if (complete) {
-        store.setLink(nodeId, index, next, 'panel');
+        const ok = store.setLink(nodeId, index, next, 'panel');
         const freshLink = stored();
-        if (freshLink && freshLink.type === next.type) {
+        if (!ok || !freshLink || freshLink.type !== next.type) {
+          setHint(type === 'web' ? '仅支持 http:// 或 https:// 链接' : '链接目标无效');
+          row.classList.add('is-incomplete');
+          openButton.disabled = true;
+          return;
+        }
+        if (draftType) {
           draftType = null;
         }
+        setHint('请先填写链接目标，填好后才会替换原来的链接');
         notifyEdited();
+      } else {
+        setHint('请先填写链接目标，填好后才会替换原来的链接');
       }
       row.classList.toggle('is-incomplete', !complete);
       openButton.disabled = !complete;
@@ -426,12 +450,25 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
         nodeId,
         activeTarget,
         index,
-        () => commit()
+        () => commit(false),
+        (ev: KeyboardEvent) => {
+          if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            commit(true);
+          }
+        }
       );
+      if (fresh && nextTargetControl instanceof HTMLInputElement) {
+        nextTargetControl.addEventListener('blur', () => {
+          if (nextTargetControl.value.trim()) {
+            commit(true);
+          }
+        });
+      }
       const nextLabelControl = textInput(
         link.label,
         '显示文字（可留空）',
-        () => commit(),
+        () => commit(false),
         `link:${index}:label`
       );
       const nextOpenButton = h(
@@ -447,11 +484,19 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
         },
         '打开'
       );
+      const nextHintEl = h(
+        'span',
+        { class: 'panel-link-hint' },
+        fresh
+          ? '请先填写链接目标，失焦或按回车后才会替换原来的链接'
+          : '请先填写链接目标，填好后才会替换原来的链接'
+      );
 
       typeControl = nextTypeControl;
       targetControl = nextTargetControl;
       labelControl = nextLabelControl;
       openButton = nextOpenButton;
+      hintEl = nextHintEl;
 
       row.classList.toggle('is-incomplete', fresh);
       row.appendChild(
@@ -475,13 +520,7 @@ export function createPropertyPanel(opts: PropertyPanelOptions): PropertyPanel {
       row.appendChild(nextTargetControl);
       row.appendChild(nextLabelControl);
       row.appendChild(nextOpenButton);
-      row.appendChild(
-        h(
-          'span',
-          { class: 'panel-link-hint' },
-          '请先填写链接目标，填好后才会替换原来的链接'
-        )
-      );
+      row.appendChild(nextHintEl);
     }
 
     build();

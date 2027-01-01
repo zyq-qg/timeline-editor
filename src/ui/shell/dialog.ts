@@ -87,7 +87,6 @@ export function createDialog(): DialogApi {
     if (ev.key !== 'Escape' && ev.key !== 'Tab') return;
     const top = stack[stack.length - 1];
     if (!top) return;
-    if (document.querySelector('.menu') || document.querySelector('.search-overlay')) return;
     if (hasOverlayAbove(top.overlay)) return;
 
     if (ev.key === 'Escape') {
@@ -194,7 +193,7 @@ export function createDialog(): DialogApi {
         );
       });
 
-      const boxClasses = ['dialog'];
+      const boxClasses = ['dialog', 'dialog-box'];
       if (opts.wide) boxClasses.push('dialog-wide');
       if (opts.className) boxClasses.push(opts.className);
 

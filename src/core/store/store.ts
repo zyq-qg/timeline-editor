@@ -461,6 +461,27 @@ export function createStore() {
     }
   }
 
+  function expandAncestors(nodeId: string): boolean {
+    if (!hasOwn(content.nodes, nodeId)) return false;
+    let changed = false;
+    const seen = new Set<string>();
+    let loc = locateNode(content, nodeId);
+    let cursor = loc ? loc.parentId : null;
+    while (cursor && hasOwn(content.nodes, cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (viewState.collapsed[cursor]) {
+        delete viewState.collapsed[cursor];
+        changed = true;
+      }
+      loc = locateNode(content, cursor);
+      cursor = loc ? loc.parentId : null;
+    }
+    if (changed) {
+      emit({ label: '展开祖先节点', origin: 'view', transient: true });
+    }
+    return changed;
+  }
+
   function addNodeToAxis(axisId: string): string | null {
     if (!findAxis(content, axisId)) return null;
     const nodeId = uid('nd');
@@ -1504,6 +1525,33 @@ export function createStore() {
     emit({ label: '', origin: 'select', transient: true });
   }
 
+  function selectMany(ids: readonly string[], primaryId?: string | null): void {
+    const valid: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!id || seen.has(id) || !hasOwn(content.nodes, id)) continue;
+      seen.add(id);
+      valid.push(id);
+    }
+    const nextPrimary =
+      valid.length === 0
+        ? null
+        : primaryId && seen.has(primaryId)
+          ? primaryId
+          : valid[valid.length - 1] ?? null;
+    const samePrimary = selection.nodeId === nextPrimary && selection.axisId === null;
+    const sameList =
+      selection.nodeIds.length === valid.length &&
+      selection.nodeIds.every((id, i) => id === valid[i]);
+    if (samePrimary && sameList) return;
+    selection = {
+      nodeId: nextPrimary,
+      nodeIds: valid,
+      axisId: null,
+    };
+    emit({ label: '', origin: 'select', transient: true });
+  }
+
   function selectAll(): string[] {
     const all = pageOrder(content, activePage().id);
     selection = {
@@ -1546,9 +1594,9 @@ export function createStore() {
     return [...extracted.roots];
   }
 
-  function paste(target?: PasteTarget): PasteResult | null {
-    if (!clipboard || clipboard.roots.length === 0) return null;
-    const clip = clipboard;
+  function paste(target?: PasteTarget, overrideData?: ClipboardData): PasteResult | null {
+    const clip = overrideData ?? clipboard;
+    if (!clip || clip.roots.length === 0) return null;
     let outcome: PasteResult | null = null;
     commit('粘贴节点', (draft) => {
       outcome = applyPasteToDraft(draft, activePage().id, clip, target ?? {}, {
@@ -1856,6 +1904,7 @@ export function createStore() {
 
     // 浏览状态与选择
     toggleCollapse,
+    expandAncestors,
     setActivePage,
     setView,
     setViewDefaults,
@@ -1866,6 +1915,7 @@ export function createStore() {
     toggleFavoriteAxis,
     favoriteAxisIds,
     select,
+    selectMany,
     selectAll,
 
     // 剪贴板

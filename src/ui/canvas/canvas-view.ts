@@ -220,38 +220,6 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     );
   }
 
-  function renderUnfiled(page: Page, orientation: ViewOrientation): HTMLElement | null {
-    const ids = page.unfiled;
-    if (!ids || ids.length === 0) return null;
-
-    const unfiledId = store.unfiledId(page.id);
-    const body = h(
-      'ol',
-      { class: 'axis-body unfiled-body' },
-      ids.map((nid, index) =>
-        renderNodeItem(cardCtx, nid, 0, branchColor(index, store.viewState.theme), true)
-      )
-    );
-
-    const head = h('div', { class: 'axis-head' }, [
-      h('span', { class: 'axis-title unfiled-title' }, '未归类'),
-      h('span', { class: 'axis-count' }, `${ids.length} 个节点`),
-      h('span', { class: 'unfiled-hint' }, '拖到某条时间轴上，或者右键删除'),
-    ]);
-
-    return h(
-      'section',
-      {
-        class: `axis axis-${orientation} axis-unfiled`,
-        dataset: {
-          axisId: unfiledId,
-          containerId: unfiledId,
-        },
-      },
-      [head, body]
-    );
-  }
-
   const HEAD_TO_FIRST_GAP = 44;
   const MIN_AXIS_SEG_GAP = 56;
   const LEVEL1_TRUNK_GAP = 36;
@@ -721,10 +689,15 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
 
   function patchNode(nodeId: string): boolean {
     const ok = patchNodeCard(cardCtx, nodeId);
-    if (ok && (store.viewState.view === 'horizontal' || store.viewState.view === 'fishbone')) {
-      relayoutActiveAxes();
-      zoom.syncSizer();
-      connectors.schedule();
+    if (ok) {
+      const li = nodeElMap.get(nodeId);
+      const card = li?.querySelector(':scope > .node-card');
+      if (card) connectors.observeCard(card);
+      if (store.viewState.view === 'horizontal' || store.viewState.view === 'fishbone') {
+        relayoutActiveAxes();
+        zoom.syncSizer();
+        connectors.schedule();
+      }
     }
     return ok;
   }
@@ -821,13 +794,17 @@ export function createCanvasView(opts: CanvasViewOptions): CanvasViewApi {
     zoom.syncSizer();
     const axisRect = axisEl.getBoundingClientRect();
     const canvasRect = canvasEl.getBoundingClientRect();
-    if (store.viewState.view === 'vertical') {
-      const dx = axisRect.left + axisRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
-      canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
-    } else {
-      const dy = axisRect.top + axisRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
-      canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
-    }
+    const pad = 24;
+    const dx =
+      axisRect.width > canvasEl.clientWidth
+        ? axisRect.left - canvasRect.left - pad
+        : axisRect.left + axisRect.width / 2 - (canvasRect.left + canvasEl.clientWidth / 2);
+    const dy =
+      axisRect.height > canvasEl.clientHeight
+        ? axisRect.top - canvasRect.top - pad
+        : axisRect.top + axisRect.height / 2 - (canvasRect.top + canvasEl.clientHeight / 2);
+    canvasEl.scrollLeft = Math.max(0, canvasEl.scrollLeft + Math.round(dx));
+    canvasEl.scrollTop = Math.max(0, canvasEl.scrollTop + Math.round(dy));
     return true;
   }
 

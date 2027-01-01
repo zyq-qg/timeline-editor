@@ -38,6 +38,7 @@ export function createZoomController(
   panelEl: HTMLElement | null,
   onChange?: (scale: number) => void
 ): ZoomController {
+  void panelEl;
   let scale = 1;
   let sizer: HTMLElement | null = null;
   let stage: HTMLElement | null = null;
@@ -121,15 +122,13 @@ export function createZoomController(
 
   function altWheelToHorizontal(event: WheelEvent): void {
     if (!event.altKey) return;
-    const target = event.currentTarget;
-    if (!(target instanceof HTMLElement)) return;
     const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-    // 只要按着 Alt 就始终拦下默认行为：横向已经滚到头时，浏览器不能回退成纵向滚动
+    // 只要按着 Alt 且在画布上就拦下默认行为：横向已经滚到头时，浏览器不能回退成纵向滚动
     event.preventDefault();
     if (!delta) return;
     // deltaMode：0 像素、1 行、2 页；后两种换算成像素
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? target.clientWidth : 1;
-    target.scrollLeft += delta * unit;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvasEl.clientWidth : 1;
+    canvasEl.scrollLeft += delta * unit;
   }
 
   // 双指捏合缩放（Touch Events，以双指中心点为视口锚点补偿滚动位置）
@@ -142,6 +141,14 @@ export function createZoomController(
     return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
   }
 
+  function canvasPadding(): { left: number; top: number } {
+    const cs = getComputedStyle(canvasEl);
+    return {
+      left: parseFloat(cs.paddingLeft) || 0,
+      top: parseFloat(cs.paddingTop) || 0,
+    };
+  }
+
   function onTouchStart(ev: TouchEvent): void {
     if (ev.touches.length === 2) {
       const t1 = ev.touches[0]!;
@@ -149,8 +156,9 @@ export function createZoomController(
       pinchStartDist = touchDist(t1, t2);
       pinchStartScale = scale;
       const rect = canvasEl.getBoundingClientRect();
-      const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
-      const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      const pad = canvasPadding();
+      const midX = (t1.clientX + t2.clientX) / 2 - rect.left - pad.left;
+      const midY = (t1.clientY + t2.clientY) / 2 - rect.top - pad.top;
       pinchAnchorX = (canvasEl.scrollLeft + midX) / scale;
       pinchAnchorY = (canvasEl.scrollTop + midY) / scale;
     }
@@ -163,8 +171,9 @@ export function createZoomController(
     const t2 = ev.touches[1]!;
     const nextScale = set(pinchStartScale * (touchDist(t1, t2) / pinchStartDist));
     const rect = canvasEl.getBoundingClientRect();
-    const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
-    const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+    const pad = canvasPadding();
+    const midX = (t1.clientX + t2.clientX) / 2 - rect.left - pad.left;
+    const midY = (t1.clientY + t2.clientY) / 2 - rect.top - pad.top;
     canvasEl.scrollLeft = Math.max(0, pinchAnchorX * nextScale - midX);
     canvasEl.scrollTop = Math.max(0, pinchAnchorY * nextScale - midY);
   }
@@ -176,7 +185,6 @@ export function createZoomController(
   }
 
   canvasEl.addEventListener('wheel', altWheelToHorizontal, { passive: false });
-  panelEl?.addEventListener('wheel', altWheelToHorizontal, { passive: false });
   canvasEl.addEventListener('touchstart', onTouchStart, { passive: true });
   canvasEl.addEventListener('touchmove', onTouchMove, { passive: false });
   canvasEl.addEventListener('touchend', onTouchEnd, { passive: true });
@@ -187,7 +195,6 @@ export function createZoomController(
 
   function destroy(): void {
     canvasEl.removeEventListener('wheel', altWheelToHorizontal);
-    panelEl?.removeEventListener('wheel', altWheelToHorizontal);
     canvasEl.removeEventListener('touchstart', onTouchStart);
     canvasEl.removeEventListener('touchmove', onTouchMove);
     canvasEl.removeEventListener('touchend', onTouchEnd);

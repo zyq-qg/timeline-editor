@@ -297,6 +297,10 @@ export function buildNodeCard(
       oncontextmenu: (event: MouseEvent) => {
         event.preventDefault();
         event.stopPropagation();
+        const card = event.currentTarget;
+        if (card instanceof HTMLElement && card.dataset.touchDragging === '1') {
+          return;
+        }
         if (!store.selection.nodeIds.includes(nodeId)) {
           store.select(nodeId);
         }

@@ -529,6 +529,7 @@ export function createDraftMergeModal(opts: DraftMergeModalOptions): DraftMergeC
     const action = await dialog.open<'cancel' | 'merge' | 'overwrite'>({
       title: '本地项目与草稿不一致',
       wide: true,
+      className: 'dialog-merge',
       content,
       actions: [
         { label: '取消', value: 'cancel' },

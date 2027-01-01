@@ -159,8 +159,9 @@
     overflow: visible;
     background: #fff;
   }
-  .topbar, .topbar-popover, .page-tabs, .workspace, .statusbar, .toast, .overlay,
-  .print-toolbar {
+  .topbar, .topbar-popover, .page-tabs, .workspace, .workspace-banner,
+  .statusbar, .toast, .overlay, .print-toolbar,
+  .mobile-dock, .help-overlay, .search-overlay {
     display: none !important;
   }
   /* 打印时即使打印视图还处在隐藏状态也要输出：

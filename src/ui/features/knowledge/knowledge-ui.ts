@@ -129,10 +129,16 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     scheduleSave();
   });
 
+  function escAttr(val: string): string {
+    return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(val)
+      : val.replace(/["\\\r\n]/g, '\\$&');
+  }
+
   function patchCardDom(nodeId: string): void {
     const node = knowledgeStore.data.nodes[nodeId];
     if (!node) return;
-    const item = document.querySelector<HTMLElement>(`.knowledge-item[data-knowledge-node-id="${nodeId}"]`);
+    const item = document.querySelector<HTMLElement>(`.knowledge-item[data-knowledge-node-id="${escAttr(nodeId)}"]`);
     if (!item) return;
     const titleEl = item.querySelector<HTMLElement>('.node-title');
     if (titleEl) {
@@ -447,7 +453,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       for (const cm of cat.comments) {
         if (optsSync?.excludeCommentIds?.has(cm.id)) continue;
         const frame = stageEl.querySelector<HTMLElement>(
-          `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
+          `:scope > .freeform-comment[data-comment-id="${escAttr(cm.id)}"]`
         );
         const bounds = boundsMap.get(cm.id);
         if (!frame || !bounds) continue;
@@ -575,7 +581,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         const el =
           primaryKind === 'node' && nid === primaryId
             ? primaryEl
-            : stageEl.querySelector<HTMLElement>(`:scope > .knowledge-item[data-knowledge-node-id="${nid}"]`);
+            : stageEl.querySelector<HTMLElement>(`:scope > .knowledge-item[data-knowledge-node-id="${escAttr(nid)}"]`);
         if (!el) continue;
         const ox = parseFloat(el.style.left) || 20;
         const oy = parseFloat(el.style.top) || 20;
@@ -592,7 +598,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         const el =
           primaryKind === 'comment' && cid === primaryId
             ? primaryEl
-            : stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${cid}"]`);
+            : stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${escAttr(cid)}"]`);
         if (!el) continue;
         const fx = parseFloat(el.style.left) || 8;
         const fy = parseFloat(el.style.top) || 8;
@@ -638,14 +644,51 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       const sScrollL = boardEl.scrollLeft;
       const sScrollT = boardEl.scrollTop;
       let moved = false;
+      let capturedPointer = false;
+      let lostCaptureTimer: ReturnType<typeof setTimeout> | null = null;
       let lastDelta = { dx: 0, dy: 0 };
       let hoverTargetParentId: string | null = primaryInitialParentId;
 
       const cleanupListeners = (): void => {
+        if (lostCaptureTimer !== null) {
+          clearTimeout(lostCaptureTimer);
+          lostCaptureTimer = null;
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', finish);
         window.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', onBlurCancel);
+        window.removeEventListener('keydown', onEscCancel);
+        if (capturedPointer) {
+          capturedPointer = false;
+          primaryEl.removeEventListener('lostpointercapture', onLostCapture);
+          try {
+            if (primaryEl.hasPointerCapture?.(pid)) {
+              primaryEl.releasePointerCapture(pid);
+            }
+          } catch {
+            /* 忽略 */
+          }
+        }
         if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+      };
+
+      const revertPreview = (): void => {
+        for (const [id, el] of movingNodeEls) {
+          const o = nodeOrigins.get(id);
+          if (o) {
+            el.style.left = `${o.x}px`;
+            el.style.top = `${o.y}px`;
+          }
+        }
+        for (const [cid, el] of movingFrameEls) {
+          const o = frameOrigins.get(cid);
+          if (o) {
+            el.style.left = `${o.x}px`;
+            el.style.top = `${o.y}px`;
+          }
+        }
+        syncCommentFramesDom();
       };
 
       const onMove = (moveEv: PointerEvent): void => {
@@ -655,6 +698,13 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
         if (!moved) {
           moved = true;
+          try {
+            primaryEl.setPointerCapture?.(pid);
+            capturedPointer = true;
+            primaryEl.addEventListener('lostpointercapture', onLostCapture);
+          } catch {
+            /* 忽略 */
+          }
           onDragStateChange?.(true);
           try {
             window.getSelection()?.removeAllRanges();
@@ -718,8 +768,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         drawGuides(overCanvas ? [] : snap.guides);
       };
 
-      const finish = (upEv: PointerEvent): void => {
-        if (upEv.pointerId !== pid) return;
+      const finishDrag = (isCancel: boolean, clientX: number, clientY: number): void => {
         cleanupListeners();
         const wasMoved = moved;
         const finalTarget = hoverTargetParentId;
@@ -729,22 +778,27 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         canvasEl.classList.remove('is-drop-from-unfiled');
         setCommentDragFeedback(null, null);
         drawGuides([]);
-        if (!wasMoved) return;
+        if (!wasMoved) {
+          onDragStateChange?.(false);
+          return;
+        }
         armTrailingClickSuppression();
-
-        const isCancel = upEv.type === 'pointercancel';
         onDragStateChange?.(false);
+
+        if (isCancel) {
+          revertPreview();
+          return;
+        }
 
         const cRect = canvasEl.getBoundingClientRect();
         if (
-          !isCancel &&
           movingLeafNodeIds.length > 0 &&
-          upEv.clientX >= cRect.left &&
-          upEv.clientX <= cRect.right &&
-          upEv.clientY >= cRect.top &&
-          upEv.clientY <= cRect.bottom
+          clientX >= cRect.left &&
+          clientX <= cRect.right &&
+          clientY >= cRect.top &&
+          clientY <= cRect.bottom
         ) {
-          const hit = document.elementFromPoint(upEv.clientX, upEv.clientY);
+          const hit = document.elementFromPoint(clientX, clientY);
           const axisEl = hit instanceof Element ? hit.closest<HTMLElement>('.axis[data-axis-id]') : null;
           const axisId = axisEl?.dataset.axisId || projectStore.activePage().axes[0]?.id;
           if (axisId) {
@@ -778,7 +832,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
           nextPos[id] = { x: nx, y: ny };
           if (nx !== o.x || ny !== o.y) changed = true;
         }
-        const reparentChanged = !isCancel && canReparent && finalTarget !== primaryInitialParentId;
+        const reparentChanged = canReparent && finalTarget !== primaryInitialParentId;
         if (reparentChanged) {
           knowledgeStore.reparentItems(cat.id, {
             nodeIds: movingNodeIds,
@@ -794,10 +848,32 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
         }
       };
 
+      const finish = (upEv: PointerEvent): void => {
+        if (upEv.pointerId !== pid) return;
+        finishDrag(upEv.type === 'pointercancel', upEv.clientX, upEv.clientY);
+      };
+      const onBlurCancel = (): void => finishDrag(true, 0, 0);
+      const onEscCancel = (keyEv: KeyboardEvent): void => {
+        if (keyEv.key === 'Escape') {
+          keyEv.preventDefault();
+          finishDrag(true, 0, 0);
+        }
+      };
+      const onLostCapture = (lcEv: PointerEvent): void => {
+        if (lcEv.pointerId !== pid) return;
+        if (lostCaptureTimer !== null) return;
+        lostCaptureTimer = setTimeout(() => {
+          lostCaptureTimer = null;
+          finishDrag(true, 0, 0);
+        }, 0);
+      };
+
       activeDragCleanup = cleanupListeners;
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', finish);
       window.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', onBlurCancel);
+      window.addEventListener('keydown', onEscCancel);
     };
 
     const startInlineRename = (frameEl: HTMLElement, cm: FreeformComment): void => {
@@ -826,6 +902,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
       };
       input.addEventListener('keydown', (ev: KeyboardEvent) => {
         ev.stopPropagation();
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Enter') {
           ev.preventDefault();
           finish(true);
@@ -1231,7 +1308,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
             const val = (ev.target as HTMLInputElement).value;
             knowledgeStore.updateComment(cat.id, cm.id, { title: val });
             const titleEl = document.querySelector<HTMLElement>(
-              `.freeform-comment[data-comment-id="${cm.id}"] .freeform-comment-title`
+              `.freeform-comment[data-comment-id="${escAttr(cm.id)}"] .freeform-comment-title`
             );
             if (titleEl) titleEl.textContent = val || '备注';
           },
@@ -1604,7 +1681,7 @@ export function createKnowledgeFeature(opts: KnowledgeFeatureOptions): Knowledge
     autoTidy: (stageEl, containerWidth) => {
       const cat = knowledgeStore.activeCategory();
       const cards = cat.rootIds.map((id) => {
-        const el = stageEl.querySelector<HTMLElement>(`.knowledge-item[data-knowledge-node-id="${id}"]`);
+        const el = stageEl.querySelector<HTMLElement>(`.knowledge-item[data-knowledge-node-id="${escAttr(id)}"]`);
         return {
           id,
           width: el ? Math.max(el.offsetWidth, 140) : 190,

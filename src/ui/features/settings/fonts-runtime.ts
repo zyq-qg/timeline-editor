@@ -608,8 +608,22 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
     }
   }
 
+  const rootHandleIds = new WeakMap<object, number>();
+  let nextRootHandleId = 1;
+  function rootIdentityKey(): string {
+    if (workspace.isServerManaged) return 'server';
+    const handle = workspace.getHandle();
+    if (!handle || typeof handle !== 'object') return 'none';
+    let id = rootHandleIds.get(handle);
+    if (!id) {
+      id = nextRootHandleId++;
+      rootHandleIds.set(handle, id);
+    }
+    return `h:${id}`;
+  }
+
   function manifestKey(settings: AppSettings): string {
-    return `${JSON.stringify(settings.fonts)}|${JSON.stringify(localFonts)}|${workspace.status}|${workspace.isServerManaged ? 's' : workspace.getHandle() ? 'h' : 'n'}`;
+    return `${JSON.stringify(settings.fonts)}|${JSON.stringify(localFonts)}|${workspace.status}|${rootIdentityKey()}`;
   }
 
   function refresh(nextSettings?: AppSettings): Promise<void> {
@@ -1119,26 +1133,41 @@ export function createFontsRuntime(opts: FontsRuntimeOptions): FontsRuntime {
   }
 
   async function resetRole(role: TypographyRole): Promise<boolean> {
-    if (localTypo[role]) {
+    const prev = localTypo[role] ? { ...localTypo[role] } : undefined;
+    if (prev) {
       delete localTypo[role];
       saveLocalTypoToStorage(localTypo);
     }
     const def = DEFAULT_TYPOGRAPHY[role];
-    return setRole(role, {
+    const ok = await setRole(role, {
       fontId: def.fontId,
       size: def.size,
       weight: def.weight,
       lineHeight: def.lineHeight,
     });
+    if (!ok && prev) {
+      localTypo[role] = prev;
+      saveLocalTypoToStorage(localTypo);
+      applyTypographyCssVars(currentSettings ?? workspace.getSettings());
+      emitChange();
+    }
+    return ok;
   }
 
   async function resetTypography(): Promise<boolean> {
+    const prevLocalTypo = { ...localTypo };
     localTypo = {};
     saveLocalTypoToStorage(localTypo);
     const ok = await workspace.saveSettings((draft) => {
       draft.typography = { roles: defaultTypography() };
     });
-    if (!ok) return false;
+    if (!ok) {
+      localTypo = prevLocalTypo;
+      saveLocalTypoToStorage(localTypo);
+      applyTypographyCssVars(currentSettings ?? workspace.getSettings());
+      emitChange();
+      return false;
+    }
     currentSettings = workspace.getSettings();
     applyTypographyCssVars(currentSettings);
     emitChange();

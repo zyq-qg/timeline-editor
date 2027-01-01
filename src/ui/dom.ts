@@ -262,13 +262,19 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-/** 判断事件目标是否落在按钮、链接或分隔条控件内部 */
+/** 判断事件目标是否落在按钮、链接、分隔条或画布外可聚焦控件内部 */
 export function isInteractiveControl(target: EventTarget | null): boolean {
-  if (target instanceof Element) {
-    return Boolean(target.closest('button, a, [role="separator"]'));
-  }
-  if (target instanceof Node && target.parentElement) {
-    return Boolean(target.parentElement.closest('button, a, [role="separator"]'));
-  }
-  return false;
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!el) return false;
+  if (el.closest('button, a, [role="separator"], [role="button"]')) return true;
+  const focusable = el.closest('[tabindex]:not([tabindex="-1"])');
+  if (!focusable) return false;
+  return !focusable.closest(
+    '#canvas, .canvas, .node-card, .unfiled-item, .freeform-comment, .unfiled-board, .unfiled-workbench'
+  );
 }

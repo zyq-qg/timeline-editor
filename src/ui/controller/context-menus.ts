@@ -61,8 +61,21 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
       toast.show('不能链接到节点自己', { kind: 'warn' });
       return;
     }
-    if (!store.addLink(targetNodeId, linkClipboard)) {
+    if (!store.findNode(linkClipboard.target)) {
+      toast.show('链接指向的节点已不存在', { kind: 'warn' });
+      return;
+    }
+    const targetNode = store.findNode(targetNodeId);
+    if (
+      targetNode?.links.some(
+        (lk) => lk.type === 'node' && lk.target === linkClipboard!.target
+      )
+    ) {
       toast.show('这个节点已经有指向它的链接了', { kind: 'warn' });
+      return;
+    }
+    if (!store.addLink(targetNodeId, linkClipboard)) {
+      toast.show('添加节点链接失败', { kind: 'warn' });
       return;
     }
     toast.show(`已添加指向「${linkClipboard.label}」的链接`);
@@ -116,7 +129,7 @@ export function createContextMenus(deps: ContextMenusDeps): ContextMenusApi {
       },
       {
         label: '粘贴节点链接',
-        disabled: !linkClipboard,
+        disabled: !linkClipboard || !store.findNode(linkClipboard.target),
         onClick: () => pasteNodeLink(nodeId),
       },
       { separator: true },

@@ -1746,7 +1746,7 @@ async function main(): Promise<void> {
         assert.deepStrictEqual(orderUndo, [ids.p1, ids.p2, ids.p3], 'Ctrl+Z 应撤销页面重排');
       });
 
-      await suite.check('Ctrl+F 居中聚焦选中节点（X/Y 双轴）及选中时间轴（纵向仅 X / 横向仅 Y）', async () => {
+      await suite.check('Ctrl+F 居中聚焦选中节点（X/Y 双轴）及选中时间轴（纵横均调整双轴带入视野）', async () => {
         const ids = await tabsPage.evaluate<{ ax1: string; ax2: string; nodeId: string }>(
           `const s = TL.store;` +
             `s.reset();` +
@@ -1777,8 +1777,8 @@ async function main(): Promise<void> {
         assert.strictEqual(nodeCenter.movedY, true, 'Ctrl+F 应滚动纵向位置以居中深处节点');
         assert.strictEqual(nodeCenter.inView, true, 'Ctrl+F 后选中节点应在画布视口内');
 
-        // 纵向视图选中时间轴按 Ctrl+F：仅调整 scrollLeft，scrollTop 保持不变
-        const vAxisRes = await tabsPage.evaluate<{ topBefore: number; topAfter: number; leftAfter: number }>(
+        // 纵向视图选中时间轴按 Ctrl+F（U21）：X/Y 双轴均调整以把目标轴带回视野
+        const vAxisRes = await tabsPage.evaluate<{ topBefore: number; topAfter: number; leftAfter: number; inView: boolean }>(
           `const s = TL.store;` +
             `const canvas = document.getElementById('canvas');` +
             `s.select(null, ${JSON.stringify(ids.ax2)});` +
@@ -1787,13 +1787,17 @@ async function main(): Promise<void> {
             `const topBefore = canvas.scrollTop;` +
             `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));` +
             `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
-            `return { topBefore, topAfter: canvas.scrollTop, leftAfter: canvas.scrollLeft };`,
+            `const ax = document.querySelector('.axis[data-axis-id="' + ${JSON.stringify(ids.ax2)} + '"]');` +
+            `const cr = canvas.getBoundingClientRect(); const ar = ax.getBoundingClientRect();` +
+            `const inView = ar.left < cr.right && ar.right > cr.left && ar.top < cr.bottom && ar.bottom > cr.top;` +
+            `return { topBefore, topAfter: canvas.scrollTop, leftAfter: canvas.scrollLeft, inView };`,
         );
-        assert.strictEqual(vAxisRes.topAfter, vAxisRes.topBefore, '纵向视图聚焦时间轴不应改变 scrollTop');
+        assert.strictEqual(vAxisRes.inView, true, '纵向视图聚焦时间轴后轴应在画布视口内');
+        assert.ok(vAxisRes.topAfter !== vAxisRes.topBefore, '纵向视图聚焦时间轴应同步调整 scrollTop（U21）');
         assert.ok(vAxisRes.leftAfter >= 0);
 
-        // 横向视图选中时间轴按 Ctrl+F：仅调整 scrollTop，scrollLeft 保持不变
-        const hAxisRes = await tabsPage.evaluate<{ leftBefore: number; leftAfter: number }>(
+        // 横向视图选中时间轴按 Ctrl+F（U21）：X/Y 双轴均调整以把目标轴带回视野
+        const hAxisRes = await tabsPage.evaluate<{ leftBefore: number; leftAfter: number; inView: boolean }>(
           `const s = TL.store;` +
             `s.setView('horizontal');` +
             `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
@@ -1804,9 +1808,13 @@ async function main(): Promise<void> {
             `const leftBefore = canvas.scrollLeft;` +
             `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));` +
             `await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));` +
-            `return { leftBefore, leftAfter: canvas.scrollLeft };`,
+            `const ax = document.querySelector('.axis[data-axis-id="' + ${JSON.stringify(ids.ax2)} + '"]');` +
+            `const cr = canvas.getBoundingClientRect(); const ar = ax.getBoundingClientRect();` +
+            `const inView = ar.left < cr.right && ar.right > cr.left && ar.top < cr.bottom && ar.bottom > cr.top;` +
+            `return { leftBefore, leftAfter: canvas.scrollLeft, inView };`,
         );
-        assert.strictEqual(hAxisRes.leftAfter, hAxisRes.leftBefore, '横向视图聚焦时间轴不应改变 scrollLeft');
+        assert.strictEqual(hAxisRes.inView, true, '横向视图聚焦时间轴后轴应在画布视口内');
+        assert.ok(hAxisRes.leftAfter !== hAxisRes.leftBefore, '横向视图聚焦时间轴应同步调整 scrollLeft（U21）');
       });
 
       await suite.check('Alt+1 / Alt+2 跨页快跳收藏时间轴并显示 kbd 提示', async () => {

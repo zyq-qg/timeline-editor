@@ -167,10 +167,11 @@ try {
         'embed 缩略图渲染',
       );
 
-      // 再导入 path 模式
+      // 再导入 path 模式（传入文件句柄，保持 mode: 'path'）
       await page.evaluate(`
         const file = new File([new Uint8Array(${JSON.stringify(pngBytesB)})], 'path-pic.png', { type: 'image/png' });
-        window.__importPromise = TL.importer.importMediaFiles(${JSON.stringify(ids.a)}, [file]);
+        const mockHandle = { kind: 'file', name: 'path-pic.png' };
+        window.__importPromise = TL.importer.importMediaFiles(${JSON.stringify(ids.a)}, [file], [mockHandle]);
         return true;
       `);
       await hlp.waitFor('document.querySelectorAll(".overlay .choice").length === 2', '第二次导入弹窗');
@@ -213,6 +214,23 @@ try {
       assert.strictEqual(verify.assets[1]?.mode, 'path');
       assert.strictEqual(verify.assets[1]?.file, '');
       assert.strictEqual(verify.assets[1]?.hasBytes, true);
+
+      // U14：离线无文件句柄时选「只存路径」应自动降级为 embed，防止重开静默丢图
+      await page.evaluate(`
+        const file = new File([new Uint8Array(${JSON.stringify(pngBytesC)})], 'no-handle.png', { type: 'image/png' });
+        window.__importPromise = TL.importer.importMediaFiles(${JSON.stringify(ids.b)}, [file], [null]);
+        return true;
+      `);
+      await hlp.waitFor('document.querySelectorAll(".overlay .choice").length === 2', '无句柄降级导入弹窗');
+      await hlp.click('.overlay .choice[data-mode="path"]');
+      await hlp.click('.overlay .dialog .btn-primary');
+      await page.evaluate('await window.__importPromise; return true;');
+      const downgradedMode = await page.evaluate<string>(`
+        const n = TL.store.findNode(${JSON.stringify(ids.b)});
+        const last = n.media[n.media.length - 1];
+        return TL.store.project.assets[last.asset].mode;
+      `);
+      assert.strictEqual(downgradedMode, 'embed', 'U14：无文件句柄的离线 path 导入应自动降级为 embed');
       assert.ok(verify.assets[1]?.url?.startsWith('blob:'));
       assert.deepStrictEqual(verify.panelBadges, ['嵌入', '仅路径']);
       assert.ok(verify.imgSrcs.every((s) => typeof s === 'string' && s.startsWith('blob:')));

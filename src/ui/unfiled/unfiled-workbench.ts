@@ -99,7 +99,7 @@ export interface UnfiledWorkbenchOptions {
 export interface UnfiledWorkbenchApi {
   render(): void;
   patchNode(nodeId: string): boolean;
-  syncSelectionClasses(): void;
+  syncSelectionClasses(fromSelectEvent?: boolean): void;
   setScope(scope: UnfiledScope, expand?: boolean): void;
   getScope(): UnfiledScope;
   getActiveContainerId(): string;
@@ -114,6 +114,7 @@ export interface UnfiledWorkbenchApi {
   revealNode(nodeId: string): boolean;
   addNodeInActiveScope(): string | null;
   autoTidyActiveScope(): void;
+  flushInlineRename?(): boolean;
   setKnowledgeAdapter(adapter: KnowledgeWorkbenchAdapter | null): void;
   /** 将画布上的节点拖放到下方自由画板（坐标为视口 clientX/clientY） */
   acceptProjectDrop(nodeIds: readonly string[], clientX: number, clientY: number): boolean;
@@ -141,6 +142,37 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   let isDraggingFreeform = false;
   let deferredRender = false;
   let activeDragCleanup: (() => void) | null = null;
+  let activeDragCancel: (() => void) | null = null;
+  let activeInlineRenameCommit: (() => boolean) | null = null;
+  let boardPointerDownHandler: ((ev: PointerEvent) => void) | null = null;
+  let preserveCommentOnSelectNull = false;
+
+  function selectStoreNullKeepingComment(): void {
+    preserveCommentOnSelectNull = true;
+    try {
+      store.select(null);
+    } finally {
+      preserveCommentOnSelectNull = false;
+    }
+  }
+
+  function escAttr(val: string): string {
+    return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(val)
+      : val.replace(/["\\\r\n]/g, '\\$&');
+  }
+
+  function parseCoord(raw: string, fallback: number): number {
+    const n = parseFloat(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function flushInlineRename(): boolean {
+    const fn = activeInlineRenameCommit;
+    if (!fn) return false;
+    activeInlineRenameCommit = null;
+    return fn();
+  }
 
   function armTrailingClickSuppression(): void {
     suppressTrailingClick = true;
@@ -208,13 +240,13 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
 
   function applyProjectSelection(ids: readonly string[]): void {
     if (ids.length === 0) {
-      store.select(null);
+      if (store.selection.nodeIds.length > 0 || store.selection.nodeId || store.selection.axisId) {
+        if (selectedCommentIds.length > 0) selectStoreNullKeepingComment();
+        else store.select(null);
+      }
       return;
     }
-    store.select(ids[0]!);
-    for (let i = 1; i < ids.length; i++) {
-      store.select(ids[i]!, null, { additive: true });
-    }
+    store.selectMany(ids);
   }
 
   function getActiveContainerId(): string {
@@ -291,7 +323,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     } else {
       selectedCommentIds = [commentId];
       if (store.selection.nodeId !== null || store.selection.axisId !== null) {
-        store.select(null);
+        selectStoreNullKeepingComment();
       }
       knowledgeAdapter?.selectComment(null);
     }
@@ -311,7 +343,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     selectedCommentIds = Array.from(new Set(ids)).filter((id) => valid.has(id));
     if (!keepNodes && selectedCommentIds.length > 0) {
       if (store.selection.nodeId !== null || store.selection.axisId !== null) {
-        store.select(null);
+        selectStoreNullKeepingComment();
       }
     }
     syncCommentSelectionClasses();
@@ -820,6 +852,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       marqueeBaseCommentIds = marqueeAdditive ? getSelectedBoardCommentIds() : [];
     };
 
+    boardPointerDownHandler = onDown;
     board.addEventListener('pointerdown', onDown);
   }
 
@@ -871,18 +904,30 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
   }
 
   function onGlobalKeyDown(ev: KeyboardEvent): void {
-    if (ev.code === 'Space' && !ev.repeat && !isEditableTarget(ev.target)) {
+    if (isEditableTarget(ev.target)) return;
+    if (dialog && dialog.openCount > 0) return;
+    if (menu && menu.isOpen) return;
+    if (ev.code === 'Space' && !ev.repeat && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       spaceDown = true;
       boardEl?.classList.add('is-pan-ready');
       return;
     }
-    if (isEditableTarget(ev.target)) return;
-    if (dialog && dialog.openCount > 0) return;
-    if (menu && menu.isOpen) return;
+    if (ev.key === 'Escape' && activeDragCancel) {
+      ev.preventDefault();
+      activeDragCancel();
+      return;
+    }
+    if (
+      ev.target instanceof Element &&
+      ev.target.closest('button, a, [role="button"], [role="separator"]')
+    ) {
+      return;
+    }
 
     // 快捷键 C（询问/智能）、Shift+C（外层套组）、Alt+C（合并重组 / 加入组）
     const isCKey = ev.key === 'c' || ev.key === 'C' || ev.code === 'KeyC';
-    if (!ev.ctrlKey && !ev.metaKey && isCKey) {
+    if (!ev.repeat && !ev.ctrlKey && !ev.metaKey && isCKey) {
       const hasBoardSel =
         getSelectedBoardNodeIds().length > 0 || getSelectedBoardCommentIds().length > 0;
       if (hasBoardSel && resizer && !resizer.getState().collapsed) {
@@ -905,7 +950,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     }
 
     // Delete / Backspace：仅选中备注框时默认仅解散备注框、保留组内节点（同 UE 蓝图安全习惯）
-    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    if (!ev.defaultPrevented && (ev.key === 'Delete' || ev.key === 'Backspace')) {
       if (
         scope === 'knowledge' &&
         (knowledgeAdapter?.getSelectedCommentIds().length ?? 0) > 0 &&
@@ -946,6 +991,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     boardMode = 'none';
     boardPointerId = -1;
     marqueeActive = false;
+    activeDragCancel?.();
   }
 
   window.addEventListener('pointermove', onGlobalPointerMove);
@@ -1087,7 +1133,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     for (const cm of comments) {
       if (optsSync?.excludeCommentIds?.has(cm.id)) continue;
       const frame = stageEl.querySelector<HTMLElement>(
-        `:scope > .freeform-comment[data-comment-id="${cm.id}"]`
+        `:scope > .freeform-comment[data-comment-id="${escAttr(cm.id)}"]`
       );
       if (!frame) continue;
       const bounds = boundsMap.get(cm.id);
@@ -1242,10 +1288,10 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       const el =
         primaryKind === 'node' && nid === primaryId
           ? primaryEl
-          : stageEl.querySelector<HTMLElement>(`:scope > .unfiled-item[data-unfiled-node-id="${nid}"]`);
+          : stageEl.querySelector<HTMLElement>(`:scope > .unfiled-item[data-unfiled-node-id="${escAttr(nid)}"]`);
       if (!el) continue;
-      const ox = parseFloat(el.style.left) || el.offsetLeft || 20;
-      const oy = parseFloat(el.style.top) || el.offsetTop || 20;
+      const ox = parseCoord(el.style.left, Number.isFinite(el.offsetLeft) ? el.offsetLeft : 20);
+      const oy = parseCoord(el.style.top, Number.isFinite(el.offsetTop) ? el.offsetTop : 20);
       const ow = Math.max(el.offsetWidth, 120);
       const oh = Math.max(el.offsetHeight, 44);
       movingNodeEls.set(nid, el);
@@ -1260,12 +1306,12 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       const el =
         primaryKind === 'comment' && cid === primaryId
           ? primaryEl
-          : stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${cid}"]`);
+          : stageEl.querySelector<HTMLElement>(`:scope > .freeform-comment[data-comment-id="${escAttr(cid)}"]`);
       if (!el) continue;
-      const fx = parseFloat(el.style.left) || 8;
-      const fy = parseFloat(el.style.top) || 8;
-      const fw = Math.max(parseFloat(el.style.width) || el.offsetWidth, 180);
-      const fh = Math.max(parseFloat(el.style.height) || el.offsetHeight, 80);
+      const fx = parseCoord(el.style.left, 8);
+      const fy = parseCoord(el.style.top, 8);
+      const fw = Math.max(parseCoord(el.style.width, el.offsetWidth), 180);
+      const fh = Math.max(parseCoord(el.style.height, el.offsetHeight), 80);
       movingFrameEls.set(cid, el);
       frameOrigins.set(cid, { x: fx, y: fy, width: fw, height: fh });
       if (fx < minX) minX = fx;
@@ -1307,14 +1353,51 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     const startScrollLeft = boardEl?.scrollLeft ?? 0;
     const startScrollTop = boardEl?.scrollTop ?? 0;
     let moved = false;
+    let capturedPointer = false;
+    let lostCaptureTimer: ReturnType<typeof setTimeout> | null = null;
     let lastDelta = { dx: 0, dy: 0 };
     let hoverTargetParentId: string | null = primaryInitialParentId;
 
     const cleanupListeners = (): void => {
+      if (lostCaptureTimer !== null) {
+        clearTimeout(lostCaptureTimer);
+        lostCaptureTimer = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (capturedPointer) {
+        capturedPointer = false;
+        primaryEl.removeEventListener('lostpointercapture', onLostCapture);
+        try {
+          if (primaryEl.hasPointerCapture?.(pointerId)) {
+            primaryEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          /* 忽略 */
+        }
+      }
       if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+      if (activeDragCancel === cancelDrag) activeDragCancel = null;
+    };
+
+    const revertPreview = (): void => {
+      for (const [id, el] of movingNodeEls) {
+        const o = nodeOrigins.get(id);
+        if (o) {
+          el.style.left = `${o.x}px`;
+          el.style.top = `${o.y}px`;
+        }
+      }
+      for (const [cid, el] of movingFrameEls) {
+        const o = frameOrigins.get(cid);
+        if (o) {
+          el.style.left = `${o.x}px`;
+          el.style.top = `${o.y}px`;
+        }
+      }
+      syncCommentBoxesDom();
+      syncStageSize();
     };
 
     const onMove = (moveEv: PointerEvent): void => {
@@ -1326,6 +1409,16 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       if (!moved && Math.hypot(rawDx, rawDy) < 4) return;
       if (!moved) {
         moved = true;
+        if (primaryKind === 'node' && !store.selectedIds().includes(primaryId)) {
+          store.select(primaryId);
+        }
+        try {
+          primaryEl.setPointerCapture?.(pointerId);
+          capturedPointer = true;
+          primaryEl.addEventListener('lostpointercapture', onLostCapture);
+        } catch {
+          /* 忽略 */
+        }
         setFreeformDragging(true);
         try {
           window.getSelection()?.removeAllRanges();
@@ -1402,8 +1495,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       syncStageSize();
     };
 
-    const onUp = (upEv: PointerEvent): void => {
-      if (upEv.pointerId !== pointerId) return;
+    const finishDrag = (isCancel: boolean, clientX: number, clientY: number): void => {
       cleanupListeners();
       const wasMoved = moved;
       const finalTargetParentId = hoverTargetParentId;
@@ -1413,24 +1505,38 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       canvasEl.classList.remove('is-drop-from-unfiled');
       setCommentDragFeedback(null, null);
       renderGuides([]);
-      if (!wasMoved) return;
+      if (!wasMoved) {
+        if (isDraggingFreeform) {
+          isDraggingFreeform = false;
+          document.body.classList.remove('is-dragging-freeform');
+        }
+        return;
+      }
 
       armTrailingClickSuppression();
 
-      const isCancel = upEv.type === 'pointercancel';
       const canvasRect = canvasEl.getBoundingClientRect();
       const droppedOnCanvas =
         !isCancel &&
-        upEv.clientX >= canvasRect.left &&
-        upEv.clientX <= canvasRect.right &&
-        upEv.clientY >= canvasRect.top &&
-        upEv.clientY <= canvasRect.bottom;
+        clientX >= canvasRect.left &&
+        clientX <= canvasRect.right &&
+        clientY >= canvasRect.top &&
+        clientY <= canvasRect.bottom;
 
       isDraggingFreeform = false;
       document.body.classList.remove('is-dragging-freeform');
 
+      if (isCancel) {
+        revertPreview();
+        if (deferredRender) {
+          deferredRender = false;
+          render();
+        }
+        return;
+      }
+
       if (droppedOnCanvas && opts.onCrossDropToCanvas && movingLeafNodeIds.length > 0) {
-        const accepted = opts.onCrossDropToCanvas(movingLeafNodeIds, upEv.clientX, upEv.clientY);
+        const accepted = opts.onCrossDropToCanvas(movingLeafNodeIds, clientX, clientY);
         if (accepted) {
           deferredRender = false;
           return;
@@ -1467,7 +1573,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         if (nx !== o.x || ny !== o.y) changed = true;
       }
 
-      const reparentChanged = !isCancel && canReparent && finalTargetParentId !== primaryInitialParentId;
+      const reparentChanged = canReparent && finalTargetParentId !== primaryInitialParentId;
       if (reparentChanged) {
         deferredRender = false;
         store.reparentUnfiledItems(containerId, {
@@ -1487,25 +1593,100 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       }
     };
 
+    const onUp = (upEv: PointerEvent): void => {
+      if (upEv.pointerId !== pointerId) return;
+      finishDrag(upEv.type === 'pointercancel', upEv.clientX, upEv.clientY);
+    };
+
+    const cancelDrag = (): void => {
+      finishDrag(true, 0, 0);
+    };
+
+    const onLostCapture = (lcEv: PointerEvent): void => {
+      if (lcEv.pointerId !== pointerId) return;
+      if (lostCaptureTimer !== null) return;
+      // Chromium 在正常松手/跨元素时可能先于 window pointerup 触发 lostpointercapture；
+      // 延迟一拍执行取消清理，若随后到达 pointerup 则正常提交并清除此定时器。
+      lostCaptureTimer = setTimeout(() => {
+        lostCaptureTimer = null;
+        finishDrag(true, 0, 0);
+      }, 0);
+    };
+
     activeDragCleanup = cleanupListeners;
+    activeDragCancel = cancelDrag;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
   }
 
-  function attachItemDrag(itemEl: HTMLElement, nodeId: string, containerId: string): void {
-    const onDown = (ev: PointerEvent): void => {
-      if (ev.button !== 0 || ev.pointerType === 'touch') return;
-      if (spaceDown) return;
+  function attachTouchLongPressDrag(
+    el: HTMLElement,
+    onTrigger: (ev: PointerEvent) => void
+  ): void {
+    const HOLD_MS = 280;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pid: number | null = null;
+    let sx = 0;
+    let sy = 0;
+    const touches = new Set<number>();
+
+    const clearTimer = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      pid = null;
+    };
+
+    el.addEventListener('pointerdown', (ev: PointerEvent) => {
+      if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
+      touches.add(ev.pointerId);
+      if (touches.size > 1) {
+        clearTimer();
+        return;
+      }
       if (
         ev.target instanceof Element &&
         ev.target.closest('button, a, input, textarea, select, .rename-input, .thumb')
       ) {
         return;
       }
-      const rootCard = directCardOf(itemEl.querySelector('li.node'));
-      if (rootCard && !rootCard.contains(ev.target as Node)) return;
+      pid = ev.pointerId;
+      sx = ev.clientX;
+      sy = ev.clientY;
+      const capturedEv = ev;
+      clearTimer();
+      pid = ev.pointerId;
+      timer = setTimeout(() => {
+        timer = null;
+        if (pid === null || touches.size > 1) return;
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          /* 无震动支持 */
+        }
+        onTrigger(capturedEv);
+      }, HOLD_MS);
+    });
 
+    el.addEventListener('pointermove', (ev: PointerEvent) => {
+      if (pid === null || ev.pointerId !== pid) return;
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8) {
+        clearTimer();
+      }
+    });
+
+    const onEnd = (ev: PointerEvent): void => {
+      touches.delete(ev.pointerId);
+      if (pid === ev.pointerId) clearTimer();
+    };
+    el.addEventListener('pointerup', onEnd);
+    el.addEventListener('pointercancel', onEnd);
+  }
+
+  function attachItemDrag(itemEl: HTMLElement, nodeId: string, containerId: string): void {
+    const startNodeDrag = (ev: PointerEvent): void => {
       startFreeformDrag({
         ev,
         containerId,
@@ -1515,7 +1696,26 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       });
     };
 
+    const onDown = (ev: PointerEvent): void => {
+      if (ev.button !== 0 || ev.pointerType === 'touch' || ev.pointerType === 'pen') return;
+      if (spaceDown) return;
+      if (
+        ev.target instanceof Element &&
+        ev.target.closest('button, a, input, textarea, select, .rename-input, .thumb')
+      ) {
+        return;
+      }
+      const rootCard = directCardOf(itemEl.querySelector('li.node'));
+      if (rootCard && !rootCard.contains(ev.target as Node)) return;
+      startNodeDrag(ev);
+    };
+
     itemEl.addEventListener('pointerdown', onDown);
+    attachTouchLongPressDrag(itemEl, (ev) => {
+      const rootCard = directCardOf(itemEl.querySelector('li.node'));
+      if (rootCard && !rootCard.contains(ev.target as Node)) return;
+      startNodeDrag(ev);
+    });
   }
 
   function startCommentInlineRename(
@@ -1536,19 +1736,27 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     }) as HTMLInputElement;
 
     let committed = false;
-    const finish = (save: boolean): void => {
-      if (committed) return;
+    const finish = (save: boolean): boolean => {
+      if (committed) return false;
       committed = true;
+      if (activeInlineRenameCommit === commitRef) {
+        activeInlineRenameCommit = null;
+      }
       const next = input.value.trim() || '备注';
       input.remove();
       titleEl.hidden = false;
       if (save && next !== comment.title) {
         store.updateUnfiledComment(containerId, comment.id, { title: next });
+        return true;
       }
+      return false;
     };
+    const commitRef = (): boolean => finish(true);
+    activeInlineRenameCommit = commitRef;
 
     input.addEventListener('keydown', (ev: KeyboardEvent) => {
       ev.stopPropagation();
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
         finish(true);
@@ -1808,11 +2016,21 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       );
 
       frameEl.addEventListener('pointerdown', (ev: PointerEvent) => {
-        if (ev.button !== 0 || ev.pointerType === 'touch' || spaceDown) return;
+        if (ev.button !== 0 || ev.pointerType === 'touch' || ev.pointerType === 'pen' || spaceDown) return;
         if (ev.shiftKey) return;
         if (ev.target instanceof Element && ev.target.closest('button, input')) return;
         ev.stopPropagation();
 
+        startFreeformDrag({
+          ev,
+          containerId,
+          primaryKind: 'comment',
+          primaryId: cm.id,
+          primaryEl: frameEl,
+        });
+      });
+      attachTouchLongPressDrag(frameEl, (ev) => {
+        if (ev.shiftKey) return;
         startFreeformDrag({
           ev,
           containerId,
@@ -1836,6 +2054,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     if (isDraggingFreeform) {
       deferredRender = true;
       return;
+    }
+    if (activeInlineRenameCommit) {
+      if (flushInlineRename()) return;
     }
     ensureScaffold();
     if (!stageEl || !guidesEl || !extraBarEl || !boardEl) return;
@@ -1953,16 +2174,28 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       itemEls.push({ id: nid, el: itemEl });
     });
 
-    // 基于真实渲染宽高更新每个卡片的 box，再渲染蓝图备注框（位于卡片下层）
+    // 基于真实渲染宽高更新每个卡片的 box；无保存坐标的自动摆放项按真实高度重排避免纵向重叠
+    const autoPlacedIds = new Set<string>();
+    for (const { id } of itemEls) {
+      if (!hasOwn(posMap, id)) autoPlacedIds.add(id);
+    }
+    const settledBoxes: RectBox[] = [];
     for (const { id, el } of itemEls) {
       const prev = placedBoxMap.get(id)!;
-      placedBoxMap.set(id, {
-        id,
-        x: prev.x,
-        y: prev.y,
-        width: Math.max(el.offsetWidth, 120),
-        height: Math.max(el.offsetHeight, 44),
-      });
+      const realW = Math.max(el.offsetWidth, 120);
+      const realH = Math.max(el.offsetHeight, 44);
+      if (autoPlacedIds.has(id)) {
+        const slot = findNextFreeSlot(settledBoxes, realW, realH, boardW, 20, 20);
+        el.style.left = `${slot.x}px`;
+        el.style.top = `${slot.y}px`;
+        const box: RectBox = { id, x: slot.x, y: slot.y, width: realW, height: realH };
+        settledBoxes.push(box);
+        placedBoxMap.set(id, box);
+      } else {
+        const box: RectBox = { id, x: prev.x, y: prev.y, width: realW, height: realH };
+        settledBoxes.push(box);
+        placedBoxMap.set(id, box);
+      }
     }
     renderCommentFrames(containerId, comments, placedBoxMap);
 
@@ -1980,9 +2213,9 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     return true;
   }
 
-  function syncSelectionClasses(): void {
+  function syncSelectionClasses(fromSelectEvent = false): void {
     const sel = store.selection;
-    if (sel.axisId !== null) {
+    if (sel.axisId !== null || (fromSelectEvent && sel.nodeId === null && !preserveCommentOnSelectNull)) {
       clearSelectedComment();
     } else if (sel.nodeId !== null) {
       const { ids } = getScopeData();
@@ -1999,6 +2232,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       card.classList.toggle('is-selected', selected);
       card.classList.toggle('is-primary', isPrimary);
       card.setAttribute('aria-selected', selected ? 'true' : 'false');
+      card.tabIndex = isPrimary ? 0 : -1;
     }
     syncCommentSelectionClasses();
   }
@@ -2049,7 +2283,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       });
       if (ok) {
         selectedCommentIds = [targetCm.id];
-        store.select(null);
+        selectStoreNullKeepingComment();
         render();
         opts.onPanelRefresh?.();
         toast?.show(`已将 ${selNodes.length} 个节点加入备注组「${targetCm.title || '备注'}」`);
@@ -2104,7 +2338,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       if (cid) {
         pendingRenameCommentId = cid;
         selectedCommentIds = [cid];
-        store.select(null);
+        selectStoreNullKeepingComment();
         render();
         opts.onPanelRefresh?.();
         toast?.show(`已将 ${allLeafNodes.length} 个节点重新组合并添加备注组`);
@@ -2129,7 +2363,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     if (cid) {
       pendingRenameCommentId = cid;
       selectedCommentIds = [cid];
-      store.select(null);
+      selectStoreNullKeepingComment();
       render();
       opts.onPanelRefresh?.();
       toast?.show(
@@ -2372,7 +2606,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
         const val = (ev.target as HTMLInputElement).value;
         store.updateUnfiledComment(containerId, comment.id, { title: val }, 'panel');
         const titleEl = stageEl?.querySelector<HTMLElement>(
-          `.freeform-comment[data-comment-id="${comment.id}"] .freeform-comment-title`
+          `.freeform-comment[data-comment-id="${escAttr(comment.id)}"] .freeform-comment-title`
         );
         if (titleEl) titleEl.textContent = val || '备注';
       },
@@ -2452,10 +2686,27 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
               class: 'btn btn-danger',
               type: 'button',
               onclick: () => {
-                store.deleteUnfiledCommentWithNodes(containerId, comment.id);
-                selectedCommentIds = [];
-                toast?.show('已删除备注组及组内节点');
-                opts.onPanelRefresh?.();
+                const count = comment.nodeIds.length;
+                const runDelete = (): void => {
+                  store.deleteUnfiledCommentWithNodes(containerId, comment.id);
+                  selectedCommentIds = [];
+                  toast?.show('已删除备注组及组内节点');
+                  opts.onPanelRefresh?.();
+                };
+                if (dialog && count > 0) {
+                  void dialog
+                    .confirm({
+                      title: '删除备注组及组内节点',
+                      message: `确定删除备注组「${comment.title || '备注'}」及其中的 ${count} 个节点吗？按 Ctrl+Z 可以撤销。`,
+                      okLabel: '删除',
+                      danger: true,
+                    })
+                    .then((ok) => {
+                      if (ok) runDelete();
+                    });
+                } else {
+                  runDelete();
+                }
               },
             },
             '删除备注组及节点'
@@ -2484,7 +2735,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     }
     if (resizer) resizer.setCollapsed(false);
     render();
-    const item = stageEl?.querySelector<HTMLElement>(`.unfiled-item[data-unfiled-node-id="${nodeId}"]`);
+    const item = stageEl?.querySelector<HTMLElement>(`.unfiled-item[data-unfiled-node-id="${escAttr(nodeId)}"]`);
     if (item) {
       item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       return true;
@@ -2520,7 +2771,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     const { ids, comments, containerId } = getScopeData();
     if (ids.length === 0 || !stageEl) return;
     const cards = ids.map((id) => {
-      const el = stageEl!.querySelector<HTMLElement>(`.unfiled-item[data-unfiled-node-id="${id}"]`);
+      const el = stageEl!.querySelector<HTMLElement>(`.unfiled-item[data-unfiled-node-id="${escAttr(id)}"]`);
       return {
         id,
         width: el ? Math.max(el.offsetWidth, 140) : 190,
@@ -2586,12 +2837,18 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
       clearTimeout(hoverExpandTimer);
       hoverExpandTimer = null;
     }
+    activeInlineRenameCommit = null;
     activeDragCleanup?.();
     activeDragCleanup = null;
+    activeDragCancel = null;
     isDraggingFreeform = false;
     deferredRender = false;
     document.body.classList.remove('is-dragging-freeform');
     workbenchEl.removeEventListener('pointerdown', onCapturePointerDown, true);
+    if (boardEl && boardPointerDownHandler) {
+      boardEl.removeEventListener('pointerdown', boardPointerDownHandler);
+      boardPointerDownHandler = null;
+    }
     window.removeEventListener('pointermove', onGlobalPointerMove);
     window.removeEventListener('pointerup', onGlobalPointerUp);
     window.removeEventListener('pointercancel', onGlobalPointerUp);
@@ -2620,6 +2877,7 @@ export function createUnfiledWorkbench(opts: UnfiledWorkbenchOptions): UnfiledWo
     revealNode,
     addNodeInActiveScope,
     autoTidyActiveScope,
+    flushInlineRename,
     setKnowledgeAdapter: (adapter) => {
       knowledgeAdapter = adapter;
       render();

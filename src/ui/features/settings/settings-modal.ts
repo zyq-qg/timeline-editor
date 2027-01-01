@@ -92,6 +92,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
   let fontStatusEl: HTMLElement | null = null;
   let uploadBtn: HTMLButtonElement | null = null;
   let uploadInput: HTMLInputElement | null = null;
+  let resetTypoBtnRef: HTMLButtonElement | null = null;
   let uploadLocalBtn: HTMLButtonElement | null = null;
   let uploadLocalInput: HTMLInputElement | null = null;
   let generalStatusEl: HTMLElement | null = null;
@@ -908,6 +909,7 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     const ready = isReady();
     if (uploadBtn) uploadBtn.disabled = !ready;
     if (uploadInput) uploadInput.disabled = !ready;
+    if (resetTypoBtnRef) resetTypoBtnRef.disabled = !ready;
     renderFontList();
     renderFontRoles();
     const sample = fontTabEl.querySelector('.typo-sample');
@@ -1078,7 +1080,8 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
         },
       },
       '恢复默认排版'
-    );
+    ) as HTMLButtonElement;
+    resetTypoBtnRef = resetTypoBtn;
 
     fontTabEl = h('div', { class: 'settings-tab-body font-tab', 'data-tab': 'fonts' }, [
       h(

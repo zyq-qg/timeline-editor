@@ -12,6 +12,7 @@ const COT60 = 1 / Math.sqrt(3);
 export interface ConnectorsController {
   refresh(): void;
   schedule(): void;
+  observeCard(el: Element): void;
   destroy(): void;
 }
 
@@ -670,5 +671,10 @@ export function createConnectors(
     canvasEl.removeEventListener('load', schedule, true);
   }
 
-  return { refresh, schedule, destroy };
+  function observeCard(el: Element): void {
+    if (destroyed || !observer) return;
+    observer.observe(el);
+  }
+
+  return { refresh, schedule, observeCard, destroy };
 }

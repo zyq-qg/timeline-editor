@@ -1044,25 +1044,27 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   function scheduleStartupRecovery(): void {
     const runCheck = (): void => {
-      if (dialog.openCount > 0 || helpModal.isOpen) return;
+      if (dialog.openCount > 0 || helpModal.isOpen) {
+        if (typeof MutationObserver !== 'undefined') {
+          helpCloseObserver?.disconnect();
+          helpCloseObserver = new MutationObserver(() => {
+            if (dialog.openCount === 0 && !helpModal.isOpen) {
+              helpCloseObserver?.disconnect();
+              helpCloseObserver = null;
+              queueMicrotask(runCheck);
+            }
+          });
+          helpCloseObserver.observe(document.body, {
+            attributes: true,
+            attributeFilter: ['class'],
+          });
+        }
+        return;
+      }
+      helpCloseObserver?.disconnect();
+      helpCloseObserver = null;
       void drafts.checkStartupRecovery();
     };
-
-    if (helpModal.isOpen && typeof MutationObserver !== 'undefined') {
-      helpCloseObserver?.disconnect();
-      helpCloseObserver = new MutationObserver(() => {
-        if (!helpModal.isOpen) {
-          helpCloseObserver?.disconnect();
-          helpCloseObserver = null;
-          queueMicrotask(runCheck);
-        }
-      });
-      helpCloseObserver.observe(document.body, {
-        attributes: true,
-        attributeFilter: ['class'],
-      });
-      return;
-    }
 
     queueMicrotask(runCheck);
   }

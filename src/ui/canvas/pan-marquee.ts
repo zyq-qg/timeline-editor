@@ -45,13 +45,12 @@ export function attachCanvasPanAndMarquee(
 
   function applySelection(ids: string[]): void {
     if (ids.length === 0) {
-      store.select(null);
+      if (store.selection.nodeIds.length > 0 || store.selection.nodeId || store.selection.axisId) {
+        store.select(null);
+      }
       return;
     }
-    store.select(ids[0]!);
-    for (let i = 1; i < ids.length; i++) {
-      store.select(ids[i]!, null, { additive: true });
-    }
+    store.selectMany(ids);
   }
 
   function updateMarquee(clientX: number, clientY: number): void {

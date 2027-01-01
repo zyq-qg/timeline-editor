@@ -249,6 +249,7 @@ export function createDraftSession(opts: DraftSessionOptions): DraftSession {
           const first = !autoDraftNotifiedInSession;
           if (first) autoDraftNotifiedInSession = true;
           opts.onAutoDraftWritten?.(record, first);
+          notifyManualSaved(record);
         }
         return { record, snapRev };
       } catch (err) {

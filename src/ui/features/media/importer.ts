@@ -339,34 +339,52 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
     let copied = 0;
     let linked = 0;
     let oversized = 0;
+    let uploadFailed = 0;
+    let downgraded = 0;
 
     for (const item of items) {
       const id = uid('as');
-      assets.adopt(id, item.data.bytes, item.data.type);
-      if (item.mode === 'path' && item.handle) {
-        await saveAssetHandle(id, item.handle);
+      let effectiveMode: AssetMode = item.mode;
+      if (effectiveMode === 'path' && !item.handle && !onUploadRemoteAsset) {
+        effectiveMode = 'embed';
+        downgraded++;
       }
       if (onUploadRemoteAsset) {
-        await onUploadRemoteAsset(id, item.data.bytes, item.data.name, item.data.type);
+        try {
+          await onUploadRemoteAsset(id, item.data.bytes, item.data.name, item.data.type);
+        } catch {
+          uploadFailed++;
+          continue;
+        }
+      }
+      assets.adopt(id, item.data.bytes, item.data.type);
+      if (effectiveMode === 'path' && item.handle) {
+        await saveAssetHandle(id, item.handle);
       }
       const result = store.addAsset(
         {
           id,
           name: item.data.name,
           mime: item.data.type,
-          mode: item.mode,
+          mode: effectiveMode,
           path: item.data.path,
           size: item.data.size,
         },
         nodeId
       );
-      if (item.mode === 'embed') {
+      if (effectiveMode === 'embed') {
         copied++;
         if (result.overSize) oversized++;
       } else {
         linked++;
       }
       added++;
+    }
+    if (downgraded > 0) {
+      toast.show(`有 ${downgraded} 个文件无法保存引用句柄，已自动改为内嵌`, { kind: 'warn' });
+    }
+    if (uploadFailed > 0) {
+      toast.show(`有 ${uploadFailed} 个素材上传失败，未添加到节点`, { kind: 'error' });
     }
     return { added, copied, linked, oversized };
   }
@@ -542,7 +560,16 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
     return null;
   }
 
+  function hasBlockingOverlay(): boolean {
+    return (
+      document.body.classList.contains('has-modal') ||
+      document.body.classList.contains('help-open') ||
+      Boolean(document.querySelector('.search-overlay, .player-overlay, .lightbox'))
+    );
+  }
+
   function onWindowDragOver(ev: DragEvent): void {
+    if (hasBlockingOverlay()) return;
     if (!isExternalFileDrag(ev)) return;
     ev.preventDefault();
     if (ev.dataTransfer) {
@@ -551,6 +578,7 @@ export function createMediaImporter(opts: MediaImporterOptions): MediaImporter {
   }
 
   function onWindowDrop(ev: DragEvent): void {
+    if (hasBlockingOverlay()) return;
     if (!isExternalFileDrag(ev)) return;
     const files = ev.dataTransfer?.files;
     if (!files || files.length === 0) return;

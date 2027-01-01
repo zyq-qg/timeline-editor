@@ -5,6 +5,7 @@ import type { DialogApi, ToastApi } from '../types.ts';
 
 export interface GotoNodeOptions {
   from?: string | null;
+  revealFreeformNode?: (nodeId: string) => boolean;
 }
 
 function fallbackCopy(text: string, toast: ToastApi): void {
@@ -15,8 +16,12 @@ function fallbackCopy(text: string, toast: ToastApi): void {
   document.body.appendChild(area);
   area.select();
   try {
-    document.execCommand('copy');
-    toast.show('已复制路径');
+    const ok = document.execCommand('copy');
+    if (ok) {
+      toast.show('已复制路径');
+    } else {
+      toast.show('复制失败，请手动选中路径', { kind: 'error' });
+    }
   } catch {
     toast.show('复制失败，请手动选中路径', { kind: 'error' });
   }
@@ -53,19 +58,21 @@ export function gotoNode(
   if (!store.findNode(nodeId)) return false;
 
   const loc = store.locate(nodeId);
+  if (loc && (loc.globalUnfiled || (!loc.axisId && !loc.parentId))) {
+    if (!loc.globalUnfiled && loc.pageId !== store.viewState.activePage) {
+      store.setActivePage(loc.pageId);
+    }
+    store.select(nodeId);
+    opts?.revealFreeformNode?.(nodeId);
+    return true;
+  }
+
   if (loc && loc.pageId !== store.viewState.activePage) {
     store.setActivePage(loc.pageId);
   }
 
-  // 沿父链向上展开所有折叠祖先（v4 折叠状态在 store.viewState.collapsed）
-  let cursor = loc ? loc.parentId : null;
-  while (cursor && store.findNode(cursor)) {
-    if (store.isCollapsed(cursor)) {
-      store.toggleCollapse(cursor);
-    }
-    const parentLoc = store.locate(cursor);
-    cursor = parentLoc ? parentLoc.parentId : null;
-  }
+  // 沿父链一次性批量展开所有折叠祖先（单次 view 通知）
+  store.expandAncestors(nodeId);
 
   store.select(nodeId);
   canvasView.centerNode(nodeId);
@@ -95,11 +102,12 @@ export function gotoAxis(
 export function focusSelection(
   store: TimelineStore,
   canvasView: CanvasViewApi,
-  toast: ToastApi
+  toast: ToastApi,
+  revealFreeformNode?: (nodeId: string) => boolean
 ): boolean {
   const nodeId = store.selection.nodeId;
   if (nodeId && store.findNode(nodeId)) {
-    return gotoNode(store, canvasView, nodeId);
+    return gotoNode(store, canvasView, nodeId, { revealFreeformNode });
   }
   const axisId = store.selection.axisId;
   if (axisId && store.findAxis(axisId)) {
@@ -116,7 +124,8 @@ export function followLink(
   toast: ToastApi,
   canvasView: CanvasViewApi,
   link: LinkRef,
-  fromNodeId?: string
+  fromNodeId?: string,
+  revealFreeformNode?: (nodeId: string) => boolean
 ): void {
   if (link.type === 'web') {
     const cleaned = sanitizeWebTarget(link.target);
@@ -168,7 +177,7 @@ export function followLink(
   }
 
   if (link.type === 'node') {
-    if (!gotoNode(store, canvasView, link.target, { from: fromNodeId ?? null })) {
+    if (!gotoNode(store, canvasView, link.target, { from: fromNodeId ?? null, revealFreeformNode })) {
       toast.show('链接指向的节点已不存在', { kind: 'warn' });
     }
     return;

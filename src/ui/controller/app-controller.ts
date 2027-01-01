@@ -354,9 +354,21 @@ export function createAppController(): AppController {
       .then((ok) => {
         if (!ok) return;
         if (store.deleteAxis(axisId)) {
+          const expectedRev = store.rev;
+          activeDeleteUndoRev = expectedRev;
           toast.show(`已删除时间轴「${title}」`, {
             duration: UNDO_TOAST_MS,
-            action: { label: '撤销', onClick: doUndo },
+            action: {
+              label: '撤销',
+              onClick: () => {
+                if (store.rev !== expectedRev) {
+                  toast.show('之后已有新的修改，请使用撤销快捷键逐步回退', { kind: 'warn' });
+                  return;
+                }
+                activeDeleteUndoRev = null;
+                doUndo();
+              },
+            },
           });
         }
       });
@@ -381,9 +393,21 @@ export function createAppController(): AppController {
       .then((ok) => {
         if (!ok) return;
         if (store.deletePage(pageId)) {
+          const expectedRev = store.rev;
+          activeDeleteUndoRev = expectedRev;
           toast.show(`已删除页面「${title}」`, {
             duration: UNDO_TOAST_MS,
-            action: { label: '撤销', onClick: doUndo },
+            action: {
+              label: '撤销',
+              onClick: () => {
+                if (store.rev !== expectedRev) {
+                  toast.show('之后已有新的修改，请使用撤销快捷键逐步回退', { kind: 'warn' });
+                  return;
+                }
+                activeDeleteUndoRev = null;
+                doUndo();
+              },
+            },
           });
         }
       });
@@ -542,7 +566,9 @@ export function createAppController(): AppController {
     onDeleteAxis: deleteAxisWithConfirm,
     onDeletePage: deletePageWithConfirm,
     onFollowLink: (link, fromNodeId) =>
-      followLink(store, dialog, toast, canvasView, link, fromNodeId),
+      followLink(store, dialog, toast, canvasView, link, fromNodeId, (id) =>
+        unfiledWorkbench?.revealNode(id) ?? false
+      ),
     onOpenMediaPreview: (assetId, nodeId) => {
       if (features.openMediaPreview) {
         features.openMediaPreview(assetId, nodeId);
@@ -612,10 +638,13 @@ export function createAppController(): AppController {
       ? createUnfiledResizer(workspaceCenterEl, unfiledResizerEl, unfiledToggleBtn, unfiledWorkbenchEl)
       : null;
   searchModal = createSearchModal(store, (nodeId) => {
-    if (!gotoNode(store, canvasView, nodeId)) {
+    if (
+      !gotoNode(store, canvasView, nodeId, {
+        revealFreeformNode: (id) => unfiledWorkbench?.revealNode(id) ?? false,
+      })
+    ) {
       store.select(nodeId);
     }
-    unfiledWorkbench?.revealNode(nodeId);
   });
   canvasView = createCanvasView({
     canvasEl,
@@ -719,7 +748,8 @@ export function createAppController(): AppController {
     // 先提交进行中的就地改名；若产生新提交则本次旧渲染跳过
     const committedCanvas = canvasView.rename.commitActive();
     const committedTab = tabs.commitRename();
-    if (committedCanvas || committedTab) return;
+    const committedComment = unfiledWorkbench?.flushInlineRename?.() ?? false;
+    if (committedCanvas || committedTab || committedComment) return;
 
     lastInfo = nextInfo;
 
@@ -746,7 +776,7 @@ export function createAppController(): AppController {
 
     if (nextInfo.origin === 'select') {
       canvasView.syncSelectionClasses();
-      unfiledWorkbench?.syncSelectionClasses();
+      unfiledWorkbench?.syncSelectionClasses(true);
       topbarStatus.render(nextInfo);
       const snap = focusKeeper.capture();
       renderSidePanel();
@@ -816,7 +846,9 @@ export function createAppController(): AppController {
         else showPendingFeature('帮助');
       },
       focusSelection: () => {
-        focusSelection(store, canvasView, toast);
+        focusSelection(store, canvasView, toast, (id) =>
+          unfiledWorkbench?.revealNode(id) ?? false
+        );
       },
       gotoFavoriteByIndex: (idx: number) => {
         const favIds = store.favoriteAxisIds();
@@ -846,7 +878,17 @@ export function createAppController(): AppController {
       importMediaFiles: (nodeId, files) =>
         features.importMediaFiles ? features.importMediaFiles(nodeId, files) : undefined,
       hasMediaImporter: () => Boolean(features.importMediaFiles),
+      getAssetBytes: (id) => assets.bytesOf(id),
       onPasteResult: adoptPastedAssets,
+      onClearFreeformSelection: () => {
+        if (!unfiledWorkbench) return false;
+        const had = unfiledWorkbench.getSelectedCommentIds().length > 0;
+        if (had) {
+          unfiledWorkbench.clearSelectedComment();
+          renderSidePanel();
+        }
+        return had;
+      },
     },
   });
 
@@ -977,6 +1019,7 @@ export function createAppController(): AppController {
       render({
         ...lastInfo,
         origin: 'io',
+        transient: false,
         nodeId: null,
         field: null,
         canUndo,
@@ -1038,7 +1081,11 @@ export function createAppController(): AppController {
     get linkClipboard(): LinkRef | null {
       return contextMenus.linkClipboard;
     },
-    gotoNode: (nodeId, opts) => gotoNode(store, canvasView, nodeId, opts),
+    gotoNode: (nodeId, opts) =>
+      gotoNode(store, canvasView, nodeId, {
+        ...opts,
+        revealFreeformNode: (id) => unfiledWorkbench?.revealNode(id) ?? false,
+      }),
     gotoAxis: (axisId) => gotoAxis(store, canvasView, axisId),
     focusSelection: () => focusSelection(store, canvasView, toast),
     followLink: (link, fromNodeId) =>

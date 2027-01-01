@@ -458,8 +458,12 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
     // 拦截底层应用的 Ctrl / Alt 快捷键，防止操作帮助页时误触发新建/保存/删除等
     if (ev.ctrlKey || ev.metaKey || ev.altKey) {
       const k = ev.key.toLowerCase();
-      if (k !== 'r' && k !== 'c' && k !== 'a' && k !== 'f12') {
-        ev.stopPropagation();
+      if (k === 'r' || k === 'c' || k === 'a' || k === 'f12' || k === '=' || k === '+' || k === '-' || k === '0') {
+        return;
+      }
+      ev.stopPropagation();
+      if (k === 's' || k === 'p' || k === 'o' || k === 'n' || k === 'f' || k === 'z' || k === 'y') {
+        ev.preventDefault();
       }
     }
   }
