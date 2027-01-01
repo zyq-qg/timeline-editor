@@ -12,8 +12,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createStore, type TimelineStore } from '../../src/core/store/store.ts';
-import { normalizeProject } from '../../src/core/model/schema.ts';
+import {
+  createEmptyKnowledgeData,
+  defaultAppSettings,
+  normalizeProject,
+  serializeAppSettings,
+} from '../../src/core/index.ts';
 import type { Project } from '../../src/core/model/types.ts';
+import { inspectDataDir, mergeDataDirectories } from '../../src/platform/data-dir-merge.ts';
 import { createDraftDb } from '../../src/platform/draft-db.ts';
 import { createProjectFsio, type DirectoryHandleLike } from '../../src/platform/fsio.ts';
 import {
@@ -656,5 +662,248 @@ describe('unit-platform (part 4): LAN 服务端 Range、畸形请求存活、路
     } finally {
       peer.removeEventListener('message', listener);
     }
+  });
+});
+
+describe('unit-platform (part 5): 多数据目录检查与无损合并（data-dir-merge）', () => {
+  it('inspectDataDir 区分程序根目录与外部数据目录并标记程序外无关文件', async () => {
+    const appRoot = new MemoryDir('timeline-editor');
+    appRoot.setText('dist/index.html', '<html></html>');
+    appRoot.setText('settings.json', serializeAppSettings(defaultAppSettings()));
+    const rootSummary = await inspectDataDir(appRoot);
+    assert.equal(rootSummary.isAppRoot, true);
+    assert.equal(rootSummary.hasSettings, true);
+
+    const extDir = new MemoryDir('my-notes');
+    extDir.setText('personal.docx', 'user private doc');
+    extDir.setText(
+      'projects.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: [makeEntry('prj_ext_1', '外部项目', '2026-05-01T00:00:00.000Z')],
+      }),
+    );
+    const extSummary = await inspectDataDir(extDir);
+    assert.equal(extSummary.isAppRoot, false);
+    assert.equal(extSummary.hasUnrelatedFiles, true);
+    assert.ok(extSummary.unrelatedSample.includes('personal.docx'));
+    assert.equal(extSummary.projectCount, 1);
+  });
+
+  it('mergeDataDirectories 无损合并 5 类数据、备份目标原文件、自动登记字体且绝不修改来源或白名单外文件', async () => {
+    const target = new MemoryDir('app-root');
+    target.setText('dist/index.html', '<html></html>');
+    target.setText('keep-unrelated.txt', 'DO_NOT_TOUCH_TARGET');
+
+    // 目标原 settings（含字体 A，默认视图 horizontal）
+    const targetSettings = defaultAppSettings();
+    targetSettings.preferences.defaultView = 'horizontal';
+    target.setText('settings.json', serializeAppSettings(targetSettings));
+
+    const fontABytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 1, 2, 3, 4]);
+    const fontBBytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 9, 8, 7, 6]);
+    target.setBytes('fonts/Alpha.ttf', fontABytes);
+
+    // 目标原 projects.json
+    target.setText(
+      'projects.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: [
+          {
+            ...makeEntry('prj_same', '旧标题', '2026-01-01T00:00:00.000Z'),
+            diskPath: 'C:\\Work\\StoryA',
+          },
+        ],
+      }),
+    );
+
+    // 目标原 drafts（同 key 同内容 + 同 key 异内容）
+    target.setText('drafts/d_dup/timeline.json', '{"same":1}');
+    target.setText('drafts/d_dup/draft-meta.json', JSON.stringify({ key: 'd_dup', title: '同草稿' }));
+    target.setText('drafts/d_conflict/timeline.json', '{"version":"target"}');
+    target.setText('drafts/d_conflict/draft-meta.json', JSON.stringify({ key: 'd_conflict', title: '目标草稿' }));
+
+    // 目标原 knowledge
+    const targetKb = createEmptyKnowledgeData();
+    const catId = targetKb.categories[0]!.id;
+    targetKb.categories[0]!.title = '常用灵感';
+    targetKb.categories[0]!.rootIds = ['kn_t1'];
+    targetKb.categories[0]!.positions = { kn_t1: { x: 100, y: 50 } };
+    targetKb.nodes['kn_t1'] = {
+      id: 'kn_t1',
+      title: '目标卡片',
+      time: '',
+      body: '',
+      color: '',
+      children: [],
+      media: [{ asset: 'as_kb_t1', caption: '' }],
+      links: [],
+    };
+    targetKb.assets['as_kb_t1'] = {
+      name: 'shared.png',
+      mime: 'image/png',
+      mode: 'embed',
+      path: '',
+      file: 'assets/shared.png',
+    };
+    target.setText('knowledge/knowledge.json', JSON.stringify(targetKb));
+    target.setBytes('knowledge/assets/shared.png', new Uint8Array([42, 42, 42]));
+
+    // 来源目录（外部目录）
+    const source = new MemoryDir('external-data');
+    source.setText('private-secret.txt', 'SOURCE_UNRELATED');
+    const sourceSettings = defaultAppSettings();
+    sourceSettings.preferences.defaultView = 'fishbone';
+    sourceSettings.preferences.appearance = 'dark';
+    source.setText('settings.json', serializeAppSettings(sourceSettings));
+
+    // 来源含与目标同字节字体 AlphaCopy.ttf（应去重）+ 新字体 Beta.ttf（应复制并自动登记）
+    source.setBytes('fonts/AlphaCopy.ttf', fontABytes);
+    source.setBytes('fonts/Beta.ttf', fontBBytes);
+
+    // 来源 projects.json：同一路径（盘符小写）更新标题 + 全新项目
+    source.setText(
+      'projects.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: [
+          {
+            ...makeEntry('prj_same_other_id', '新标题', '2026-06-01T00:00:00.000Z'),
+            diskPath: 'c:/Work/StoryA/',
+          },
+          makeEntry('prj_only_src', '来源独有项目', '2026-05-01T00:00:00.000Z'),
+        ],
+      }),
+    );
+
+    // 来源 drafts：完全重复 d_dup + 冲突 d_conflict + 新草稿 d_new + _backup
+    source.setText('drafts/d_dup/timeline.json', '{"same":1}');
+    source.setText('drafts/d_conflict/timeline.json', '{"version":"source"}');
+    source.setText('drafts/d_conflict/draft-meta.json', JSON.stringify({ key: 'd_conflict', title: '来源草稿' }));
+    source.setText('drafts/d_new/timeline.json', '{"version":"new"}');
+    source.setText('drafts/d_new/draft-meta.json', JSON.stringify({ key: 'd_new', title: '全新草稿' }));
+    source.setText('drafts/_backup/bk1.meta.json', JSON.stringify({ key: 'bk1', fileName: 'P1' }));
+    source.setText('drafts/_backup/bk1.timeline.json', '{"bk":1}');
+
+    // 来源 knowledge：同名分类（带同字节共享素材 + 新素材）+ 新分类
+    const srcKb = createEmptyKnowledgeData();
+    srcKb.categories[0]!.title = '常用灵感';
+    srcKb.categories[0]!.rootIds = ['kn_s1'];
+    srcKb.categories[0]!.positions = { kn_s1: { x: 100, y: 50 } };
+    srcKb.categories.push({
+      id: 'kc_extra',
+      title: '来源新分类',
+      rootIds: ['kn_s2'],
+      positions: { kn_s2: { x: 20, y: 20 } },
+      comments: [],
+    });
+    srcKb.nodes['kn_s1'] = {
+      id: 'kn_s1',
+      title: '来源卡片1',
+      time: '',
+      body: '',
+      color: '',
+      children: [],
+      media: [{ asset: 'as_kb_dup', caption: '共享图' }],
+      links: [],
+    };
+    srcKb.nodes['kn_s2'] = {
+      id: 'kn_s2',
+      title: '来源卡片2',
+      time: '',
+      body: '',
+      color: '',
+      children: [],
+      media: [{ asset: 'as_kb_new', caption: '新图' }],
+      links: [],
+    };
+    srcKb.assets['as_kb_dup'] = {
+      name: 'dup.png',
+      mime: 'image/png',
+      mode: 'embed',
+      path: '',
+      file: 'assets/dup.png',
+    };
+    srcKb.assets['as_kb_new'] = {
+      name: 'new.png',
+      mime: 'image/png',
+      mode: 'embed',
+      path: '',
+      file: 'assets/new.png',
+    };
+    source.setText('knowledge/knowledge.json', JSON.stringify(srcKb));
+    source.setBytes('knowledge/assets/dup.png', new Uint8Array([42, 42, 42]));
+    source.setBytes('knowledge/assets/new.png', new Uint8Array([99, 98, 97]));
+
+    const sourceFilesBefore = source.listFiles();
+
+    // 选择来源的 settings.json（settingsChoiceIndex = 0）
+    const report = await mergeDataDirectories({
+      target,
+      sources: [source],
+      settingsChoiceIndex: 0,
+      now: () => new Date('2026-07-01T12:34:56.000Z'),
+    });
+
+    // 1. 备份已生成
+    assert.ok(target.hasPath(`${report.backupDirName}/settings.json`));
+    assert.ok(target.hasPath(`${report.backupDirName}/projects.json`));
+    assert.ok(target.hasPath(`${report.backupDirName}/knowledge/knowledge.json`));
+
+    // 2. settings.json 采用来源选择 + 自动登记目标原有 Alpha.ttf 与来源新增 Beta.ttf
+    const mergedSettings = JSON.parse(target.readText('settings.json')!) as {
+      preferences: { defaultView: string; appearance: string };
+      fonts: Array<{ file: string }>;
+    };
+    assert.equal(mergedSettings.preferences.defaultView, 'fishbone');
+    assert.equal(mergedSettings.preferences.appearance, 'dark');
+    const fontFilesInSettings = mergedSettings.fonts.map((f) => f.file).sort();
+    assert.deepEqual(fontFilesInSettings, ['Alpha.ttf', 'Beta.ttf']);
+    assert.equal(report.fonts.copied, 1);
+    assert.equal(report.fonts.deduped, 1);
+    assert.equal(report.fonts.registeredInSettings, 2);
+
+    // 3. projects.json 按归一化 diskPath 去重并保留较新标题 + 新增项目
+    const mergedProjects = JSON.parse(target.readText('projects.json')!) as {
+      projects: Array<{ id: string; title: string }>;
+    };
+    assert.equal(mergedProjects.projects.length, 2);
+    assert.equal(mergedProjects.projects.find((p) => p.title === '新标题')?.title, '新标题');
+    assert.ok(mergedProjects.projects.some((p) => p.id === 'prj_only_src'));
+
+    // 4. drafts 无损合并（dup 跳过，conflict 重命名保留，new 复制，_backup 合并）
+    assert.equal(report.drafts.skippedDuplicates, 1);
+    assert.equal(report.drafts.renamed, 1);
+    assert.equal(report.drafts.copied, 1);
+    assert.equal(report.drafts.backupsCopied, 1);
+    assert.equal(target.readText('drafts/d_conflict/timeline.json'), '{"version":"target"}');
+    assert.equal(target.readText('drafts/d_conflict_merged_2/timeline.json'), '{"version":"source"}');
+    const renamedMeta = JSON.parse(target.readText('drafts/d_conflict_merged_2/draft-meta.json')!) as {
+      key: string;
+    };
+    assert.equal(renamedMeta.key, 'd_conflict_merged_2');
+    assert.equal(target.readText('drafts/d_new/timeline.json'), '{"version":"new"}');
+    assert.equal(target.readText('drafts/_backup/bk1.timeline.json'), '{"bk":1}');
+
+    // 5. knowledge 深合并：同名分类偏移防重叠、新分类添加、同字节素材 SHA-256 去重
+    assert.equal(report.knowledge.categoriesAdded, 1);
+    assert.equal(report.knowledge.nodesAdded, 2);
+    assert.equal(report.knowledge.assetsDeduped, 1);
+    assert.equal(report.knowledge.assetsCopied, 1);
+    const mergedKb = JSON.parse(target.readText('knowledge/knowledge.json')!) as {
+      categories: Array<{ id: string; title: string; rootIds: string[]; positions: Record<string, { x: number; y: number }> }>;
+      nodes: Record<string, { title: string; media: Array<{ asset: string }> }>;
+    };
+    const commonCat = mergedKb.categories.find((c) => c.id === catId)!;
+    assert.equal(commonCat.rootIds.length, 2);
+    const mergedS1Id = commonCat.rootIds.find((id) => id !== 'kn_t1')!;
+    assert.ok((commonCat.positions[mergedS1Id]?.x ?? 0) >= 400, '同名分类合入卡片应向右偏移避免重叠');
+    assert.equal(mergedKb.nodes[mergedS1Id]?.media[0]?.asset, 'as_kb_t1', '同字节素材应复用到已有 assetId');
+
+    // 6. 白名单外文件原封不动，且来源目录零改动
+    assert.equal(target.readText('keep-unrelated.txt'), 'DO_NOT_TOUCH_TARGET');
+    assert.equal(target.readText('private-secret.txt'), null, '严禁复制来源目录白名单外的用户文件');
+    assert.deepEqual(source.listFiles(), sourceFilesBefore);
   });
 });

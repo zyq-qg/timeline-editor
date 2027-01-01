@@ -34,6 +34,12 @@ export {
 } from './settings-modal.ts';
 
 export {
+  createDataDirMergeModal,
+  type DataDirMergeModalApi,
+  type DataDirMergeModalOptions,
+} from './data-dir-merge-modal.ts';
+
+export {
   createHelpModal,
   type HelpModalApi,
   type HelpModalOptions,

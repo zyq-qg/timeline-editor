@@ -1215,6 +1215,7 @@ var TimelineApp = (() => {
     searchNodes: () => searchNodes,
     serializeAppSettings: () => serializeAppSettings,
     setOwn: () => setOwn,
+    sha256Hex: () => sha256Hex,
     shade: () => shade,
     slugify: () => slugify,
     stripMdExt: () => stripMdExt,
@@ -1503,6 +1504,143 @@ var TimelineApp = (() => {
   }
   function hasOwn(record, key) {
     return Object.hasOwn(record, key);
+  }
+
+  // src/core/utils/hash.ts
+  var SHA256_K = new Uint32Array([
+    1116352408,
+    1899447441,
+    3049323471,
+    3921009573,
+    961987163,
+    1508970993,
+    2453635748,
+    2870763221,
+    3624381080,
+    310598401,
+    607225278,
+    1426881987,
+    1925078388,
+    2162078206,
+    2614888103,
+    3248222580,
+    3835390401,
+    4022224774,
+    264347078,
+    604807628,
+    770255983,
+    1249150122,
+    1555081692,
+    1996064986,
+    2554220882,
+    2821834349,
+    2952996808,
+    3210313671,
+    3336571891,
+    3584528711,
+    113926993,
+    338241895,
+    666307205,
+    773529912,
+    1294757372,
+    1396182291,
+    1695183700,
+    1986661051,
+    2177026350,
+    2456956037,
+    2730485921,
+    2820302411,
+    3259730800,
+    3345764771,
+    3516065817,
+    3600352804,
+    4094571909,
+    275423344,
+    430227734,
+    506948616,
+    659060556,
+    883997877,
+    958139571,
+    1322822218,
+    1537002063,
+    1747873779,
+    1955562222,
+    2024104815,
+    2227730452,
+    2361852424,
+    2428436474,
+    2756734187,
+    3204031479,
+    3329325298
+  ]);
+  function rotr32(x, n) {
+    return x >>> n | x << 32 - n;
+  }
+  function sha256Hex(bytes) {
+    const len = bytes.length;
+    const totalLen = len + 9 + 63 >> 6 << 6;
+    const padded = new Uint8Array(totalLen);
+    padded.set(bytes);
+    padded[len] = 128;
+    const view = new DataView(padded.buffer);
+    const bitLenHi = Math.floor(len * 8 / 4294967296);
+    const bitLenLo = len * 8 >>> 0;
+    view.setUint32(totalLen - 8, bitLenHi, false);
+    view.setUint32(totalLen - 4, bitLenLo, false);
+    let h0 = 1779033703;
+    let h1 = 3144134277;
+    let h2 = 1013904242;
+    let h3 = 2773480762;
+    let h4 = 1359893119;
+    let h5 = 2600822924;
+    let h6 = 528734635;
+    let h7 = 1541459225;
+    const w = new Uint32Array(64);
+    for (let offset = 0; offset < totalLen; offset += 64) {
+      for (let i = 0; i < 16; i += 1) {
+        w[i] = view.getUint32(offset + i * 4, false);
+      }
+      for (let i = 16; i < 64; i += 1) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ w15 >>> 3;
+        const s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ w2 >>> 10;
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+      }
+      let a = h0;
+      let b = h1;
+      let c = h2;
+      let d = h3;
+      let e = h4;
+      let f = h5;
+      let g = h6;
+      let h8 = h7;
+      for (let i = 0; i < 64; i += 1) {
+        const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        const ch = e & f ^ ~e & g;
+        const temp1 = h8 + S1 + ch + SHA256_K[i] + w[i] >>> 0;
+        const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        const maj = a & b ^ a & c ^ b & c;
+        const temp2 = S0 + maj >>> 0;
+        h8 = g;
+        g = f;
+        f = e;
+        e = d + temp1 >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2 >>> 0;
+      }
+      h0 = h0 + a >>> 0;
+      h1 = h1 + b >>> 0;
+      h2 = h2 + c >>> 0;
+      h3 = h3 + d >>> 0;
+      h4 = h4 + e >>> 0;
+      h5 = h5 + f >>> 0;
+      h6 = h6 + g >>> 0;
+      h7 = h7 + h8 >>> 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
   }
 
   // src/core/utils/color.ts
@@ -33559,6 +33697,805 @@ ${annotation}` : annotation;
     return { open };
   }
 
+  // src/platform/data-dir-merge.ts
+  var APP_DATA_WHITELIST = /* @__PURE__ */ new Set([
+    "settings.json",
+    PROJECTS_REGISTRY_FILE,
+    "fonts",
+    "drafts",
+    KNOWLEDGE_DIR_NAME,
+    "_merge_backup"
+  ]);
+  var DRAFTS_DIR_NAME2 = "drafts";
+  var BACKUP_DIR_NAME2 = "_backup";
+  var DRAFT_META_FILE2 = "draft-meta.json";
+  var MERGE_BACKUP_DIR_NAME = "_merge_backup";
+  function stripBom2(text) {
+    return text.replace(/^\uFEFF/, "");
+  }
+  function decodeUtf8(bytes) {
+    return stripBom2(new TextDecoder("utf-8").decode(bytes));
+  }
+  function encodeUtf8(text) {
+    return new TextEncoder().encode(text);
+  }
+  function isDirHandle(entry) {
+    return typeof entry.getFileHandle === "function" && typeof entry.getDirectoryHandle === "function";
+  }
+  async function listEntries(dir) {
+    const out = [];
+    if (typeof dir.entries !== "function") return out;
+    try {
+      for await (const pair of dir.entries()) {
+        out.push(pair);
+      }
+    } catch {
+    }
+    return out;
+  }
+  async function tryReadBytes(dir, relPath) {
+    try {
+      return await readFileAtRelPath(dir, relPath);
+    } catch {
+      return null;
+    }
+  }
+  async function tryGetSubDir(dir, name) {
+    try {
+      return await dir.getDirectoryHandle(name, { create: false });
+    } catch {
+      return null;
+    }
+  }
+  async function detectIsAppRoot(dir) {
+    try {
+      const distSub = await dir.getDirectoryHandle("dist", { create: false });
+      await distSub.getFileHandle("index.html", { create: false });
+      return true;
+    } catch {
+      try {
+        await dir.getFileHandle("index.html", { create: false });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  function formatBackupStamp(date) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return [
+      date.getFullYear(),
+      pad(date.getMonth() + 1),
+      pad(date.getDate()),
+      "-",
+      pad(date.getHours()),
+      pad(date.getMinutes()),
+      pad(date.getSeconds())
+    ].join("");
+  }
+  function normalizeDiskPathKey2(diskPath) {
+    const trimmed = diskPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!trimmed) return "";
+    if (/^[a-zA-Z]:\//.test(trimmed) || /^[a-zA-Z]:$/.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    return trimmed;
+  }
+  function normalizeRegistryEntry(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const r = raw;
+    const id = typeof r.id === "string" && r.id.trim() ? r.id.trim() : "";
+    const folderName = typeof r.folderName === "string" ? r.folderName.trim() : "";
+    if (!id || !folderName) return null;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const updatedAt = typeof r.updatedAt === "string" && r.updatedAt ? r.updatedAt : now;
+    const entry = {
+      id,
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : folderName,
+      folderName,
+      pageCount: typeof r.pageCount === "number" && Number.isFinite(r.pageCount) ? Math.max(0, Math.round(r.pageCount)) : 0,
+      nodeCount: typeof r.nodeCount === "number" && Number.isFinite(r.nodeCount) ? Math.max(0, Math.round(r.nodeCount)) : 0,
+      createdAt: typeof r.createdAt === "string" && r.createdAt ? r.createdAt : updatedAt,
+      updatedAt,
+      lastOpenedAt: typeof r.lastOpenedAt === "string" && r.lastOpenedAt ? r.lastOpenedAt : updatedAt
+    };
+    if (typeof r.diskPath === "string" && r.diskPath.trim()) {
+      entry.diskPath = r.diskPath.trim();
+    }
+    return entry;
+  }
+  async function readProjectsList(dir) {
+    const bytes = await tryReadBytes(dir, PROJECTS_REGISTRY_FILE);
+    if (!bytes) return [];
+    try {
+      const parsed = JSON.parse(decodeUtf8(bytes));
+      if (!Array.isArray(parsed?.projects)) return [];
+      const out = [];
+      for (const item of parsed.projects) {
+        const entry = normalizeRegistryEntry(item);
+        if (entry) out.push(entry);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  async function readKnowledgeFromDir(dir) {
+    const kDir = await tryGetSubDir(dir, KNOWLEDGE_DIR_NAME);
+    if (!kDir) return null;
+    const bytes = await tryReadBytes(kDir, KNOWLEDGE_FILE_NAME);
+    if (!bytes) return null;
+    try {
+      return normalizeKnowledgeData(JSON.parse(decodeUtf8(bytes)));
+    } catch {
+      return null;
+    }
+  }
+  async function readSettingsOptional(dir) {
+    const bytes = await tryReadBytes(dir, "settings.json");
+    if (!bytes) return null;
+    return parseAppSettingsJson(decodeUtf8(bytes));
+  }
+  function detectFontFormat(fileName) {
+    const dot = fileName.lastIndexOf(".");
+    if (dot < 0) return null;
+    const ext2 = fileName.slice(dot + 1).toLowerCase();
+    return isAllowedFontFormat(ext2) ? ext2 : null;
+  }
+  function uniqueFileName(baseName3, usedLower) {
+    const clean = safeFileName(baseName3);
+    const dot = clean.lastIndexOf(".");
+    const stem = dot > 0 ? clean.slice(0, dot) : clean;
+    const ext2 = dot > 0 ? clean.slice(dot) : "";
+    let candidate = `${stem}${ext2}`;
+    let idx = 2;
+    while (usedLower.has(candidate.toLowerCase())) {
+      candidate = `${stem}_${idx}${ext2}`;
+      idx++;
+    }
+    usedLower.add(candidate.toLowerCase());
+    return candidate;
+  }
+  async function listFontFiles(dir) {
+    const fDir = await tryGetSubDir(dir, "fonts");
+    if (!fDir) return [];
+    const entries = await listEntries(fDir);
+    const out = [];
+    for (const [name, handle] of entries) {
+      if (isDirHandle(handle)) continue;
+      if (!detectFontFormat(name)) continue;
+      try {
+        const file = await handle.getFile();
+        out.push({ name, bytes: new Uint8Array(await file.arrayBuffer()) });
+      } catch {
+      }
+    }
+    return out;
+  }
+  async function inspectDataDir(dir) {
+    const isAppRoot = await detectIsAppRoot(dir);
+    const topEntries = await listEntries(dir);
+    const unrelated = [];
+    for (const [name] of topEntries) {
+      if (!APP_DATA_WHITELIST.has(name)) {
+        unrelated.push(name);
+      }
+    }
+    const hasSettings = await tryReadBytes(dir, "settings.json") !== null;
+    const projects = await readProjectsList(dir);
+    let draftCount = 0;
+    const draftsDir = await tryGetSubDir(dir, DRAFTS_DIR_NAME2);
+    if (draftsDir) {
+      for (const [name, entry] of await listEntries(draftsDir)) {
+        if (name === BACKUP_DIR_NAME2 || name.startsWith("_") || !isDirHandle(entry)) continue;
+        if (await tryReadBytes(entry, PROJECT_FILE_NAME) !== null) {
+          draftCount++;
+        }
+      }
+    }
+    const kData = await readKnowledgeFromDir(dir);
+    const knowledgeNodeCount = kData ? Object.keys(kData.nodes).length : 0;
+    let fontFileCount = 0;
+    const fontsDir = await tryGetSubDir(dir, "fonts");
+    if (fontsDir) {
+      for (const [name, entry] of await listEntries(fontsDir)) {
+        if (!isDirHandle(entry) && detectFontFormat(name)) fontFileCount++;
+      }
+    }
+    return {
+      name: dir.name || "未命名目录",
+      isAppRoot,
+      hasUnrelatedFiles: unrelated.length > 0,
+      unrelatedSample: unrelated.slice(0, 4),
+      hasSettings,
+      projectCount: projects.length,
+      draftCount,
+      knowledgeNodeCount,
+      fontFileCount
+    };
+  }
+  function bytesEqual(a, b) {
+    if (a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  async function copyAllFilesRecursively(srcDir, dstDir, prefix = "") {
+    const stack = [
+      { src: srcDir, relPrefix: prefix }
+    ];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      const items = await listEntries(cur.src);
+      for (const [name, entry] of items) {
+        const rel = cur.relPrefix ? `${cur.relPrefix}/${name}` : name;
+        if (isDirHandle(entry)) {
+          stack.push({ src: entry, relPrefix: rel });
+        } else {
+          const f = await entry.getFile();
+          await writeFileAtRelPath(dstDir, rel, new Uint8Array(await f.arrayBuffer()));
+        }
+      }
+    }
+  }
+  async function mergeSingleKnowledgeSource(merged, targetKDir, targetAssetHashToId, targetAssetFileNamesLower, sourceDir, stats, warnings) {
+    const srcKDir = await tryGetSubDir(sourceDir, KNOWLEDGE_DIR_NAME);
+    if (!srcKDir) return;
+    const srcJsonBytes = await tryReadBytes(srcKDir, KNOWLEDGE_FILE_NAME);
+    if (!srcJsonBytes) return;
+    let srcData;
+    try {
+      srcData = normalizeKnowledgeData(JSON.parse(decodeUtf8(srcJsonBytes)));
+    } catch (err) {
+      warnings.push(
+        `来源「${sourceDir.name}」的 knowledge.json 格式损坏，已跳过知识库合并：${err instanceof Error ? err.message : String(err)}`
+      );
+      return;
+    }
+    const assetIdMap = /* @__PURE__ */ new Map();
+    for (const oldAid of Object.keys(srcData.assets)) {
+      if (!hasOwn(srcData.assets, oldAid)) continue;
+      const srcAsset = srcData.assets[oldAid];
+      let srcBytes = null;
+      if (srcAsset.mode === "embed" && srcAsset.file && isSafeRelativePath(srcAsset.file)) {
+        srcBytes = await tryReadBytes(srcKDir, srcAsset.file);
+      }
+      if (srcBytes) {
+        const hash = sha256Hex(srcBytes);
+        const existingId = targetAssetHashToId.get(hash);
+        if (existingId && hasOwn(merged.assets, existingId)) {
+          assetIdMap.set(oldAid, existingId);
+          stats.assetsDeduped++;
+          continue;
+        }
+        const newAid = hasOwn(merged.assets, oldAid) ? uid("as") : oldAid;
+        const baseFileName = srcAsset.file.includes("/") ? srcAsset.file.slice(srcAsset.file.lastIndexOf("/") + 1) : srcAsset.name || `${newAid}.bin`;
+        const uniqueName = uniqueFileName(baseFileName, targetAssetFileNamesLower);
+        const relFile = `assets/${uniqueName}`;
+        await writeFileAtRelPath(targetKDir, relFile, srcBytes);
+        const nextAsset = { ...srcAsset, file: relFile };
+        setOwn(merged.assets, newAid, nextAsset);
+        targetAssetHashToId.set(hash, newAid);
+        assetIdMap.set(oldAid, newAid);
+        stats.assetsCopied++;
+      } else {
+        const newAid = hasOwn(merged.assets, oldAid) ? uid("as") : oldAid;
+        setOwn(merged.assets, newAid, { ...srcAsset });
+        assetIdMap.set(oldAid, newAid);
+      }
+    }
+    const categoryByNormTitle = /* @__PURE__ */ new Map();
+    const usedCatIds = /* @__PURE__ */ new Set();
+    for (const cat of merged.categories) {
+      categoryByNormTitle.set(cat.title.trim().toLowerCase(), cat);
+      usedCatIds.add(cat.id);
+    }
+    const sameNodeContent = (a, b) => a.title === b.title && a.time === b.time && a.body === b.body && a.color === b.color && a.children.length === b.children.length;
+    for (const srcCat of srcData.categories) {
+      const normTitle = srcCat.title.trim().toLowerCase();
+      const existingCat = categoryByNormTitle.get(normTitle);
+      let dstCat;
+      let offsetX = 0;
+      if (!existingCat) {
+        const newCatId = usedCatIds.has(srcCat.id) ? uid("kc") : srcCat.id;
+        usedCatIds.add(newCatId);
+        dstCat = {
+          id: newCatId,
+          title: srcCat.title,
+          rootIds: [],
+          positions: {},
+          comments: []
+        };
+        merged.categories.push(dstCat);
+        categoryByNormTitle.set(normTitle, dstCat);
+        stats.categoriesAdded++;
+      } else {
+        dstCat = existingCat;
+        let maxX = -Infinity;
+        for (const rid of dstCat.rootIds) {
+          const p = hasOwn(dstCat.positions, rid) ? dstCat.positions[rid] : void 0;
+          if (p && Number.isFinite(p.x)) {
+            maxX = Math.max(maxX, p.x);
+          }
+        }
+        if (Number.isFinite(maxX)) {
+          offsetX = Math.round(maxX + 300);
+        }
+      }
+      const nodeIdMap = /* @__PURE__ */ new Map();
+      const rootsToCopy = [];
+      const nodesToCopy = [];
+      for (const srcRootId of srcCat.rootIds) {
+        if (!hasOwn(srcData.nodes, srcRootId)) continue;
+        const srcRootNode = srcData.nodes[srcRootId];
+        if (hasOwn(merged.nodes, srcRootId) && sameNodeContent(merged.nodes[srcRootId], srcRootNode)) {
+          stats.nodesSkippedDuplicates++;
+          continue;
+        }
+        rootsToCopy.push(srcRootId);
+        const stack = [srcRootId];
+        const visited = /* @__PURE__ */ new Set();
+        while (stack.length > 0) {
+          const curId = stack.pop();
+          if (visited.has(curId) || !hasOwn(srcData.nodes, curId)) continue;
+          visited.add(curId);
+          nodesToCopy.push(curId);
+          const mapped = hasOwn(merged.nodes, curId) || nodeIdMap.has(curId) ? uid("kn") : curId;
+          nodeIdMap.set(curId, mapped);
+          const curNode = srcData.nodes[curId];
+          for (let i = curNode.children.length - 1; i >= 0; i--) {
+            stack.push(curNode.children[i]);
+          }
+        }
+      }
+      for (const oldId of nodesToCopy) {
+        const srcNode = srcData.nodes[oldId];
+        const newId = nodeIdMap.get(oldId);
+        const cloned = {
+          ...srcNode,
+          id: newId,
+          children: srcNode.children.map((cid) => nodeIdMap.get(cid)).filter((cid) => Boolean(cid)),
+          media: srcNode.media.map((m) => ({
+            ...m,
+            asset: assetIdMap.get(m.asset) ?? m.asset
+          })),
+          links: srcNode.links.map(
+            (l) => l.type === "node" && nodeIdMap.has(l.target) ? { ...l, target: nodeIdMap.get(l.target) } : { ...l }
+          )
+        };
+        setOwn(merged.nodes, newId, cloned);
+        stats.nodesAdded++;
+      }
+      for (const oldRootId of rootsToCopy) {
+        const newRootId = nodeIdMap.get(oldRootId);
+        dstCat.rootIds.push(newRootId);
+        const srcPos = hasOwn(srcCat.positions, oldRootId) ? srcCat.positions[oldRootId] : void 0;
+        if (srcPos && Number.isFinite(srcPos.x) && Number.isFinite(srcPos.y)) {
+          setOwn(dstCat.positions, newRootId, { x: srcPos.x + offsetX, y: srcPos.y });
+        }
+      }
+      const existingCommentIds = new Set(dstCat.comments.map((c) => c.id));
+      const commentIdMap = /* @__PURE__ */ new Map();
+      const copiedComments = [];
+      for (const cm of srcCat.comments) {
+        const mappedNodes = cm.nodeIds.map((nid) => nodeIdMap.get(nid)).filter((nid) => Boolean(nid));
+        if (mappedNodes.length === 0 && (!cm.childCommentIds || cm.childCommentIds.length === 0)) {
+          continue;
+        }
+        const nextCid = existingCommentIds.has(cm.id) ? uid("kg") : cm.id;
+        existingCommentIds.add(nextCid);
+        commentIdMap.set(cm.id, nextCid);
+        copiedComments.push({
+          old: cm,
+          next: {
+            id: nextCid,
+            title: cm.title,
+            color: cm.color,
+            nodeIds: mappedNodes
+          }
+        });
+      }
+      for (const item of copiedComments) {
+        if (item.old.childCommentIds && item.old.childCommentIds.length > 0) {
+          const mappedChildren = item.old.childCommentIds.map((cid) => commentIdMap.get(cid)).filter((cid) => Boolean(cid));
+          if (mappedChildren.length > 0) {
+            item.next.childCommentIds = mappedChildren;
+          }
+        }
+        if (item.next.nodeIds.length > 0 || (item.next.childCommentIds?.length ?? 0) > 0) {
+          dstCat.comments.push(item.next);
+        }
+      }
+    }
+  }
+  async function mergeDataDirectories(opts) {
+    const { target, settingsChoiceIndex } = opts;
+    const now = opts.now ?? (() => /* @__PURE__ */ new Date());
+    const warnings = [];
+    if (!await ensureDirPermission(target, "readwrite")) {
+      throw new Error(`未获得目标目录「${target.name}」的读写权限`);
+    }
+    const sources = [];
+    for (const src of opts.sources) {
+      if (!src || src === target) continue;
+      if (!await ensureDirPermission(src, "read")) {
+        throw new Error(`未获得来源目录「${src.name}」的读取权限`);
+      }
+      sources.push(src);
+    }
+    if (sources.length === 0) {
+      throw new Error("请至少添加一个与目标不同的来源数据目录");
+    }
+    const chosenDir = settingsChoiceIndex >= 0 && settingsChoiceIndex < opts.sources.length ? opts.sources[settingsChoiceIndex] : target;
+    const settingsSourceName = chosenDir.name || "默认配置";
+    const parsedChosenSettings = await readSettingsOptional(chosenDir);
+    const finalSettings = normalizeAppSettings(
+      parsedChosenSettings ?? defaultAppSettings()
+    );
+    const fontMetaByFile = /* @__PURE__ */ new Map();
+    const fontMetaByHash = /* @__PURE__ */ new Map();
+    for (const dir of [target, ...sources]) {
+      try {
+        const s = await readSettingsOptional(dir);
+        if (!s) continue;
+        for (const f of s.fonts) {
+          if (f.file) fontMetaByFile.set(f.file.toLowerCase(), f);
+          if (f.hash) fontMetaByHash.set(f.hash.toLowerCase(), f);
+        }
+      } catch {
+      }
+    }
+    const backupDirName = `${MERGE_BACKUP_DIR_NAME}/${formatBackupStamp(now())}`;
+    const backupFiles = [
+      "settings.json",
+      PROJECTS_REGISTRY_FILE,
+      `${KNOWLEDGE_DIR_NAME}/${KNOWLEDGE_FILE_NAME}`
+    ];
+    for (const rel of backupFiles) {
+      const raw = await tryReadBytes(target, rel);
+      if (raw) {
+        await writeFileAtRelPath(target, `${backupDirName}/${rel}`, raw);
+      }
+    }
+    const targetFontFiles = await listFontFiles(target);
+    const targetFontHashes = /* @__PURE__ */ new Set();
+    const targetFontNamesLower = /* @__PURE__ */ new Set();
+    for (const tf of targetFontFiles) {
+      targetFontHashes.add(sha256Hex(tf.bytes));
+      targetFontNamesLower.add(tf.name.toLowerCase());
+    }
+    const existingSettingFontHashes = new Set(
+      finalSettings.fonts.map((f) => f.hash.toLowerCase()).filter(Boolean)
+    );
+    const existingSettingFontFiles = new Set(
+      finalSettings.fonts.map((f) => f.file.toLowerCase()).filter(Boolean)
+    );
+    const existingSettingFontIds = new Set(finalSettings.fonts.map((f) => f.id));
+    let fontsCopied = 0;
+    let fontsDeduped = 0;
+    let fontsRegistered = 0;
+    let fontsSkippedLimit = 0;
+    const targetFontsDir = await target.getDirectoryHandle("fonts", { create: true });
+    const allCandidateFonts = [
+      ...targetFontFiles.map((f) => ({ ...f, fromTarget: true }))
+    ];
+    for (const src of sources) {
+      const srcFonts = await listFontFiles(src);
+      for (const sf of srcFonts) {
+        allCandidateFonts.push({ ...sf, fromTarget: false });
+      }
+    }
+    for (const item of allCandidateFonts) {
+      const fmt = detectFontFormat(item.name);
+      if (!fmt) continue;
+      const hash = sha256Hex(item.bytes);
+      let destFileName = item.name;
+      if (!item.fromTarget) {
+        if (targetFontHashes.has(hash)) {
+          fontsDeduped++;
+          const matchedTarget = targetFontFiles.find((tf) => sha256Hex(tf.bytes) === hash);
+          destFileName = matchedTarget?.name ?? item.name;
+        } else {
+          destFileName = uniqueFileName(item.name, targetFontNamesLower);
+          await writeFileAtRelPath(targetFontsDir, destFileName, item.bytes);
+          targetFontHashes.add(hash);
+          targetFontFiles.push({ name: destFileName, bytes: item.bytes });
+          fontsCopied++;
+        }
+      }
+      if (existingSettingFontHashes.has(hash.toLowerCase()) || existingSettingFontFiles.has(destFileName.toLowerCase())) {
+        continue;
+      }
+      if (finalSettings.fonts.length >= MAX_FONTS) {
+        fontsSkippedLimit++;
+        continue;
+      }
+      const meta = fontMetaByHash.get(hash.toLowerCase()) ?? fontMetaByFile.get(item.name.toLowerCase());
+      let fontId = meta?.id && !existingSettingFontIds.has(meta.id) ? meta.id : uid("ft");
+      while (existingSettingFontIds.has(fontId)) fontId = uid("ft");
+      existingSettingFontIds.add(fontId);
+      const stem = destFileName.replace(/\.[^.]+$/, "");
+      const entry = {
+        id: fontId,
+        name: meta?.name || stem,
+        file: destFileName,
+        format: fmt,
+        size: item.bytes.byteLength,
+        hash,
+        createdAt: meta?.createdAt || now().toISOString()
+      };
+      finalSettings.fonts.push(entry);
+      existingSettingFontHashes.add(hash.toLowerCase());
+      existingSettingFontFiles.add(destFileName.toLowerCase());
+      fontsRegistered++;
+    }
+    if (fontsSkippedLimit > 0) {
+      warnings.push(`字体清单已达上限（${MAX_FONTS} 个），有 ${fontsSkippedLimit} 个字体文件已复制但未登记到设置清单`);
+    }
+    const normalizedFinalSettings = normalizeAppSettings(finalSettings);
+    await writeFileAtRelPath(
+      target,
+      "settings.json",
+      encodeUtf8(`${serializeAppSettings(normalizedFinalSettings)}
+`)
+    );
+    const targetProjects = await readProjectsList(target);
+    const byDiskPath = /* @__PURE__ */ new Map();
+    const byId = /* @__PURE__ */ new Map();
+    const mergedProjects = [];
+    const registerProject = (entry) => {
+      mergedProjects.push(entry);
+      byId.set(entry.id, entry);
+      if (entry.diskPath) {
+        const key = normalizeDiskPathKey2(entry.diskPath);
+        if (key) byDiskPath.set(key, entry);
+      }
+    };
+    for (const p of targetProjects) {
+      registerProject({ ...p });
+    }
+    let projectsAdded = 0;
+    let projectsUpdated = 0;
+    for (const src of sources) {
+      const list2 = await readProjectsList(src);
+      for (const incoming of list2) {
+        const pathKey = incoming.diskPath ? normalizeDiskPathKey2(incoming.diskPath) : "";
+        let existing = pathKey ? byDiskPath.get(pathKey) : void 0;
+        if (!existing) {
+          const idHit = byId.get(incoming.id);
+          if (idHit) {
+            const existingPathKey = idHit.diskPath ? normalizeDiskPathKey2(idHit.diskPath) : "";
+            if (!pathKey || !existingPathKey || pathKey === existingPathKey) {
+              existing = idHit;
+            }
+          }
+        }
+        if (existing) {
+          const existingTs = existing.lastOpenedAt || existing.updatedAt || "";
+          const incomingTs = incoming.lastOpenedAt || incoming.updatedAt || "";
+          const incomingNewer = incomingTs.localeCompare(existingTs) > 0;
+          const earliestCreated = incoming.createdAt && existing.createdAt ? incoming.createdAt < existing.createdAt ? incoming.createdAt : existing.createdAt : existing.createdAt || incoming.createdAt;
+          if (incomingNewer) {
+            existing.title = incoming.title;
+            existing.folderName = incoming.folderName;
+            existing.pageCount = incoming.pageCount;
+            existing.nodeCount = incoming.nodeCount;
+            existing.updatedAt = incoming.updatedAt;
+            existing.lastOpenedAt = incoming.lastOpenedAt;
+            if (incoming.diskPath && !existing.diskPath) {
+              existing.diskPath = incoming.diskPath;
+              const k = normalizeDiskPathKey2(incoming.diskPath);
+              if (k) byDiskPath.set(k, existing);
+            }
+            existing.createdAt = earliestCreated;
+            projectsUpdated++;
+          } else {
+            if (incoming.diskPath && !existing.diskPath) {
+              existing.diskPath = incoming.diskPath;
+              const k = normalizeDiskPathKey2(incoming.diskPath);
+              if (k) byDiskPath.set(k, existing);
+              projectsUpdated++;
+            }
+            existing.createdAt = earliestCreated;
+          }
+        } else {
+          const nextEntry = { ...incoming };
+          if (byId.has(nextEntry.id)) {
+            nextEntry.id = `${nextEntry.id}_${sha256Hex(encodeUtf8(pathKey || nextEntry.folderName)).slice(0, 6)}`;
+          }
+          registerProject(nextEntry);
+          projectsAdded++;
+        }
+      }
+    }
+    mergedProjects.sort((a, b) => {
+      const ta = a.lastOpenedAt || a.updatedAt || "";
+      const tb = b.lastOpenedAt || b.updatedAt || "";
+      return tb.localeCompare(ta);
+    });
+    if (mergedProjects.length > 0 || targetProjects.length > 0) {
+      await writeFileAtRelPath(
+        target,
+        PROJECTS_REGISTRY_FILE,
+        encodeUtf8(
+          JSON.stringify(
+            {
+              schemaVersion: PROJECTS_REGISTRY_SCHEMA_VERSION,
+              projects: mergedProjects
+            },
+            null,
+            2
+          )
+        )
+      );
+    }
+    let draftsCopied = 0;
+    let draftsRenamed = 0;
+    let draftsSkippedDuplicates = 0;
+    let backupsCopied = 0;
+    const existingTargetDrafts = /* @__PURE__ */ new Set();
+    const targetDraftsExisting = await tryGetSubDir(target, DRAFTS_DIR_NAME2);
+    if (targetDraftsExisting) {
+      for (const [name, entry] of await listEntries(targetDraftsExisting)) {
+        if (name !== BACKUP_DIR_NAME2 && isDirHandle(entry)) {
+          existingTargetDrafts.add(name);
+        }
+      }
+    }
+    for (const src of sources) {
+      const srcDraftsDir = await tryGetSubDir(src, DRAFTS_DIR_NAME2);
+      if (!srcDraftsDir) continue;
+      const dstDraftsDir = await target.getDirectoryHandle(DRAFTS_DIR_NAME2, { create: true });
+      for (const [name, entry] of await listEntries(srcDraftsDir)) {
+        if (!isDirHandle(entry)) continue;
+        if (name === BACKUP_DIR_NAME2) {
+          const dstBkDir = await dstDraftsDir.getDirectoryHandle(BACKUP_DIR_NAME2, { create: true });
+          const existingBkNames = new Set(
+            (await listEntries(dstBkDir)).map(([n]) => n.toLowerCase())
+          );
+          const srcBkItems = await listEntries(entry);
+          const stems = /* @__PURE__ */ new Set();
+          for (const [bkName, bkEntry] of srcBkItems) {
+            if (isDirHandle(bkEntry)) continue;
+            if (bkName.endsWith(".meta.json")) {
+              stems.add(bkName.slice(0, -".meta.json".length));
+            }
+          }
+          for (const stem of stems) {
+            const metaBytes = await tryReadBytes(entry, `${stem}.meta.json`);
+            const tlBytes = await tryReadBytes(entry, `${stem}.timeline.json`);
+            if (!metaBytes || !tlBytes) continue;
+            let targetStem = stem;
+            if (existingBkNames.has(`${targetStem}.timeline.json`.toLowerCase())) {
+              const existTl = await tryReadBytes(dstBkDir, `${targetStem}.timeline.json`);
+              if (existTl && bytesEqual(existTl, tlBytes)) continue;
+              let n = 2;
+              while (existingBkNames.has(`${stem}_merged_${n}.timeline.json`.toLowerCase())) n++;
+              targetStem = `${stem}_merged_${n}`;
+            }
+            await writeFileAtRelPath(dstBkDir, `${targetStem}.meta.json`, metaBytes);
+            await writeFileAtRelPath(dstBkDir, `${targetStem}.timeline.json`, tlBytes);
+            existingBkNames.add(`${targetStem}.meta.json`.toLowerCase());
+            existingBkNames.add(`${targetStem}.timeline.json`.toLowerCase());
+            backupsCopied++;
+          }
+          continue;
+        }
+        if (name.startsWith("_")) continue;
+        const srcTlBytes = await tryReadBytes(entry, PROJECT_FILE_NAME);
+        if (!srcTlBytes) continue;
+        let destFolder = name;
+        let renamed = false;
+        if (existingTargetDrafts.has(name)) {
+          const dstSub2 = await tryGetSubDir(dstDraftsDir, name);
+          const dstTlBytes = dstSub2 ? await tryReadBytes(dstSub2, PROJECT_FILE_NAME) : null;
+          if (dstTlBytes && bytesEqual(dstTlBytes, srcTlBytes)) {
+            draftsSkippedDuplicates++;
+            continue;
+          }
+          let suffix = 2;
+          while (existingTargetDrafts.has(`${name}_merged_${suffix}`)) suffix++;
+          destFolder = `${name}_merged_${suffix}`;
+          renamed = true;
+        }
+        const dstSub = await dstDraftsDir.getDirectoryHandle(destFolder, { create: true });
+        await copyAllFilesRecursively(entry, dstSub);
+        if (renamed) {
+          const metaBytes = await tryReadBytes(dstSub, DRAFT_META_FILE2);
+          if (metaBytes) {
+            try {
+              const meta = JSON.parse(decodeUtf8(metaBytes));
+              meta.key = destFolder;
+              await writeFileAtRelPath(dstSub, DRAFT_META_FILE2, encodeUtf8(JSON.stringify(meta, null, 2)));
+            } catch {
+            }
+          }
+          draftsRenamed++;
+        } else {
+          draftsCopied++;
+        }
+        existingTargetDrafts.add(destFolder);
+      }
+    }
+    const knowledgeStats = {
+      categoriesAdded: 0,
+      nodesAdded: 0,
+      nodesSkippedDuplicates: 0,
+      assetsCopied: 0,
+      assetsDeduped: 0
+    };
+    let anyKnowledgeSource = false;
+    for (const src of sources) {
+      if (await readKnowledgeFromDir(src) !== null) {
+        anyKnowledgeSource = true;
+        break;
+      }
+    }
+    if (anyKnowledgeSource) {
+      const existingTargetKnowledge = await readKnowledgeFromDir(target);
+      const mergedKnowledge = existingTargetKnowledge ? normalizeKnowledgeData(JSON.parse(JSON.stringify(existingTargetKnowledge))) : createEmptyKnowledgeData();
+      const targetKDir = await target.getDirectoryHandle(KNOWLEDGE_DIR_NAME, { create: true });
+      const targetAssetHashToId = /* @__PURE__ */ new Map();
+      const targetAssetFileNamesLower = /* @__PURE__ */ new Set();
+      for (const aid of Object.keys(mergedKnowledge.assets)) {
+        if (!hasOwn(mergedKnowledge.assets, aid)) continue;
+        const asset = mergedKnowledge.assets[aid];
+        if (asset.file) {
+          const base = asset.file.includes("/") ? asset.file.slice(asset.file.lastIndexOf("/") + 1) : asset.file;
+          targetAssetFileNamesLower.add(base.toLowerCase());
+        }
+        if (asset.mode === "embed" && asset.file && isSafeRelativePath(asset.file)) {
+          const ab = await tryReadBytes(targetKDir, asset.file);
+          if (ab) {
+            targetAssetHashToId.set(sha256Hex(ab), aid);
+          }
+        }
+      }
+      for (const src of sources) {
+        await mergeSingleKnowledgeSource(
+          mergedKnowledge,
+          targetKDir,
+          targetAssetHashToId,
+          targetAssetFileNamesLower,
+          src,
+          knowledgeStats,
+          warnings
+        );
+      }
+      mergedKnowledge.updatedAt = now().toISOString();
+      const finalKnowledge = normalizeKnowledgeData(mergedKnowledge);
+      await writeFileAtRelPath(
+        targetKDir,
+        KNOWLEDGE_FILE_NAME,
+        encodeUtf8(JSON.stringify(finalKnowledge, null, 2))
+      );
+    }
+    return {
+      backupDirName,
+      settingsSourceName,
+      projects: {
+        total: mergedProjects.length,
+        added: projectsAdded,
+        updated: projectsUpdated
+      },
+      drafts: {
+        copied: draftsCopied,
+        renamed: draftsRenamed,
+        skippedDuplicates: draftsSkippedDuplicates,
+        backupsCopied
+      },
+      knowledge: knowledgeStats,
+      fonts: {
+        copied: fontsCopied,
+        deduped: fontsDeduped,
+        registeredInSettings: fontsRegistered,
+        skippedLimit: fontsSkippedLimit
+      },
+      warnings
+    };
+  }
+
   // src/platform/workspace-db.ts
   var WORKSPACE_DB_NAME = "timeline-editor-workspace";
   var WORKSPACE_DB_VERSION = 1;
@@ -33857,7 +34794,7 @@ ${annotation}` : annotation;
       this.code = code;
     }
   };
-  var DENIED_SAVE_MESSAGE = "未授权访问应用根目录，修改未保存";
+  var DENIED_SAVE_MESSAGE = "未授权访问数据目录，修改未保存";
   var CORRUPT_SAVE_MESSAGE = "settings.json 格式错误，已保留原文件未覆盖，修改未保存";
   var AUTH_SNOOZE_STORAGE_KEY = "timeline-editor.workspace.snoozeUntil";
   function snoozeDurationMs(policy) {
@@ -33928,29 +34865,15 @@ ${annotation}` : annotation;
   }
   async function validateRoot(dir) {
     if (!dir || typeof dir.getFileHandle !== "function" || typeof dir.getDirectoryHandle !== "function") {
-      throw new WorkspaceError("NOT_APP_ROOT", "请选择程序根目录（包含 dist/index.html 或 index.html）");
+      throw new WorkspaceError("NOT_APP_ROOT", "请选择有效的数据目录（推荐使用包含 index.html 的程序根目录）");
     }
     if (typeof dir.name === "string" && dir.name.trim().toLowerCase() === "dist") {
       throw new WorkspaceError(
         "NOT_APP_ROOT",
-        "您选中的是 dist 子目录，请选择上一级程序根目录，以便离线模式与局域网服务共用配置与项目列表"
+        "您选中的是 dist 子目录，请选择上一级程序根目录或独立的数据目录，以便离线模式与局域网服务共用配置与项目列表"
       );
     }
-    try {
-      const distSub = await dir.getDirectoryHandle("dist");
-      await distSub.getFileHandle("index.html");
-      return dir;
-    } catch {
-      try {
-        await dir.getFileHandle("index.html");
-        return dir;
-      } catch {
-        throw new WorkspaceError(
-          "NOT_APP_ROOT",
-          "所选目录中未找到 index.html，请选择正确的程序根目录"
-        );
-      }
-    }
+    return dir;
   }
   async function ensureFontsDir(dir) {
     if (!dir || typeof dir.getDirectoryHandle !== "function") return null;
@@ -33961,13 +34884,14 @@ ${annotation}` : annotation;
     }
   }
   function createWorkspaceManager(opts) {
-    const { toast, onSettingsChange } = opts;
+    const { toast, dialog, onSettingsChange } = opts;
     const serverManaged = isLanServerMode() && !opts.showDirectoryPicker;
     let handle = null;
     let settings = defaultAppSettings();
     let status = "unbound";
     let error = "";
     let fromCache = false;
+    let isAppRoot = serverManaged;
     let invalidSettingsFile = false;
     let dismissed = false;
     let lastBannerStatus = "unbound";
@@ -33984,6 +34908,7 @@ ${annotation}` : annotation;
         status,
         error,
         rootName: serverManaged ? "服务端程序根目录" : handle?.name ?? "",
+        isAppRoot: serverManaged ? true : isAppRoot,
         fromCache,
         hasHandle: serverManaged || handle !== null,
         invalidSettingsFile,
@@ -34020,16 +34945,16 @@ ${annotation}` : annotation;
       }
       const namePart = handle?.name ? `「${handle.name}」` : "";
       let message = "";
-      let actionLabel = "选择应用根目录";
+      let actionLabel = "选择数据目录";
       let dismissLabel = "稍后";
       switch (status) {
         case "unbound":
-          message = "尚未绑定应用根目录：快捷键、字体与排版设置需要保存到根目录的 settings.json。";
-          actionLabel = "选择应用根目录";
+          message = "尚未绑定数据目录（推荐选择程序根目录）：快捷键、字体、项目列表与知识库将保存在该目录。";
+          actionLabel = "选择数据目录";
           break;
         case "pending": {
           const policy = settings.preferences.authPromptPolicy;
-          message = `需要重新授权访问应用根目录${namePart}，以读取并保存最新设置。`;
+          message = `需要重新授权访问数据目录${namePart}，以读取并保存最新设置与数据。`;
           actionLabel = "重新授权";
           if (policy === "24h") dismissLabel = "24小时内不再提示";
           else if (policy === "7d") dismissLabel = "7天内不再提示";
@@ -34037,12 +34962,12 @@ ${annotation}` : annotation;
           break;
         }
         case "denied":
-          message = `未授权访问应用根目录${namePart}，修改未保存。`;
+          message = `未授权访问数据目录${namePart}，修改未保存。`;
           actionLabel = "重新授权";
           break;
         case "error":
-          message = error || "无法读取应用根目录，请重新选择或重试。";
-          actionLabel = handle ? "重试读取" : "选择应用根目录";
+          message = error || "无法读取数据目录，请重新选择或重试。";
+          actionLabel = handle ? "重试读取" : "选择数据目录";
           break;
       }
       bannerEl.hidden = false;
@@ -34213,8 +35138,77 @@ ${annotation}` : annotation;
       error = "";
       invalidSettingsFile = false;
       fromCache = false;
+      isAppRoot = await detectIsAppRoot(dir);
       applySettings(resolved, "root");
       return resolved;
+    }
+    async function bindDirectory(selected, bindOpts = {}) {
+      if (serverManaged) {
+        return readFromServer();
+      }
+      try {
+        await validateRoot(selected);
+      } catch (err) {
+        if (err instanceof WorkspaceError) {
+          toast.show(err.message, { kind: "warn" });
+        }
+        throw err;
+      }
+      const summary = await inspectDataDir(selected);
+      if (!summary.isAppRoot && !bindOpts.skipGuidance) {
+        const notes = [
+          `所选目录「${summary.name}」中未检测到 index.html，属于程序外的独立数据目录。`,
+          "本程序仅会在该目录读写 settings.json、projects.json、fonts/、drafts/、knowledge/ 五类专属数据。",
+          "建议：若您已将本项目下载到本地，选择本项目的程序根目录是更好的选择——离线静态页与局域网协作服务（npm run serve / timeline）将自动共用同一份数据。后续如数据分散在多个目录，可在「设置 → 合并数据目录…」中一键汇总。"
+        ];
+        if (summary.hasUnrelatedFiles) {
+          notes.push(
+            `提示：该目录内还包含其他文件（如 ${summary.unrelatedSample.join("、")}），本程序严格遵循白名单，不会修改或删除这些文件。`
+          );
+        }
+        if (dialog) {
+          const proceed = await dialog.confirm({
+            title: "所选目录不是程序根目录",
+            message: notes.join("\n\n"),
+            okLabel: "继续使用此目录",
+            cancelLabel: "重新选择"
+          });
+          if (!proceed) {
+            throw new DOMException("用户取消选择程序外数据目录", "AbortError");
+          }
+        } else {
+          toast.show(
+            `已选择外部数据目录「${summary.name}」；如已下载到本地，更推荐选择程序根目录以与局域网协作共享数据`,
+            { kind: "warn", duration: 6e3 }
+          );
+        }
+      }
+      handle = selected;
+      isAppRoot = summary.isAppRoot;
+      invalidSettingsFile = false;
+      await saveWorkspaceHandle(selected);
+      await ensureFontsDir(selected);
+      try {
+        const loaded = await readFromRoot({ create: true });
+        toast.show(
+          summary.isAppRoot ? `已绑定数据目录「${summary.name}」（程序根目录），配置已加载` : `已绑定外部数据目录「${summary.name}」，配置已加载`
+        );
+        return loaded;
+      } catch (err) {
+        if (err instanceof InvalidSettingsError) {
+          toast.show(err.message, { kind: "error" });
+          applySettings(settings, "cache");
+        } else if (err instanceof WorkspaceError && err.code === "DENIED") {
+          toast.show(err.message, { kind: "warn" });
+        } else {
+          const msg = getErrorMessage(err);
+          status = "error";
+          error = msg;
+          emit();
+          toast.show(msg, { kind: "error" });
+        }
+        throw err;
+      }
     }
     async function bindRoot() {
       if (serverManaged) {
@@ -34242,37 +35236,7 @@ ${annotation}` : annotation;
         emit();
         throw new WorkspaceError("IO_ERROR", msg);
       }
-      try {
-        await validateRoot(selected);
-      } catch (err) {
-        if (err instanceof WorkspaceError) {
-          toast.show(err.message, { kind: "warn" });
-        }
-        throw err;
-      }
-      handle = selected;
-      invalidSettingsFile = false;
-      await saveWorkspaceHandle(selected);
-      await ensureFontsDir(selected);
-      try {
-        const loaded = await readFromRoot({ create: true });
-        toast.show("已绑定应用根目录，配置已加载");
-        return loaded;
-      } catch (err) {
-        if (err instanceof InvalidSettingsError) {
-          toast.show(err.message, { kind: "error" });
-          applySettings(settings, "cache");
-        } else if (err instanceof WorkspaceError && err.code === "DENIED") {
-          toast.show(err.message, { kind: "warn" });
-        } else {
-          const msg = getErrorMessage(err);
-          status = "error";
-          error = msg;
-          emit();
-          toast.show(msg, { kind: "error" });
-        }
-        throw err;
-      }
+      return bindDirectory(selected);
     }
     async function authorize() {
       if (serverManaged) {
@@ -34558,6 +35522,7 @@ ${annotation}` : annotation;
     return {
       init,
       bindRoot,
+      bindDirectory,
       authorize,
       readFromRoot,
       saveSettings,
@@ -34587,6 +35552,9 @@ ${annotation}` : annotation;
       get rootName() {
         return serverManaged ? "服务端程序根目录" : handle?.name ?? "";
       },
+      get isAppRoot() {
+        return serverManaged ? true : isAppRoot;
+      },
       get invalidSettingsFile() {
         return invalidSettingsFile;
       },
@@ -34605,141 +35573,6 @@ ${annotation}` : annotation;
   // src/ui/features/settings/fonts-runtime.ts
   var LOCAL_FONTS_STORAGE_KEY = "timeline-editor.localFonts";
   var LOCAL_TYPO_STORAGE_KEY = "timeline-editor.localTypography";
-  var SHA256_K = new Uint32Array([
-    1116352408,
-    1899447441,
-    3049323471,
-    3921009573,
-    961987163,
-    1508970993,
-    2453635748,
-    2870763221,
-    3624381080,
-    310598401,
-    607225278,
-    1426881987,
-    1925078388,
-    2162078206,
-    2614888103,
-    3248222580,
-    3835390401,
-    4022224774,
-    264347078,
-    604807628,
-    770255983,
-    1249150122,
-    1555081692,
-    1996064986,
-    2554220882,
-    2821834349,
-    2952996808,
-    3210313671,
-    3336571891,
-    3584528711,
-    113926993,
-    338241895,
-    666307205,
-    773529912,
-    1294757372,
-    1396182291,
-    1695183700,
-    1986661051,
-    2177026350,
-    2456956037,
-    2730485921,
-    2820302411,
-    3259730800,
-    3345764771,
-    3516065817,
-    3600352804,
-    4094571909,
-    275423344,
-    430227734,
-    506948616,
-    659060556,
-    883997877,
-    958139571,
-    1322822218,
-    1537002063,
-    1747873779,
-    1955562222,
-    2024104815,
-    2227730452,
-    2361852424,
-    2428436474,
-    2756734187,
-    3204031479,
-    3329325298
-  ]);
-  function rotr32(x, n) {
-    return x >>> n | x << 32 - n;
-  }
-  function sha256Hex(bytes) {
-    const len = bytes.length;
-    const totalLen = len + 9 + 63 >> 6 << 6;
-    const padded = new Uint8Array(totalLen);
-    padded.set(bytes);
-    padded[len] = 128;
-    const view = new DataView(padded.buffer);
-    const bitLenHi = Math.floor(len * 8 / 4294967296);
-    const bitLenLo = len * 8 >>> 0;
-    view.setUint32(totalLen - 8, bitLenHi, false);
-    view.setUint32(totalLen - 4, bitLenLo, false);
-    let h0 = 1779033703;
-    let h1 = 3144134277;
-    let h2 = 1013904242;
-    let h3 = 2773480762;
-    let h4 = 1359893119;
-    let h5 = 2600822924;
-    let h6 = 528734635;
-    let h7 = 1541459225;
-    const w = new Uint32Array(64);
-    for (let offset = 0; offset < totalLen; offset += 64) {
-      for (let i = 0; i < 16; i += 1) {
-        w[i] = view.getUint32(offset + i * 4, false);
-      }
-      for (let i = 16; i < 64; i += 1) {
-        const w15 = w[i - 15];
-        const w2 = w[i - 2];
-        const s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ w15 >>> 3;
-        const s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ w2 >>> 10;
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
-      }
-      let a = h0;
-      let b = h1;
-      let c = h2;
-      let d = h3;
-      let e = h4;
-      let f = h5;
-      let g = h6;
-      let h8 = h7;
-      for (let i = 0; i < 64; i += 1) {
-        const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-        const ch = e & f ^ ~e & g;
-        const temp1 = h8 + S1 + ch + SHA256_K[i] + w[i] >>> 0;
-        const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-        const maj = a & b ^ a & c ^ b & c;
-        const temp2 = S0 + maj >>> 0;
-        h8 = g;
-        g = f;
-        f = e;
-        e = d + temp1 >>> 0;
-        d = c;
-        c = b;
-        b = a;
-        a = temp1 + temp2 >>> 0;
-      }
-      h0 = h0 + a >>> 0;
-      h1 = h1 + b >>> 0;
-      h2 = h2 + c >>> 0;
-      h3 = h3 + d >>> 0;
-      h4 = h4 + e >>> 0;
-      h5 = h5 + f >>> 0;
-      h6 = h6 + g >>> 0;
-      h7 = h7 + h8 >>> 0;
-    }
-    return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
-  }
   function loadLocalFontsFromStorage() {
     try {
       const raw = globalThis.localStorage?.getItem(LOCAL_FONTS_STORAGE_KEY);
@@ -34826,7 +35659,7 @@ ${annotation}` : annotation;
     const stem = baseName2(s).slice(0, 80) || "font";
     return stem + (ext2 ? `.${ext2}` : "");
   }
-  function uniqueFileName(desired, existingFiles) {
+  function uniqueFileName2(desired, existingFiles) {
     const ext2 = fontFormatOfName(desired);
     const stem = ext2 ? desired.slice(0, -(ext2.length + 1)) : desired;
     const used = new Set(existingFiles.map((f) => f.toLowerCase()));
@@ -35222,7 +36055,7 @@ ${annotation}` : annotation;
         throw new Error("未授权访问应用根目录，修改未保存");
       }
       const existingFiles = workspace.getSettings().fonts.map((f) => f.file);
-      const fileName = uniqueFileName(sanitizeFontFileName(originalName), existingFiles);
+      const fileName = uniqueFileName2(sanitizeFontFileName(originalName), existingFiles);
       const entry = {
         id,
         file: fileName,
@@ -35374,7 +36207,7 @@ ${annotation}` : annotation;
       const id = makeId("lft");
       const face = await loadFontFace(id, bytes);
       const existingFiles = localFonts.map((f) => f.file);
-      const fileName = uniqueFileName(sanitizeFontFileName(originalName), existingFiles);
+      const fileName = uniqueFileName2(sanitizeFontFileName(originalName), existingFiles);
       const entry = {
         id,
         file: fileName,
@@ -35685,7 +36518,7 @@ ${annotation}` : annotation;
     return formatCombo(combo);
   }
   function createSettingsModal(opts) {
-    const { workspace, fonts, dialog, toast, onShortcutsChanged } = opts;
+    const { workspace, fonts, dialog, toast, onShortcutsChanged, onOpenMergeDataDirs } = opts;
     let boxRef = null;
     let workspaceBar = null;
     let tabsEl = null;
@@ -35756,12 +36589,27 @@ ${annotation}` : annotation;
         text = "已自动连接服务端程序根目录 · 与离线模式共用根目录 settings.json 与 fonts/";
         workspaceBar.className = "settings-workspace is-ready";
       } else if (st === "ready") {
-        text = `已绑定应用根目录${rootLabel} · 配置保存在根目录 settings.json`;
-        workspaceBar.className = "settings-workspace is-ready";
-      } else if (st === "unbound") {
-        text = "尚未绑定应用根目录：配置需要保存到应用根目录的 settings.json";
+        text = workspace.isAppRoot ? `已绑定数据目录${rootLabel}（程序根目录）· 与局域网协作共用配置与数据` : `已绑定外部数据目录${rootLabel}（非程序根目录）· 如已下载本地，建议改选程序根目录或合并数据`;
+        workspaceBar.className = workspace.isAppRoot ? "settings-workspace is-ready" : "settings-workspace is-warn";
         btn = {
-          label: "选择应用根目录",
+          label: "更改目录…",
+          onClick: () => {
+            void workspace.bindRoot().then(() => {
+              renderWorkspaceBar();
+              if (activeTab === "fonts") renderFontsAll();
+            }).catch((err) => {
+              if (getErrorName4(err) !== "AbortError") {
+                const msg = getErrorMessage3(err);
+                if (msg) toast.show(msg, { kind: "warn" });
+              }
+            });
+          }
+        };
+      } else if (st === "unbound") {
+        text = "尚未绑定数据目录（推荐选择程序根目录）：快捷键、字体、项目列表与知识库将保存在该目录";
+        btn = {
+          label: "选择数据目录",
+          primary: true,
           onClick: () => {
             void ensureWorkspace().then(() => {
               renderWorkspaceBar();
@@ -35771,9 +36619,10 @@ ${annotation}` : annotation;
         };
         workspaceBar.className = "settings-workspace is-warn";
       } else if (st === "pending" || st === "denied") {
-        text = `工作空间待授权${rootLabel}：点击重新授权后读取与保存根目录配置`;
+        text = `数据目录待授权${rootLabel}：点击重新授权后读取与保存本地配置`;
         btn = {
           label: "重新授权",
+          primary: true,
           onClick: () => {
             void ensureWorkspace().then(() => {
               renderWorkspaceBar();
@@ -35783,9 +36632,10 @@ ${annotation}` : annotation;
         };
         workspaceBar.className = "settings-workspace is-warn";
       } else {
-        text = `工作空间不可用：${workspace.error || "无法读取应用根目录"}`;
+        text = `数据目录不可用：${workspace.error || "无法读取数据目录"}`;
         btn = {
-          label: workspace.getHandle() ? "重试" : "选择应用根目录",
+          label: workspace.getHandle() ? "重试" : "选择数据目录",
+          primary: true,
           onClick: () => {
             void ensureWorkspace().then(() => {
               renderWorkspaceBar();
@@ -35796,12 +36646,32 @@ ${annotation}` : annotation;
         workspaceBar.className = "settings-workspace is-error";
       }
       workspaceBar.appendChild(h("span", { class: "settings-workspace-text" }, text));
-      if (btn) {
-        workspaceBar.appendChild(
+      const actionsEl = h("div", { class: "settings-workspace-actions" });
+      if (onOpenMergeDataDirs) {
+        actionsEl.appendChild(
           h(
             "button",
             {
-              class: "btn btn-small btn-primary",
+              class: "btn btn-small",
+              type: "button",
+              "data-action": "workspace-merge",
+              onClick: () => {
+                void Promise.resolve(onOpenMergeDataDirs()).then(() => {
+                  renderWorkspaceBar();
+                  if (activeTab === "fonts") renderFontsAll();
+                });
+              }
+            },
+            "合并数据目录…"
+          )
+        );
+      }
+      if (btn) {
+        actionsEl.appendChild(
+          h(
+            "button",
+            {
+              class: `btn btn-small${btn.primary ? " btn-primary" : ""}`,
               type: "button",
               "data-action": "workspace-bind",
               onClick: btn.onClick
@@ -35809,6 +36679,9 @@ ${annotation}` : annotation;
             btn.label
           )
         );
+      }
+      if (actionsEl.childNodes.length > 0) {
+        workspaceBar.appendChild(actionsEl);
       }
     }
     async function applyShortcutChanges(mutator, successText) {
@@ -37075,6 +37948,355 @@ ${annotation}` : annotation;
     };
   }
 
+  // src/ui/features/settings/data-dir-merge-modal.ts
+  function getErrorName5(err) {
+    if (err && typeof err === "object" && "name" in err) {
+      return String(err.name ?? "");
+    }
+    return "";
+  }
+  function formatSummaryLine(s) {
+    const parts = [];
+    parts.push(s.hasSettings ? "含设置" : "无设置");
+    parts.push(`${s.projectCount} 个项目`);
+    parts.push(`${s.draftCount} 份草稿`);
+    parts.push(`${s.knowledgeNodeCount} 条资料`);
+    parts.push(`${s.fontFileCount} 个字体`);
+    return parts.join(" · ");
+  }
+  function getDirPicker() {
+    const g = globalThis;
+    return typeof g.showDirectoryPicker === "function" ? g.showDirectoryPicker : null;
+  }
+  function createDataDirMergeModal(opts) {
+    const { workspace, dialog, toast, onMerged } = opts;
+    async function pickOne(mode) {
+      const picker = getDirPicker();
+      if (!picker) {
+        toast.show("当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge", { kind: "warn" });
+        return null;
+      }
+      try {
+        const handle = await picker({ mode });
+        if (typeof handle.name === "string" && handle.name.trim().toLowerCase() === "dist") {
+          toast.show("请勿选择 dist 子目录，请选择上一级程序根目录或独立数据目录", { kind: "warn" });
+          return null;
+        }
+        const summary = await inspectDataDir(handle);
+        return { handle, summary };
+      } catch (err) {
+        if (getErrorName5(err) === "AbortError") return null;
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.show(`读取目录失败：${msg}`, { kind: "error" });
+        return null;
+      }
+    }
+    async function open() {
+      if (!getDirPicker()) {
+        await dialog.alert({
+          title: "合并数据目录",
+          message: "当前浏览器不支持目录读写 API，请在 Chrome 或 Edge 中使用数据目录合并功能。"
+        });
+        return null;
+      }
+      let target = null;
+      const currentHandle = workspace.getHandle();
+      if (currentHandle) {
+        try {
+          const summary = await inspectDataDir(currentHandle);
+          target = { handle: currentHandle, summary };
+        } catch {
+          target = null;
+        }
+      }
+      const sources = [];
+      let settingsChoiceIndex = target?.summary.hasSettings ? -1 : 0;
+      let switchAfterMerge = !workspace.isServerManaged;
+      const resultBox = { report: null };
+      let busy = false;
+      const rootEl = h("div", { class: "data-merge-body" });
+      const targetBox = h("div", { class: "data-merge-section" });
+      const sourcesBox = h("div", { class: "data-merge-section" });
+      const settingsBox = h("div", { class: "data-merge-section" });
+      const switchBox = h("div", { class: "data-merge-section" });
+      const statusLine = h("div", { class: "data-merge-status", role: "status" }, "");
+      const intro = h(
+        "p",
+        { class: "dialog-hint data-merge-intro" },
+        "将分散在多处的用户数据（settings.json、projects.json、drafts、knowledge、fonts）无损合并至一处。合并前会自动把目标目录原有配置备份到 _merge_backup/，所有来源目录仅读取、绝不修改或删除。"
+      );
+      rootEl.appendChild(intro);
+      rootEl.appendChild(targetBox);
+      rootEl.appendChild(sourcesBox);
+      rootEl.appendChild(settingsBox);
+      rootEl.appendChild(switchBox);
+      rootEl.appendChild(statusLine);
+      function syncChoiceBounds() {
+        if (settingsChoiceIndex >= sources.length) {
+          settingsChoiceIndex = target?.summary.hasSettings ? -1 : sources.length > 0 ? 0 : -1;
+        }
+        if (settingsChoiceIndex === -1 && target && !target.summary.hasSettings) {
+          const firstWithSettings = sources.findIndex((s) => s.summary.hasSettings);
+          if (firstWithSettings >= 0) settingsChoiceIndex = firstWithSettings;
+        }
+      }
+      function renderAll() {
+        syncChoiceBounds();
+        clear(targetBox);
+        const targetHead = h("div", { class: "data-merge-head" }, [
+          h("strong", null, "1. 合并目标目录（推荐程序根目录）"),
+          h(
+            "button",
+            {
+              class: "btn btn-small",
+              type: "button",
+              "data-action": "merge-pick-target",
+              disabled: busy,
+              onClick: () => {
+                void pickOne("readwrite").then((picked) => {
+                  if (!picked) return;
+                  target = picked;
+                  renderAll();
+                });
+              }
+            },
+            target ? "更换目标目录…" : "选择目标目录…"
+          )
+        ]);
+        targetBox.appendChild(targetHead);
+        if (target) {
+          const badgeText = target.summary.isAppRoot ? "程序根目录" : "外部数据目录";
+          targetBox.appendChild(
+            h("div", { class: "data-merge-card" }, [
+              h("div", { class: "data-merge-card-title" }, [
+                h("span", null, target.summary.name),
+                h(
+                  "span",
+                  {
+                    class: `data-merge-badge ${target.summary.isAppRoot ? "is-root" : "is-ext"}`
+                  },
+                  badgeText
+                )
+              ]),
+              h("div", { class: "data-merge-card-meta" }, formatSummaryLine(target.summary)),
+              !target.summary.isAppRoot ? h(
+                "div",
+                { class: "data-merge-card-tip" },
+                "提示：如果本项目已下载到本地，更推荐选择程序根目录作为目标，以便与局域网协作服务共用同一份数据。"
+              ) : null
+            ])
+          );
+        } else {
+          targetBox.appendChild(
+            h("div", { class: "data-merge-empty" }, "尚未选择目标目录，请点击右上角选择要汇总到的目标文件夹。")
+          );
+        }
+        clear(sourcesBox);
+        sourcesBox.appendChild(
+          h("div", { class: "data-merge-head" }, [
+            h("strong", null, `2. 待合并的来源目录（已添加 ${sources.length} 个，只读不删）`),
+            h(
+              "button",
+              {
+                class: "btn btn-small",
+                type: "button",
+                "data-action": "merge-add-source",
+                disabled: busy,
+                onClick: () => {
+                  void pickOne("read").then((picked) => {
+                    if (!picked) return;
+                    if (target && picked.handle === target.handle) {
+                      toast.show("该目录与目标目录相同，无需重复添加", { kind: "warn" });
+                      return;
+                    }
+                    if (sources.some((s) => s.handle === picked.handle)) {
+                      toast.show("该来源目录已在列表中", { kind: "warn" });
+                      return;
+                    }
+                    sources.push(picked);
+                    renderAll();
+                  });
+                }
+              },
+              "添加来源目录…"
+            )
+          ])
+        );
+        if (sources.length === 0) {
+          sourcesBox.appendChild(
+            h("div", { class: "data-merge-empty" }, "请至少添加 1 个来源目录（例如此前在静态页中绑定的程序外目录）。")
+          );
+        } else {
+          const list2 = h("div", { class: "data-merge-list" });
+          sources.forEach((src, idx) => {
+            list2.appendChild(
+              h("div", { class: "data-merge-card" }, [
+                h("div", { class: "data-merge-card-row" }, [
+                  h("div", { class: "data-merge-card-info" }, [
+                    h("div", { class: "data-merge-card-title" }, [
+                      h("span", null, src.summary.name),
+                      h(
+                        "span",
+                        {
+                          class: `data-merge-badge ${src.summary.isAppRoot ? "is-root" : "is-ext"}`
+                        },
+                        src.summary.isAppRoot ? "程序根目录" : "外部数据目录"
+                      )
+                    ]),
+                    h("div", { class: "data-merge-card-meta" }, formatSummaryLine(src.summary))
+                  ]),
+                  h(
+                    "button",
+                    {
+                      class: "btn btn-small",
+                      type: "button",
+                      disabled: busy,
+                      onClick: () => {
+                        sources.splice(idx, 1);
+                        renderAll();
+                      }
+                    },
+                    "移除"
+                  )
+                ])
+              ])
+            );
+          });
+          sourcesBox.appendChild(list2);
+        }
+        clear(settingsBox);
+        settingsBox.appendChild(
+          h("div", { class: "data-merge-head" }, [
+            h("strong", null, "3. 最终保留哪份 settings.json（快捷键、排版角色与偏好，单选）")
+          ])
+        );
+        const radioGroup = h("div", { class: "data-merge-radios" });
+        const candidates = [];
+        if (target) {
+          candidates.push({
+            idx: -1,
+            label: `目标目录：${target.summary.name}${target.summary.hasSettings ? "" : "（无 settings.json，将用默认配置）"}`,
+            hasFile: target.summary.hasSettings
+          });
+        }
+        sources.forEach((src, i) => {
+          candidates.push({
+            idx: i,
+            label: `来源目录：${src.summary.name}${src.summary.hasSettings ? "" : "（无 settings.json，将用默认配置）"}`,
+            hasFile: src.summary.hasSettings
+          });
+        });
+        if (candidates.length === 0) {
+          radioGroup.appendChild(h("div", { class: "data-merge-empty" }, "选择目标与来源目录后可在此指定最终配置。"));
+        } else {
+          for (const c of candidates) {
+            const checked = settingsChoiceIndex === c.idx;
+            radioGroup.appendChild(
+              h("label", { class: "data-merge-radio-row" }, [
+                h("input", {
+                  type: "radio",
+                  name: "data-merge-settings-choice",
+                  value: String(c.idx),
+                  checked,
+                  disabled: busy,
+                  onChange: () => {
+                    settingsChoiceIndex = c.idx;
+                  }
+                }),
+                h("span", null, c.label)
+              ])
+            );
+          }
+        }
+        settingsBox.appendChild(radioGroup);
+        clear(switchBox);
+        if (!workspace.isServerManaged) {
+          switchBox.appendChild(
+            h("label", { class: "data-merge-radio-row" }, [
+              h("input", {
+                type: "checkbox",
+                checked: switchAfterMerge,
+                disabled: busy,
+                onChange: (ev) => {
+                  switchAfterMerge = ev.target.checked;
+                }
+              }),
+              h("span", null, "合并完成后立即将目标目录设为当前数据目录并重新加载配置")
+            ])
+          );
+        }
+      }
+      renderAll();
+      await dialog.open({
+        title: "合并数据目录",
+        wide: true,
+        content: rootEl,
+        actions: [
+          { label: "取消", value: "cancel" },
+          { label: "开始合并", value: "merge", primary: true }
+        ],
+        onAction: async (val) => {
+          if (val !== "merge") return void 0;
+          if (!target) {
+            statusLine.textContent = "请先选择一个合并目标目录。";
+            return false;
+          }
+          if (sources.length === 0) {
+            statusLine.textContent = "请至少添加一个来源数据目录。";
+            return false;
+          }
+          if (busy) return false;
+          busy = true;
+          statusLine.textContent = "正在备份目标目录并执行无损合并…";
+          renderAll();
+          try {
+            const report = await mergeDataDirectories({
+              target: target.handle,
+              sources: sources.map((s) => s.handle),
+              settingsChoiceIndex
+            });
+            resultBox.report = report;
+            if (switchAfterMerge && !workspace.isServerManaged) {
+              await workspace.bindDirectory(target.handle, { skipGuidance: true });
+            } else if (workspace.getHandle() === target.handle) {
+              await workspace.readFromRoot({ create: false });
+            }
+            await onMerged?.(target.handle, report);
+            return void 0;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            statusLine.textContent = `合并失败：${msg}`;
+            toast.show(`合并数据目录失败：${msg}`, { kind: "error" });
+            return false;
+          } finally {
+            busy = false;
+            renderAll();
+          }
+        }
+      });
+      if (resultBox.report) {
+        const r = resultBox.report;
+        const lines = [
+          `目标原有文件已备份至：${r.backupDirName}`,
+          `配置（settings.json）：已采用「${r.settingsSourceName}」`,
+          `项目列表（projects.json）：合并后共 ${r.projects.total} 项（新增 ${r.projects.added}，更新 ${r.projects.updated}）`,
+          `草稿（drafts/）：复制 ${r.drafts.copied} 份，冲突重命名保留 ${r.drafts.renamed} 份，跳过重复 ${r.drafts.skippedDuplicates} 份，写回备份 ${r.drafts.backupsCopied} 份`,
+          `知识库（knowledge/）：新增分类 ${r.knowledge.categoriesAdded} 个，合入节点 ${r.knowledge.nodesAdded} 个（跳过重复 ${r.knowledge.nodesSkippedDuplicates}），素材复制 ${r.knowledge.assetsCopied} / 去重 ${r.knowledge.assetsDeduped}`,
+          `字体库（fonts/）：复制 ${r.fonts.copied} 个，去重 ${r.fonts.deduped} 个，自动登记进设置 ${r.fonts.registeredInSettings} 个`
+        ];
+        if (r.warnings.length > 0) {
+          lines.push("", "注意事项：", ...r.warnings.map((w) => `· ${w}`));
+        }
+        await dialog.alert({
+          title: "数据目录合并完成",
+          message: lines.join("\n")
+        });
+      }
+      return resultBox.report;
+    }
+    return { open };
+  }
+
   // src/ui/features/settings/help-modal.ts
   var LOCAL_SEEN_KEY = "timeline-editor.help.localSeen";
   function getLocalSeen() {
@@ -37403,7 +38625,7 @@ ${annotation}` : annotation;
         h(
           "p",
           { class: "help-pane-lead" },
-          "下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在应用根目录的 settings.json。"
+          "下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在所绑定数据目录（推荐使用程序根目录）的 settings.json；如数据分散在多个目录，可在设置顶部的「合并数据目录…」一键汇总。"
         ),
         shortcutBox,
         h("div", { class: "help-tip" }, [
@@ -38364,6 +39586,7 @@ ${annotation}` : annotation;
     }
     workspace = createWorkspaceManager({
       toast,
+      dialog,
       onSettingsChange: (settings) => {
         syncSettingsUi(settings);
       }
@@ -38389,6 +39612,21 @@ ${annotation}` : annotation;
         }
       }
     });
+    const dataDirMerge = createDataDirMergeModal({
+      workspace,
+      dialog,
+      toast,
+      onMerged: async () => {
+        await fonts.refresh();
+        await projectRegistry.syncFromRoot();
+        try {
+          const kbData = await knowledgeFs.load();
+          knowledgeStore.load(kbData);
+          controller.unfiledWorkbench?.render();
+        } catch {
+        }
+      }
+    });
     settingsModal = createSettingsModal({
       workspace,
       fonts,
@@ -38398,6 +39636,9 @@ ${annotation}` : annotation;
         controller.topbarStatus.syncShortcutTitles();
         controller.topbarStatus.render();
         helpModal.refreshShortcuts();
+      },
+      onOpenMergeDataDirs: async () => {
+        await dataDirMerge.open();
       }
     });
     helpModal = createHelpModal({
@@ -38634,6 +39875,7 @@ ${annotation}` : annotation;
       workspace,
       fonts,
       settingsModal,
+      dataDirMerge,
       helpModal,
       knowledgeStore,
       knowledgeFs,
@@ -38725,6 +39967,7 @@ ${annotation}` : annotation;
       workspace: installed.workspace,
       fonts: installed.fonts,
       settingsModal: installed.settingsModal,
+      dataDirMerge: installed.dataDirMerge,
       helpModal: installed.helpModal,
       knowledgeStore: installed.knowledgeStore,
       knowledgeFs: installed.knowledgeFs,

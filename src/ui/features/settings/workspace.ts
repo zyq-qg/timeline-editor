@@ -8,13 +8,18 @@ import {
   type AppSettings,
   type AuthPromptPolicy,
 } from '../../../core/index.ts';
+import {
+  detectIsAppRoot,
+  inspectDataDir,
+} from '../../../platform/data-dir-merge.ts';
+import type { DirectoryHandleLike } from '../../../platform/fsio.ts';
 import { isLanServerMode } from '../../../platform/lan-client.ts';
 import {
   loadWorkspaceSnapshot,
   saveWorkspaceHandle,
   saveWorkspaceSettingsSnapshot,
 } from '../../../platform/workspace-db.ts';
-import type { ToastApi } from '../../types.ts';
+import type { DialogApi, ToastApi } from '../../types.ts';
 
 export type WorkspaceStatus = 'unbound' | 'pending' | 'ready' | 'denied' | 'error';
 
@@ -42,6 +47,7 @@ export interface WorkspaceStateSnapshot {
   status: WorkspaceStatus;
   error: string;
   rootName: string;
+  isAppRoot: boolean;
   fromCache: boolean;
   hasHandle: boolean;
   invalidSettingsFile: boolean;
@@ -52,6 +58,7 @@ export type SettingsMutator = (draft: AppSettings) => boolean | void | Promise<b
 
 export interface WorkspaceManagerOptions {
   toast: ToastApi;
+  dialog?: DialogApi;
   onSettingsChange?: (settings: AppSettings, source: SettingsChangeSource) => void;
   /** 仅在测试或自定义宿主中覆盖选择器实现 */
   showDirectoryPicker?: (opts: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
@@ -60,6 +67,7 @@ export interface WorkspaceManagerOptions {
 export interface WorkspaceManager {
   init(): Promise<AppSettings>;
   bindRoot(): Promise<AppSettings>;
+  bindDirectory(dir: FileSystemDirectoryHandle, opts?: { skipGuidance?: boolean }): Promise<AppSettings>;
   authorize(): Promise<AppSettings>;
   readFromRoot(opts?: { create?: boolean }): Promise<AppSettings>;
   saveSettings(mutatorOrNext: AppSettings | SettingsMutator): Promise<boolean>;
@@ -76,6 +84,7 @@ export interface WorkspaceManager {
   readonly error: string;
   readonly fromCache: boolean;
   readonly rootName: string;
+  readonly isAppRoot: boolean;
   readonly invalidSettingsFile: boolean;
   readonly settings: AppSettings;
   readonly handle: FileSystemDirectoryHandle | null;
@@ -92,7 +101,7 @@ type DirectoryPickerFn = (opts?: {
   mode?: 'read' | 'readwrite';
 }) => Promise<FileSystemDirectoryHandle>;
 
-const DENIED_SAVE_MESSAGE = '未授权访问应用根目录，修改未保存';
+const DENIED_SAVE_MESSAGE = '未授权访问数据目录，修改未保存';
 const CORRUPT_SAVE_MESSAGE = 'settings.json 格式错误，已保留原文件未覆盖，修改未保存';
 const AUTH_SNOOZE_STORAGE_KEY = 'timeline-editor.workspace.snoozeUntil';
 
@@ -181,7 +190,7 @@ async function requestPermission(
   }
 }
 
-/** 校验所选目录是否为有效的应用根目录（拒绝误选 dist/ 子目录，兼容含 index.html 或 dist/index.html 的根目录） */
+/** 校验所选目录是否为有效的数据目录（拒绝误选 dist/ 子目录；允许任意普通目录作为外部数据目录） */
 export async function validateRoot(
   dir: FileSystemDirectoryHandle | null | undefined
 ): Promise<FileSystemDirectoryHandle> {
@@ -190,29 +199,15 @@ export async function validateRoot(
     typeof dir.getFileHandle !== 'function' ||
     typeof dir.getDirectoryHandle !== 'function'
   ) {
-    throw new WorkspaceError('NOT_APP_ROOT', '请选择程序根目录（包含 dist/index.html 或 index.html）');
+    throw new WorkspaceError('NOT_APP_ROOT', '请选择有效的数据目录（推荐使用包含 index.html 的程序根目录）');
   }
   if (typeof dir.name === 'string' && dir.name.trim().toLowerCase() === 'dist') {
     throw new WorkspaceError(
       'NOT_APP_ROOT',
-      '您选中的是 dist 子目录，请选择上一级程序根目录，以便离线模式与局域网服务共用配置与项目列表'
+      '您选中的是 dist 子目录，请选择上一级程序根目录或独立的数据目录，以便离线模式与局域网服务共用配置与项目列表'
     );
   }
-  try {
-    const distSub = await dir.getDirectoryHandle('dist');
-    await distSub.getFileHandle('index.html');
-    return dir;
-  } catch {
-    try {
-      await dir.getFileHandle('index.html');
-      return dir;
-    } catch {
-      throw new WorkspaceError(
-        'NOT_APP_ROOT',
-        '所选目录中未找到 index.html，请选择正确的程序根目录'
-      );
-    }
-  }
+  return dir;
 }
 
 /** 确保根目录下的 fonts/ 子目录存在 */
@@ -227,9 +222,9 @@ export async function ensureFontsDir(
   }
 }
 
-/** 创建应用根目录绑定与 settings.json 读写状态机 */
+/** 创建数据目录绑定与 settings.json 读写状态机 */
 export function createWorkspaceManager(opts: WorkspaceManagerOptions): WorkspaceManager {
-  const { toast, onSettingsChange } = opts;
+  const { toast, dialog, onSettingsChange } = opts;
   const serverManaged = isLanServerMode() && !opts.showDirectoryPicker;
 
   let handle: FileSystemDirectoryHandle | null = null;
@@ -237,6 +232,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   let status: WorkspaceStatus = 'unbound';
   let error = '';
   let fromCache = false;
+  let isAppRoot = serverManaged;
   let invalidSettingsFile = false;
   let dismissed = false;
   let lastBannerStatus: WorkspaceStatus = 'unbound';
@@ -259,6 +255,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       status,
       error,
       rootName: serverManaged ? '服务端程序根目录' : (handle?.name ?? ''),
+      isAppRoot: serverManaged ? true : isAppRoot,
       fromCache,
       hasHandle: serverManaged || handle !== null,
       invalidSettingsFile,
@@ -300,17 +297,17 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
     const namePart = handle?.name ? `「${handle.name}」` : '';
     let message = '';
-    let actionLabel = '选择应用根目录';
+    let actionLabel = '选择数据目录';
     let dismissLabel = '稍后';
 
     switch (status) {
       case 'unbound':
-        message = '尚未绑定应用根目录：快捷键、字体与排版设置需要保存到根目录的 settings.json。';
-        actionLabel = '选择应用根目录';
+        message = '尚未绑定数据目录（推荐选择程序根目录）：快捷键、字体、项目列表与知识库将保存在该目录。';
+        actionLabel = '选择数据目录';
         break;
       case 'pending': {
         const policy = settings.preferences.authPromptPolicy;
-        message = `需要重新授权访问应用根目录${namePart}，以读取并保存最新设置。`;
+        message = `需要重新授权访问数据目录${namePart}，以读取并保存最新设置与数据。`;
         actionLabel = '重新授权';
         if (policy === '24h') dismissLabel = '24小时内不再提示';
         else if (policy === '7d') dismissLabel = '7天内不再提示';
@@ -318,12 +315,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         break;
       }
       case 'denied':
-        message = `未授权访问应用根目录${namePart}，修改未保存。`;
+        message = `未授权访问数据目录${namePart}，修改未保存。`;
         actionLabel = '重新授权';
         break;
       case 'error':
-        message = error || '无法读取应用根目录，请重新选择或重试。';
-        actionLabel = handle ? '重试读取' : '选择应用根目录';
+        message = error || '无法读取数据目录，请重新选择或重试。';
+        actionLabel = handle ? '重试读取' : '选择数据目录';
         break;
     }
 
@@ -514,8 +511,87 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     error = '';
     invalidSettingsFile = false;
     fromCache = false;
+    isAppRoot = await detectIsAppRoot(dir as unknown as DirectoryHandleLike);
     applySettings(resolved, 'root');
     return resolved;
+  }
+
+  async function bindDirectory(
+    selected: FileSystemDirectoryHandle,
+    bindOpts: { skipGuidance?: boolean } = {}
+  ): Promise<AppSettings> {
+    if (serverManaged) {
+      return readFromServer();
+    }
+    try {
+      await validateRoot(selected);
+    } catch (err) {
+      if (err instanceof WorkspaceError) {
+        toast.show(err.message, { kind: 'warn' });
+      }
+      throw err;
+    }
+
+    const summary = await inspectDataDir(selected as unknown as DirectoryHandleLike);
+    if (!summary.isAppRoot && !bindOpts.skipGuidance) {
+      const notes = [
+        `所选目录「${summary.name}」中未检测到 index.html，属于程序外的独立数据目录。`,
+        '本程序仅会在该目录读写 settings.json、projects.json、fonts/、drafts/、knowledge/ 五类专属数据。',
+        '建议：若您已将本项目下载到本地，选择本项目的程序根目录是更好的选择——离线静态页与局域网协作服务（npm run serve / timeline）将自动共用同一份数据。后续如数据分散在多个目录，可在「设置 → 合并数据目录…」中一键汇总。',
+      ];
+      if (summary.hasUnrelatedFiles) {
+        notes.push(
+          `提示：该目录内还包含其他文件（如 ${summary.unrelatedSample.join('、')}），本程序严格遵循白名单，不会修改或删除这些文件。`
+        );
+      }
+      if (dialog) {
+        const proceed = await dialog.confirm({
+          title: '所选目录不是程序根目录',
+          message: notes.join('\n\n'),
+          okLabel: '继续使用此目录',
+          cancelLabel: '重新选择',
+        });
+        if (!proceed) {
+          throw new DOMException('用户取消选择程序外数据目录', 'AbortError');
+        }
+      } else {
+        toast.show(
+          `已选择外部数据目录「${summary.name}」；如已下载到本地，更推荐选择程序根目录以与局域网协作共享数据`,
+          { kind: 'warn', duration: 6000 }
+        );
+      }
+    }
+
+    handle = selected;
+    isAppRoot = summary.isAppRoot;
+    invalidSettingsFile = false;
+    await saveWorkspaceHandle(selected);
+    await ensureFontsDir(selected);
+
+    try {
+      const loaded = await readFromRoot({ create: true });
+      toast.show(
+        summary.isAppRoot
+          ? `已绑定数据目录「${summary.name}」（程序根目录），配置已加载`
+          : `已绑定外部数据目录「${summary.name}」，配置已加载`
+      );
+      return loaded;
+    } catch (err) {
+      if (err instanceof InvalidSettingsError) {
+        // 回退缓存 / 默认配置，绝不覆盖坏文件
+        toast.show(err.message, { kind: 'error' });
+        applySettings(settings, 'cache');
+      } else if (err instanceof WorkspaceError && err.code === 'DENIED') {
+        toast.show(err.message, { kind: 'warn' });
+      } else {
+        const msg = getErrorMessage(err);
+        status = 'error';
+        error = msg;
+        emit();
+        toast.show(msg, { kind: 'error' });
+      }
+      throw err;
+    }
   }
 
   async function bindRoot(): Promise<AppSettings> {
@@ -546,40 +622,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       throw new WorkspaceError('IO_ERROR', msg);
     }
 
-    try {
-      await validateRoot(selected);
-    } catch (err) {
-      if (err instanceof WorkspaceError) {
-        toast.show(err.message, { kind: 'warn' });
-      }
-      throw err;
-    }
-
-    handle = selected;
-    invalidSettingsFile = false;
-    await saveWorkspaceHandle(selected);
-    await ensureFontsDir(selected);
-
-    try {
-      const loaded = await readFromRoot({ create: true });
-      toast.show('已绑定应用根目录，配置已加载');
-      return loaded;
-    } catch (err) {
-      if (err instanceof InvalidSettingsError) {
-        // 回退缓存 / 默认配置，绝不覆盖坏文件
-        toast.show(err.message, { kind: 'error' });
-        applySettings(settings, 'cache');
-      } else if (err instanceof WorkspaceError && err.code === 'DENIED') {
-        toast.show(err.message, { kind: 'warn' });
-      } else {
-        const msg = getErrorMessage(err);
-        status = 'error';
-        error = msg;
-        emit();
-        toast.show(msg, { kind: 'error' });
-      }
-      throw err;
-    }
+    return bindDirectory(selected);
   }
 
   async function authorize(): Promise<AppSettings> {
@@ -895,6 +938,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   return {
     init,
     bindRoot,
+    bindDirectory,
     authorize,
     readFromRoot,
     saveSettings,
@@ -923,6 +967,9 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     },
     get rootName() {
       return serverManaged ? '服务端程序根目录' : (handle?.name ?? '');
+    },
+    get isAppRoot() {
+      return serverManaged ? true : isAppRoot;
     },
     get invalidSettingsFile() {
       return invalidSettingsFile;

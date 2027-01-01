@@ -85,6 +85,7 @@ export function bootstrapApp(): AppController | null {
     workspace: installed.workspace,
     fonts: installed.fonts,
     settingsModal: installed.settingsModal,
+    dataDirMerge: installed.dataDirMerge,
     helpModal: installed.helpModal,
     knowledgeStore: installed.knowledgeStore,
     knowledgeFs: installed.knowledgeFs,

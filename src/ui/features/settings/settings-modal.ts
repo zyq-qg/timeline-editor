@@ -42,6 +42,8 @@ export interface SettingsModalOptions {
   toast: ToastApi;
   /** 快捷键修改保存后回调（用于刷新顶栏按钮 title 与帮助页） */
   onShortcutsChanged?: (bindings: ShortcutBindings) => void;
+  /** 打开「合并数据目录…」向导回调 */
+  onOpenMergeDataDirs?: () => Promise<void> | void;
 }
 
 export interface SettingsModalApi {
@@ -78,7 +80,7 @@ function bindingText(combo: string | null | undefined): string {
 
 /** 创建顶栏「设置」弹窗（快捷键 + 字体双分页） */
 export function createSettingsModal(opts: SettingsModalOptions): SettingsModalApi {
-  const { workspace, fonts, dialog, toast, onShortcutsChanged } = opts;
+  const { workspace, fonts, dialog, toast, onShortcutsChanged, onOpenMergeDataDirs } = opts;
 
   let boxRef: HTMLElement | null = null;
   let workspaceBar: HTMLElement | null = null;
@@ -153,18 +155,40 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     const st = workspace.status;
     const rootLabel = workspace.rootName ? `「${workspace.rootName}」` : '';
     let text = '';
-    let btn: { label: string; onClick: () => void } | null = null;
+    let btn: { label: string; primary?: boolean; onClick: () => void } | null = null;
 
     if (workspace.isServerManaged && st === 'ready') {
       text = '已自动连接服务端程序根目录 · 与离线模式共用根目录 settings.json 与 fonts/';
       workspaceBar.className = 'settings-workspace is-ready';
     } else if (st === 'ready') {
-      text = `已绑定应用根目录${rootLabel} · 配置保存在根目录 settings.json`;
-      workspaceBar.className = 'settings-workspace is-ready';
-    } else if (st === 'unbound') {
-      text = '尚未绑定应用根目录：配置需要保存到应用根目录的 settings.json';
+      text = workspace.isAppRoot
+        ? `已绑定数据目录${rootLabel}（程序根目录）· 与局域网协作共用配置与数据`
+        : `已绑定外部数据目录${rootLabel}（非程序根目录）· 如已下载本地，建议改选程序根目录或合并数据`;
+      workspaceBar.className = workspace.isAppRoot
+        ? 'settings-workspace is-ready'
+        : 'settings-workspace is-warn';
       btn = {
-        label: '选择应用根目录',
+        label: '更改目录…',
+        onClick: () => {
+          void workspace
+            .bindRoot()
+            .then(() => {
+              renderWorkspaceBar();
+              if (activeTab === 'fonts') renderFontsAll();
+            })
+            .catch((err) => {
+              if (getErrorName(err) !== 'AbortError') {
+                const msg = getErrorMessage(err);
+                if (msg) toast.show(msg, { kind: 'warn' });
+              }
+            });
+        },
+      };
+    } else if (st === 'unbound') {
+      text = '尚未绑定数据目录（推荐选择程序根目录）：快捷键、字体、项目列表与知识库将保存在该目录';
+      btn = {
+        label: '选择数据目录',
+        primary: true,
         onClick: () => {
           void ensureWorkspace().then(() => {
             renderWorkspaceBar();
@@ -174,9 +198,10 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       };
       workspaceBar.className = 'settings-workspace is-warn';
     } else if (st === 'pending' || st === 'denied') {
-      text = `工作空间待授权${rootLabel}：点击重新授权后读取与保存根目录配置`;
+      text = `数据目录待授权${rootLabel}：点击重新授权后读取与保存本地配置`;
       btn = {
         label: '重新授权',
+        primary: true,
         onClick: () => {
           void ensureWorkspace().then(() => {
             renderWorkspaceBar();
@@ -186,9 +211,10 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
       };
       workspaceBar.className = 'settings-workspace is-warn';
     } else {
-      text = `工作空间不可用：${workspace.error || '无法读取应用根目录'}`;
+      text = `数据目录不可用：${workspace.error || '无法读取数据目录'}`;
       btn = {
-        label: workspace.getHandle() ? '重试' : '选择应用根目录',
+        label: workspace.getHandle() ? '重试' : '选择数据目录',
+        primary: true,
         onClick: () => {
           void ensureWorkspace().then(() => {
             renderWorkspaceBar();
@@ -200,12 +226,32 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
     }
 
     workspaceBar.appendChild(h('span', { class: 'settings-workspace-text' }, text));
-    if (btn) {
-      workspaceBar.appendChild(
+    const actionsEl = h('div', { class: 'settings-workspace-actions' });
+    if (onOpenMergeDataDirs) {
+      actionsEl.appendChild(
         h(
           'button',
           {
-            class: 'btn btn-small btn-primary',
+            class: 'btn btn-small',
+            type: 'button',
+            'data-action': 'workspace-merge',
+            onClick: () => {
+              void Promise.resolve(onOpenMergeDataDirs()).then(() => {
+                renderWorkspaceBar();
+                if (activeTab === 'fonts') renderFontsAll();
+              });
+            },
+          },
+          '合并数据目录…'
+        )
+      );
+    }
+    if (btn) {
+      actionsEl.appendChild(
+        h(
+          'button',
+          {
+            class: `btn btn-small${btn.primary ? ' btn-primary' : ''}`,
             type: 'button',
             'data-action': 'workspace-bind',
             onClick: btn.onClick,
@@ -213,6 +259,9 @@ export function createSettingsModal(opts: SettingsModalOptions): SettingsModalAp
           btn.label
         )
       );
+    }
+    if (actionsEl.childNodes.length > 0) {
+      workspaceBar.appendChild(actionsEl);
     }
   }
 

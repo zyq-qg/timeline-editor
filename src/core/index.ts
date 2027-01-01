@@ -1,6 +1,7 @@
 export * from './constants.ts';
 export * from './utils/id.ts';
 export * from './utils/format.ts';
+export * from './utils/hash.ts';
 export * from './utils/color.ts';
 export * from './utils/bus.ts';
 export * from './model/types.ts';

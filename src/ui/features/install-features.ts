@@ -74,10 +74,12 @@ import {
   type ProjectListModalApi,
 } from './projects/index.ts';
 import {
+  createDataDirMergeModal,
   createFontsRuntime,
   createHelpModal,
   createSettingsModal,
   createWorkspaceManager,
+  type DataDirMergeModalApi,
   type FontsRuntime,
   type HelpModalApi,
   type SettingsModalApi,
@@ -105,6 +107,7 @@ export interface InstalledFeatures {
   readonly workspace: WorkspaceManager;
   readonly fonts: FontsRuntime;
   readonly settingsModal: SettingsModalApi;
+  readonly dataDirMerge: DataDirMergeModalApi;
   readonly helpModal: HelpModalApi;
   readonly knowledgeStore: KnowledgeStore;
   readonly knowledgeFs: KnowledgeFsApi;
@@ -913,6 +916,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
 
   workspace = createWorkspaceManager({
     toast,
+    dialog,
     onSettingsChange: (settings) => {
       syncSettingsUi(settings);
     },
@@ -940,6 +944,23 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     },
   });
 
+  const dataDirMerge = createDataDirMergeModal({
+    workspace,
+    dialog,
+    toast,
+    onMerged: async () => {
+      await fonts.refresh();
+      await projectRegistry.syncFromRoot();
+      try {
+        const kbData = await knowledgeFs.load();
+        knowledgeStore.load(kbData);
+        controller.unfiledWorkbench?.render();
+      } catch {
+        /* 知识库按需回退 */
+      }
+    },
+  });
+
   settingsModal = createSettingsModal({
     workspace,
     fonts,
@@ -949,6 +970,9 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       controller.topbarStatus.syncShortcutTitles();
       controller.topbarStatus.render();
       helpModal.refreshShortcuts();
+    },
+    onOpenMergeDataDirs: async () => {
+      await dataDirMerge.open();
     },
   });
 
@@ -1208,6 +1232,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     workspace,
     fonts,
     settingsModal,
+    dataDirMerge,
     helpModal,
     knowledgeStore,
     knowledgeFs,

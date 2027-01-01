@@ -182,6 +182,10 @@ async function installMockFsFactory(page: CdpPage): Promise<void> {
               }
               throw new DOMException('Entry not found: ' + entryName, 'NotFoundError');
             },
+            async *entries() {
+              for (const k of files.keys()) yield [k, makeFileHandle(k)];
+              for (const [k, d] of dirs) yield [k, d];
+            },
             __readText(fileName) {
               const bytes = files.get(fileName);
               return bytes ? decoder.decode(bytes) : null;
@@ -240,7 +244,7 @@ try {
   await suite.section('workspace', async () => {
     const { page, helper } = await openCleanPage();
 
-    await suite.check('拒绝不含 index.html 的目录；未绑定或拒绝 readwrite 时修改不落盘并弹 Toast', async () => {
+    await suite.check('拒绝 dist 子目录；允许外部数据目录并给建议提示；未绑定或拒绝 readwrite 时修改不落盘并弹 Toast', async () => {
       // 1) 未绑定时修改设置 -> 返回 false + Toast 提示未保存
       const unboundSave = await page.evaluate<{
         status: string;
@@ -260,18 +264,17 @@ try {
       `);
       assert.strictEqual(unboundSave.status, 'unbound');
       assert.strictEqual(unboundSave.saved, false);
-      assert.match(unboundSave.toast, /未授权访问应用根目录.*未保存/);
+      assert.match(unboundSave.toast, /未授权访问数据目录.*未保存/);
       assert.strictEqual(unboundSave.helpBinding, 'Ctrl+H', '未绑定时内存设置不应被修改');
 
-      // 2) 选择不含 index.html 的目录 -> 抛出 NOT_APP_ROOT 并弹 Toast
-      const invalidRoot = await page.evaluate<{
+      // 2) 选择 dist 子目录 -> 仍抛出 NOT_APP_ROOT 并弹 Toast
+      const invalidDist = await page.evaluate<{
         errCode: string;
         errMsg: string;
         status: string;
-        toast: string;
       }>(`
-        const badDir = window.__createMockRootDir('bad-dir', { withIndex: false });
-        window.showDirectoryPicker = async () => badDir;
+        const distDir = window.__createMockRootDir('dist', { withIndex: true });
+        window.showDirectoryPicker = async () => distDir;
         let errCode = '';
         let errMsg = '';
         try {
@@ -284,15 +287,39 @@ try {
           errCode,
           errMsg,
           status: TL.workspace.status,
-          toast: document.getElementById('toast')?.textContent ?? '',
         };
       `);
-      assert.strictEqual(invalidRoot.errCode, 'NOT_APP_ROOT');
-      assert.match(invalidRoot.errMsg, /未找到 index\.html/);
-      assert.match(invalidRoot.toast, /未找到 index\.html/);
-      assert.strictEqual(invalidRoot.status, 'unbound', '非法目录不得进入 ready 状态');
+      assert.strictEqual(invalidDist.errCode, 'NOT_APP_ROOT');
+      assert.match(invalidDist.errMsg, /dist 子目录/);
+      assert.strictEqual(invalidDist.status, 'unbound', '误选 dist 子目录不得进入 ready 状态');
 
-      // 3) 绑定有效目录后撤回/拒绝 readwrite 权限 -> 修改设置返回 false、弹 Toast、不落盘
+      // 2.5) 选择不含 index.html 的外部目录 -> 弹出非阻塞引导提示，确认后可正常绑定（isAppRoot=false）
+      const extBind = await page.evaluate<{
+        guidanceShown: boolean;
+        status: string;
+        isAppRoot: boolean;
+      }>(`
+        const extDir = window.__createMockRootDir('external-user-data', { withIndex: false });
+        extDir.__writeText('unrelated.txt', 'keep');
+        window.showDirectoryPicker = async () => extDir;
+        const bindTask = TL.workspace.bindRoot();
+        await new Promise((r) => setTimeout(r, 80));
+        const ov = document.querySelector('.overlay .dialog');
+        const guidanceShown = Boolean(ov && (ov.textContent || '').includes('程序根目录'));
+        const confirmBtn = ov?.querySelector('.btn-primary');
+        confirmBtn?.click();
+        await bindTask;
+        return {
+          guidanceShown,
+          status: TL.workspace.status,
+          isAppRoot: TL.workspace.isAppRoot,
+        };
+      `);
+      assert.strictEqual(extBind.guidanceShown, true, '选择外部目录时应提示推荐使用程序根目录');
+      assert.strictEqual(extBind.status, 'ready');
+      assert.strictEqual(extBind.isAppRoot, false);
+
+      // 3) 绑定有效程序根目录后撤回/拒绝 readwrite 权限 -> 修改设置返回 false、弹 Toast、不落盘
       const deniedWrite = await page.evaluate<{
         saved: boolean;
         status: string;
@@ -338,7 +365,7 @@ try {
       `);
       assert.strictEqual(deniedWrite.saved, false);
       assert.strictEqual(deniedWrite.status, 'denied');
-      assert.match(deniedWrite.toast, /未授权访问应用根目录.*未保存/);
+      assert.match(deniedWrite.toast, /未授权访问数据目录.*未保存/);
       assert.strictEqual(deniedWrite.bannerHidden, false);
       assert.strictEqual(deniedWrite.bannerStatus, 'denied');
       assert.strictEqual(deniedWrite.diskHelp, 'Ctrl+H', '拒绝写入时绝不能覆盖磁盘 settings.json');
@@ -486,6 +513,97 @@ try {
       assert.strictEqual(res.diskAfterStaleRead, 'Ctrl+Shift+H');
       assert.strictEqual(res.memAfterResave, 'Ctrl+Shift+H');
       assert.strictEqual(res.diskAfterResave, 'Ctrl+Shift+H');
+    });
+
+    await suite.check('设置页「合并数据目录…」向导可将外部数据目录项目/设置无损汇总到程序根目录并生成备份', async () => {
+      const res = await page.evaluate<{
+        mergedProjectCount: number;
+        hasBackup: boolean;
+        defaultViewAfter: string;
+        sourceIntact: boolean;
+      }>(`
+        const targetDir = window.__createMockRootDir('merge-app-root', {
+          withIndex: true,
+          withFontsDir: true,
+          settingsText: JSON.stringify({
+            schemaVersion: 1,
+            onboarding: { helpSeen: true },
+            preferences: { defaultView: 'vertical' },
+          }),
+        });
+        targetDir.__writeText('projects.json', JSON.stringify({
+          schemaVersion: 1,
+          projects: [{ id: 'prj_t1', title: '目标项目', folderName: 'TargetP', pageCount: 1, nodeCount: 2, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', lastOpenedAt: '2026-01-01T00:00:00.000Z' }],
+        }));
+
+        const srcDir = window.__createMockRootDir('merge-ext-src', {
+          withIndex: false,
+          withFontsDir: true,
+          settingsText: JSON.stringify({
+            schemaVersion: 1,
+            onboarding: { helpSeen: true },
+            preferences: { defaultView: 'horizontal' },
+          }),
+        });
+        srcDir.__writeText('projects.json', JSON.stringify({
+          schemaVersion: 1,
+          projects: [{ id: 'prj_s1', title: '来源项目', folderName: 'SrcP', pageCount: 1, nodeCount: 3, createdAt: '2026-02-01T00:00:00.000Z', updatedAt: '2026-02-01T00:00:00.000Z', lastOpenedAt: '2026-02-01T00:00:00.000Z' }],
+        }));
+        srcDir.__writeText('unrelated.txt', 'KEEP_ME');
+
+        window.showDirectoryPicker = async () => targetDir;
+        await TL.workspace.bindRoot();
+
+        // 打开设置页并点击「合并数据目录…」
+        const settingsTask = TL.settingsModal.open();
+        await new Promise((r) => setTimeout(r, 80));
+        window.showDirectoryPicker = async () => srcDir;
+        document.querySelector('[data-action="workspace-merge"]')?.click();
+        await new Promise((r) => setTimeout(r, 120));
+
+        // 添加来源目录并选择来源 settings.json（value="0"）
+        document.querySelector('[data-action="merge-add-source"]')?.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const srcRadio = document.querySelector('input[name="data-merge-settings-choice"][value="0"]');
+        if (srcRadio) {
+          srcRadio.checked = true;
+          srcRadio.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        // 点击「开始合并」
+        const overlays = Array.from(document.querySelectorAll('.overlay'));
+        const topOv = overlays[overlays.length - 1];
+        const mergeBtn = Array.from(topOv.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '开始合并');
+        mergeBtn?.click();
+
+        // 等待合并完成报告弹窗并关闭
+        for (let i = 0; i < 60; i++) {
+          const all = Array.from(document.querySelectorAll('.overlay'));
+          const last = all[all.length - 1];
+          if (last && (last.textContent || '').includes('数据目录合并完成')) {
+            last.querySelector('.btn-primary')?.click();
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await new Promise((r) => setTimeout(r, 80));
+        TL.controller.dialog.closeAll();
+        await settingsTask.catch(() => {});
+
+        const projectsJson = JSON.parse(targetDir.__readText('projects.json') || '{"projects":[]}');
+        const settingsJson = JSON.parse(targetDir.__readText('settings.json') || '{}');
+        return {
+          mergedProjectCount: projectsJson.projects.length,
+          hasBackup: targetDir.__dirs.has('_merge_backup'),
+          defaultViewAfter: settingsJson.preferences?.defaultView ?? '',
+          sourceIntact: srcDir.__readText('unrelated.txt') === 'KEEP_ME',
+        };
+      `);
+
+      assert.strictEqual(res.mergedProjectCount, 2);
+      assert.strictEqual(res.hasBackup, true);
+      assert.strictEqual(res.defaultViewAfter, 'horizontal');
+      assert.strictEqual(res.sourceIntact, true);
     });
 
     assert.deepStrictEqual(page.errors, [], 'workspace 节不应产生页面错误');

@@ -383,7 +383,7 @@ export function createHelpModal(opts: HelpModalOptions): HelpModalApi {
       h(
         'p',
         { class: 'help-pane-lead' },
-        '下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在应用根目录的 settings.json。'
+        '下面显示的是当前生效的绑定（未绑定项会明确标注）。想修改，请点击下方按钮前往「设置 → 快捷键」，配置保存在所绑定数据目录（推荐使用程序根目录）的 settings.json；如数据分散在多个目录，可在设置顶部的「合并数据目录…」一键汇总。'
       ),
       shortcutBox,
       h('div', { class: 'help-tip' }, [
