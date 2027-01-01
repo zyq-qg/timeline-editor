@@ -405,6 +405,15 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       emit();
       return settings;
     }
+    if (res.status === 409) {
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const msg = payload.error || CORRUPT_SAVE_MESSAGE;
+      status = 'error';
+      invalidSettingsFile = true;
+      error = msg;
+      emit();
+      throw new InvalidSettingsError(msg);
+    }
     if (!res.ok) {
       throw new WorkspaceError('IO_ERROR', `从服务端读取 settings.json 失败（HTTP ${res.status}）`);
     }
@@ -640,6 +649,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   async function performSaveSettings(mutatorOrNext: AppSettings | SettingsMutator): Promise<boolean> {
+    // 绝不在 settings.json 损坏状态下强行覆盖用户的坏文件（离线与服务端模式均适用）
+    if (invalidSettingsFile && status === 'error') {
+      toast.show(CORRUPT_SAVE_MESSAGE, { kind: 'error' });
+      return false;
+    }
+
     if (serverManaged) {
       let next: AppSettings;
       if (typeof mutatorOrNext === 'function') {
@@ -663,6 +678,14 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           headers: { 'content-type': 'application/json' },
           body: serializeAppSettings(next),
         });
+        if (res.status === 409) {
+          invalidSettingsFile = true;
+          status = 'error';
+          error = CORRUPT_SAVE_MESSAGE;
+          emit();
+          toast.show(CORRUPT_SAVE_MESSAGE, { kind: 'error' });
+          return false;
+        }
         if (!res.ok) {
           toast.show('保存服务端设置失败，请检查协作连接与口令', { kind: 'error' });
           return false;
@@ -679,12 +702,6 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         toast.show(`保存服务端设置失败：${getErrorMessage(err)}`, { kind: 'error' });
         return false;
       }
-    }
-
-    // 绝不在 settings.json 损坏状态下强行覆盖用户的坏文件
-    if (invalidSettingsFile && status === 'error') {
-      toast.show(CORRUPT_SAVE_MESSAGE, { kind: 'error' });
-      return false;
     }
 
     // 必须存在已绑定根目录

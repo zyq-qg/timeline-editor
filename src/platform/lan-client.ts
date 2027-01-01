@@ -52,8 +52,17 @@ export function createLanClient(opts: {
   onAuthRequired?: () => void;
   onSettingsUpdated?: () => void;
   onKnowledgeUpdated?: () => void;
+  onProjectSwitched?: () => void;
 }): LanClientApi {
-  const { store, onRemoteProject, onPeerCount, onAuthRequired, onSettingsUpdated, onKnowledgeUpdated } = opts;
+  const {
+    store,
+    onRemoteProject,
+    onPeerCount,
+    onAuthRequired,
+    onSettingsUpdated,
+    onKnowledgeUpdated,
+    onProjectSwitched,
+  } = opts;
 
   let ws: WebSocket | null = null;
   let connected = false;
@@ -193,6 +202,7 @@ export function createLanClient(opts: {
       } else if (msg.type === 'project-switched') {
         const remoteProj = normalizeProject(msg.project).project;
         const remoteRev = typeof msg.rev === 'number' ? msg.rev : serverRev + 1;
+        onProjectSwitched?.();
         applyRemoteContent(remoteProj, remoteRev);
         if (sessionInfo) {
           sessionInfo = {
@@ -340,6 +350,7 @@ export function createLanClient(opts: {
     });
     if (!res.ok) return false;
     const data = (await res.json()) as { rev: number; projectPath: string; project: Project };
+    onProjectSwitched?.();
     applyRemoteContent(normalizeProject(data.project).project, data.rev);
     if (sessionInfo) {
       sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
@@ -373,9 +384,15 @@ export function createLanClient(opts: {
   }
 
   async function newServerProject(): Promise<boolean> {
-    const res = await fetch('/api/projects/new', { method: 'POST', credentials: 'include' });
+    const res = await fetch('/api/projects/new', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
     if (!res.ok) return false;
     const data = (await res.json()) as { rev: number; project: Project };
+    onProjectSwitched?.();
     applyRemoteContent(normalizeProject(data.project).project, data.rev);
     if (sessionInfo) {
       sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };

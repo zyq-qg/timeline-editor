@@ -140,123 +140,197 @@ async function openHeadlessPage(url: string): Promise<MiniCdpSession> {
   }
   args.push('about:blank');
 
-  const proc = spawn(chromePath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let ws: WebSocket | null = null;
+  let closed = false;
+  const exitPromise: Promise<void> = new Promise<void>((resolve) => {
+    proc.once('exit', () => resolve());
+    proc.once('error', () => resolve());
+  });
 
-  const wsUrl = await new Promise<string>((resolve, reject) => {
-    let stderr = '';
-    const timer = setTimeout(() => {
-      reject(new Error(`启动无头浏览器超时：\n${stderr}`));
-    }, 12000);
-    proc.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
-      if (m?.[1]) {
+  const pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  function rejectAllPending(err: Error): void {
+    for (const [, slot] of pending) {
+      clearTimeout(slot.timer);
+      slot.reject(err);
+    }
+    pending.clear();
+  }
+
+  async function cleanupResources(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    rejectAllPending(new Error('无头浏览器连接已关闭'));
+    try {
+      ws?.close();
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      if (proc.exitCode === null && !proc.killed) {
+        proc.kill();
+      }
+    } catch {
+      /* 忽略 */
+    }
+    await Promise.race([exitPromise, new Promise<void>((r) => setTimeout(r, 800))]);
+    for (let i = 0; i < 3; i++) {
+      try {
+        fs.rmSync(profile, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
+
+  try {
+    const wsUrl = await new Promise<string>((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => {
+        reject(new Error(`启动无头浏览器超时：\n${stderr}`));
+      }, 12000);
+      proc.once('error', (err) => {
         clearTimeout(timer);
-        resolve(m[1]);
+        reject(new Error(`无法启动无头浏览器：${err.message}`));
+      });
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
+        if (m?.[1]) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      proc.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`无头浏览器异常退出（code=${String(code)}）：\n${stderr}`));
+      });
+    });
+
+    const socket = new WebSocket(wsUrl);
+    ws = socket;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('连接 Chrome DevTools WebSocket 超时')), 10000);
+      socket.addEventListener(
+        'open',
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+      socket.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer);
+          reject(new Error('无法连接 Chrome DevTools WebSocket'));
+        },
+        { once: true }
+      );
+    });
+
+    let nextId = 1;
+
+    socket.addEventListener('message', (ev) => {
+      let msg: { id?: number; result?: unknown; error?: { message?: string } };
+      try {
+        msg = JSON.parse(String(ev.data)) as typeof msg;
+      } catch {
+        return;
+      }
+      if (typeof msg.id === 'number') {
+        const slot = pending.get(msg.id);
+        if (!slot) return;
+        pending.delete(msg.id);
+        clearTimeout(slot.timer);
+        if (msg.error) slot.reject(new Error(msg.error.message || 'CDP 调用失败'));
+        else slot.resolve(msg.result);
       }
     });
-    proc.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`无头浏览器异常退出（code=${String(code)}）：\n${stderr}`));
+    socket.addEventListener('close', () => {
+      rejectAllPending(new Error('Chrome DevTools WebSocket 已断开'));
     });
-  });
-
-  const ws = new WebSocket(wsUrl);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener('open', () => resolve(), { once: true });
-    ws.addEventListener('error', () => reject(new Error('无法连接 Chrome DevTools WebSocket')), { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-
-  ws.addEventListener('message', (ev) => {
-    let msg: { id?: number; result?: unknown; error?: { message?: string } };
-    try {
-      msg = JSON.parse(String(ev.data)) as typeof msg;
-    } catch {
-      return;
-    }
-    if (typeof msg.id === 'number') {
-      const slot = pending.get(msg.id);
-      if (!slot) return;
-      pending.delete(msg.id);
-      if (msg.error) slot.reject(new Error(msg.error.message || 'CDP 调用失败'));
-      else slot.resolve(msg.result);
-    }
-  });
-
-  function send<T = Record<string, unknown>>(
-    method: string,
-    params?: Record<string, unknown>,
-    sessionId?: string
-  ): Promise<T> {
-    const id = nextId++;
-    return new Promise<T>((resolve, reject) => {
-      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      ws.send(JSON.stringify({ id, method, params, sessionId }));
+    socket.addEventListener('error', () => {
+      rejectAllPending(new Error('Chrome DevTools WebSocket 发生错误'));
     });
-  }
 
-  const { targetId } = await send<{ targetId: string }>('Target.createTarget', { url });
-  const { sessionId } = await send<{ sessionId: string }>('Target.attachToTarget', {
-    targetId,
-    flatten: true,
-  });
+    function send<T = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+      sessionId?: string,
+      timeoutMs = 30000
+    ): Promise<T> {
+      const id = nextId++;
+      return new Promise<T>((resolve, reject) => {
+        if (socket.readyState !== WebSocket.OPEN) {
+          reject(new Error('Chrome DevTools WebSocket 未连接'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (pending.delete(id)) {
+            reject(new Error(`CDP 调用超时（${method}）`));
+          }
+        }, timeoutMs);
+        pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+        try {
+          socket.send(JSON.stringify({ id, method, params, sessionId }));
+        } catch (err) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    }
 
-  await send('Page.enable', {}, sessionId);
-  await send('Runtime.enable', {}, sessionId);
-
-  async function call<T = Record<string, unknown>>(
-    method: string,
-    params?: Record<string, unknown>
-  ): Promise<T> {
-    return send<T>(method, params, sessionId);
-  }
-
-  async function evaluate<T = unknown>(expression: string): Promise<T> {
-    const res = await call<{
-      result?: { value?: T };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>('Runtime.evaluate', {
-      expression: `(async () => { ${expression} })()`,
-      awaitPromise: true,
-      returnByValue: true,
+    const { targetId } = await send<{ targetId: string }>('Target.createTarget', { url });
+    const { sessionId } = await send<{ sessionId: string }>('Target.attachToTarget', {
+      targetId,
+      flatten: true,
     });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || '页面执行失败');
-    }
-    return res.result?.value as T;
-  }
 
-  // 等待应用挂载并就绪
-  for (let i = 0; i < 100; i++) {
-    const ready = await evaluate<boolean>('return Boolean(window.TL && TL.readyPromise);').catch(() => false);
-    if (ready) break;
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  await evaluate('await TL.readyPromise; return true;');
+    await send('Page.enable', {}, sessionId);
+    await send('Runtime.enable', {}, sessionId);
 
-  async function close(): Promise<void> {
-    try {
-      ws.close();
-    } catch {
-      /* 忽略 */
+    async function call<T = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>
+    ): Promise<T> {
+      return send<T>(method, params, sessionId);
     }
-    try {
-      proc.kill();
-    } catch {
-      /* 忽略 */
-    }
-    await new Promise((r) => setTimeout(r, 150));
-    try {
-      fs.rmSync(profile, { recursive: true, force: true });
-    } catch {
-      /* 忽略临时目录清理 */
-    }
-  }
 
-  return { call, evaluate, close };
+    async function evaluate<T = unknown>(expression: string): Promise<T> {
+      const res = await call<{
+        result?: { value?: T };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>('Runtime.evaluate', {
+        expression: `(async () => { ${expression} })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || '页面执行失败');
+      }
+      return res.result?.value as T;
+    }
+
+    // 等待应用挂载并就绪
+    for (let i = 0; i < 100; i++) {
+      const ready = await evaluate<boolean>('return Boolean(window.TL && TL.readyPromise);').catch(() => false);
+      if (ready) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    await evaluate('await TL.readyPromise; return true;');
+
+    return { call, evaluate, close: cleanupResources };
+  } catch (err) {
+    await cleanupResources();
+    throw err;
+  }
 }
 
 async function prepareSessionWithInput(
@@ -275,9 +349,10 @@ async function prepareSessionWithInput(
     initialProjectPath: input.mode === 'project-dir' ? input.projectDir : undefined,
   });
 
-  const page = await openHeadlessPage(`http://127.0.0.1:${server.port}/`);
-
+  let page: MiniCdpSession | null = null;
   try {
+    page = await openHeadlessPage(`http://127.0.0.1:${server.port}/`);
+
     if (input.mode === 'markdown' && input.project) {
       if (input.assets && input.assets.size > 0) {
         for (const [aid, payload] of input.assets.entries()) {
@@ -310,16 +385,17 @@ async function prepareSessionWithInput(
       return chosen ? chosen.id : '';
     `);
 
+    const activePage = page;
     return {
-      page,
+      page: activePage,
       targetPageId,
       cleanup: async () => {
-        await page.close();
+        await activePage.close();
         await server.close();
       },
     };
   } catch (err) {
-    await page.close();
+    await page?.close();
     await server.close();
     throw err;
   }

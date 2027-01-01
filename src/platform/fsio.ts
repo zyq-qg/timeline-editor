@@ -34,6 +34,7 @@ export interface DirectoryHandleLike {
   getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<DirectoryHandleLike>;
   removeEntry?(name: string, opts?: { recursive?: boolean }): Promise<void>;
   entries?(): AsyncIterableIterator<[string, FileHandleLike | DirectoryHandleLike]>;
+  isSameEntry?(other: DirectoryHandleLike): Promise<boolean>;
   queryPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<string>;
   requestPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<string>;
 }
@@ -124,6 +125,7 @@ export interface ProjectFsio {
     baseJson?: string
   ): void;
   adoptFileName(name?: string): void;
+  adoptProjectId?(id: string): void;
   setBase(json?: string): void;
   invalidateWrittenAssets(): void;
   downloadBytes(bytes: Uint8Array, name: string, mime?: string): void;
@@ -304,6 +306,22 @@ function stableProjectIdFromDir(dirName: string): string {
   return `prj_${safe}`;
 }
 
+async function isSameDirHandle(
+  a: DirectoryHandleLike | null | undefined,
+  b: DirectoryHandleLike | null | undefined
+): Promise<boolean> {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (typeof a.isSameEntry === 'function') {
+    try {
+      return await a.isSameEntry(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * 项目文件夹读写控制器（timeline.json + assets/）：
  * - 纯本地文件夹直接读写，彻底移除 .zip；
@@ -318,6 +336,14 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
   let localBaseJson = '';
   let projectId = '';
   let sessionEpoch = 0;
+  let saveEpoch = 0;
+  let latestSavedTarget: {
+    dir: DirectoryHandleLike;
+    jsonText: string;
+    rev: number;
+    sessionEpoch: number;
+    saveEpoch: number;
+  } | null = null;
   // 已成功写入当前 dirHandle 的内嵌素材签名（assetId:file:byteLength）
   const writtenAssets = new Set<string>();
 
@@ -437,6 +463,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     }
 
     sessionEpoch++;
+    latestSavedTarget = null;
     assets.clear();
     writtenAssets.clear();
 
@@ -512,9 +539,10 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     jsonText: string,
     extraBytes?: Readonly<Record<string, Uint8Array>> | null,
     useIncrementalCache = false
-  ): Promise<{ skipped: number; writtenCount: number }> {
+  ): Promise<{ skipped: number; writtenCount: number; writtenSigs: string[] }> {
     let skipped = 0;
     let writtenCount = 0;
+    const writtenSigs: string[] = [];
     const projectAssets = project.assets || {};
 
     for (const id of Object.keys(projectAssets)) {
@@ -537,15 +565,13 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
         continue;
       }
       await writeFileAtRelPath(target, relPath, bytes);
-      if (useIncrementalCache) {
-        writtenAssets.add(sig);
-      }
+      writtenSigs.push(sig);
       writtenCount++;
     }
 
     const encoded = new TextEncoder().encode(jsonText);
     await writeFileAtRelPath(target, PROJECT_FILE_NAME, encoded);
-    return { skipped, writtenCount };
+    return { skipped, writtenCount, writtenSigs };
   }
 
   async function resolveSaveTarget(
@@ -556,7 +582,8 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
 
     const alreadyProject = await hasTimelineJson(picked);
     if (alreadyProject) {
-      if (picked !== dirHandle && confirmOverwriteProject) {
+      const isCurrent = await isSameDirHandle(picked, dirHandle);
+      if (!isCurrent && confirmOverwriteProject) {
         const ok = await confirmOverwriteProject(picked.name || '该文件夹');
         if (!ok) {
           throw new DOMException('用户取消覆盖已有项目', 'AbortError');
@@ -570,13 +597,34 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
 
     // 防止直接把桌面/文档等非空目录变成项目文件夹：自动在其下新建项目同名子文件夹
     const baseName = safeFileName(store.project.meta.title || '未命名项目');
-    return await picked.getDirectoryHandle(baseName, { create: true });
+    let existingSub: DirectoryHandleLike | null = null;
+    try {
+      existingSub = await picked.getDirectoryHandle(baseName, { create: false });
+    } catch {
+      existingSub = null;
+    }
+    if (existingSub && (await hasTimelineJson(existingSub))) {
+      const isCurrent = await isSameDirHandle(existingSub, dirHandle);
+      if (!isCurrent && confirmOverwriteProject) {
+        const ok = await confirmOverwriteProject(baseName);
+        if (!ok) {
+          throw new DOMException('用户取消覆盖已有项目', 'AbortError');
+        }
+      }
+      return existingSub;
+    }
+    return existingSub ?? (await picked.getDirectoryHandle(baseName, { create: true }));
   }
 
   async function saveToDirectory(
     target: DirectoryHandleLike,
     saveOpts?: { ensureSubfolderIfNonEmpty?: boolean; forceAllAssets?: boolean }
   ): Promise<SaveProjectResult> {
+    const mySessionEpoch = sessionEpoch;
+    const mySaveEpoch = ++saveEpoch;
+    const prevDirHandle = dirHandle;
+    const prevProjectId = projectId;
+
     const writable = await ensureDirPermission(target, 'readwrite');
     if (!writable) {
       throw new DOMException('未获得项目文件夹写入权限', 'NotAllowedError');
@@ -587,24 +635,92 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
       saveOpts?.ensureSubfolderIfNonEmpty === true
     );
 
-    if (resolvedDir !== dirHandle || saveOpts?.forceAllAssets) {
-      writtenAssets.clear();
-    }
+    const samePrevDir = await isSameDirHandle(resolvedDir, prevDirHandle);
+    const useIncCache =
+      mySessionEpoch === sessionEpoch && samePrevDir && !saveOpts?.forceAllAssets;
 
     const rev = store.rev;
     const jsonText = store.serialize();
     const project = JSON.parse(jsonText) as Project;
-    const { skipped, writtenCount } = await writeProjectAssetsAndJson(
+
+    if (
+      mySessionEpoch === sessionEpoch &&
+      (!latestSavedTarget ||
+        latestSavedTarget.sessionEpoch !== sessionEpoch ||
+        mySaveEpoch >= latestSavedTarget.saveEpoch)
+    ) {
+      latestSavedTarget = {
+        dir: resolvedDir,
+        jsonText,
+        rev,
+        sessionEpoch: mySessionEpoch,
+        saveEpoch: mySaveEpoch,
+      };
+    }
+
+    const { skipped, writtenCount, writtenSigs } = await writeProjectAssetsAndJson(
       resolvedDir,
       project,
       jsonText,
       null,
-      true
+      useIncCache
     );
 
+    if (mySessionEpoch !== sessionEpoch) {
+      return {
+        mode: 'handle',
+        name: resolvedDir.name || safeFileName(project.meta.title),
+        skipped,
+        savedRev: rev,
+        baseJson: jsonText,
+        dirHandle: resolvedDir,
+        writtenAssets: writtenCount,
+      };
+    }
+
+    if (mySaveEpoch < saveEpoch) {
+      // 期间已有更新的保存启动或完成：禁止用旧快照覆盖内存句柄/基线，并在同目录时补写最新 JSON
+      if (
+        latestSavedTarget &&
+        latestSavedTarget.sessionEpoch === sessionEpoch &&
+        (await isSameDirHandle(latestSavedTarget.dir, resolvedDir))
+      ) {
+        await writeFileAtRelPath(
+          resolvedDir,
+          PROJECT_FILE_NAME,
+          new TextEncoder().encode(latestSavedTarget.jsonText)
+        ).catch(() => {});
+      }
+      return {
+        mode: 'handle',
+        name: resolvedDir.name || safeFileName(project.meta.title),
+        skipped,
+        savedRev: rev,
+        baseJson: jsonText,
+        dirHandle: resolvedDir,
+        writtenAssets: writtenCount,
+      };
+    }
+
+    if (!samePrevDir || saveOpts?.forceAllAssets) {
+      writtenAssets.clear();
+    }
+    for (const sig of writtenSigs) {
+      writtenAssets.add(sig);
+    }
     dirHandle = resolvedDir;
     folderName = resolvedDir.name || safeFileName(project.meta.title);
-    projectId = projectId || stableProjectIdFromDir(folderName);
+    if (samePrevDir && prevProjectId) {
+      projectId = prevProjectId;
+    } else {
+      const baseId = stableProjectIdFromDir(folderName);
+      if (!samePrevDir && prevProjectId && baseId === prevProjectId) {
+        const suffix = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+        projectId = `${baseId}_${suffix}`;
+      } else {
+        projectId = baseId;
+      }
+    }
     localBaseJson = jsonText;
 
     return {
@@ -630,7 +746,6 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     if (!picked) {
       throw new DOMException('用户取消选择文件夹', 'AbortError');
     }
-    projectId = '';
     return await saveToDirectory(picked, {
       ensureSubfolderIfNonEmpty: true,
       forceAllAssets: true,
@@ -705,6 +820,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
 
   function reset(): void {
     sessionEpoch++;
+    latestSavedTarget = null;
     dirHandle = null;
     folderName = '';
     localBaseJson = '';
@@ -718,6 +834,8 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     name?: string,
     baseJson?: string
   ): void {
+    sessionEpoch++;
+    latestSavedTarget = null;
     dirHandle = handle ?? null;
     folderName = name ?? handle?.name ?? '';
     projectId = folderName ? stableProjectIdFromDir(folderName) : '';
@@ -728,12 +846,18 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
   }
 
   function adoptFileName(name?: string): void {
+    sessionEpoch++;
+    latestSavedTarget = null;
     folderName = name ?? '';
-    if (!folderName) {
-      dirHandle = null;
-      projectId = '';
-      localBaseJson = '';
-      writtenAssets.clear();
+    dirHandle = null;
+    projectId = '';
+    localBaseJson = '';
+    writtenAssets.clear();
+  }
+
+  function adoptProjectId(id: string): void {
+    if (id && id.trim()) {
+      projectId = id.trim();
     }
   }
 
@@ -764,6 +888,7 @@ export function createProjectFsio(opts: CreateProjectFsioOptions): ProjectFsio {
     reset,
     adoptDirectory,
     adoptFileName,
+    adoptProjectId,
     setBase,
     invalidateWrittenAssets,
     downloadBytes,

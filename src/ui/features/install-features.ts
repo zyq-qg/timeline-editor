@@ -208,7 +208,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     try {
       const res = await fsio.save();
       store.markSaved('file', undefined, res.savedRev);
-      await projectRegistry.upsert(store.project, res.dirHandle, { id: fsio.projectId || undefined });
+      const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
+        id: fsio.projectId || undefined,
+      });
+      if (entry.id && entry.id !== fsio.projectId) {
+        fsio.adoptProjectId?.(entry.id);
+      }
       await drafts.afterFileSave(res.savedRev);
     } catch {
       drafts.schedule();
@@ -357,6 +362,10 @@ export function installFeatures(controller: AppController): InstalledFeatures {
           })
           .catch(() => {});
       },
+      onProjectSwitched: () => {
+        fsio.adoptFileName('');
+        void drafts.abandonCurrent();
+      },
     });
     const collabModal = createCollabModal({ client: lanClient, dialog, toast });
     assets.setRemoteUrlResolver?.((assetId) =>
@@ -446,9 +455,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         await ensureDirPermission(dirHandle, 'read');
       }
       const result = await fsio.openDirectory(dirHandle);
-      await projectRegistry.upsert(result.project, dirHandle, {
+      const entry = await projectRegistry.upsert(result.project, dirHandle, {
         id: fsio.projectId || undefined,
       });
+      if (entry.id && entry.id !== fsio.projectId) {
+        fsio.adoptProjectId?.(entry.id);
+      }
       await drafts.abandonCurrent();
       controller.actions.refresh();
       announceLoad(result);
@@ -473,9 +485,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
       }
       const result = await fsio.open();
       if (!result || !result.dirHandle) return null;
-      await projectRegistry.upsert(result.project, result.dirHandle, {
+      const entry = await projectRegistry.upsert(result.project, result.dirHandle, {
         id: fsio.projectId || undefined,
       });
+      if (entry.id && entry.id !== fsio.projectId) {
+        fsio.adoptProjectId?.(entry.id);
+      }
       await drafts.abandonCurrent();
       controller.actions.refresh();
       announceLoad(result);
@@ -495,6 +510,7 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     dialog,
     toast,
     getCurrentFolderName: () => fsio.fileName,
+    getCurrentProjectId: () => fsio.projectId,
     onOpenDirectory: async (handle) => (await openDirectoryFlow(handle)) !== null,
     onBrowseLocal: async () => (await browseAndOpenProject()) !== null,
     onNewProject: () => controller.actions.newProject(),
@@ -510,6 +526,8 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         confirmDiscard: () => controller.actions.confirmDiscard('打开别的项目'),
       });
       if (ok) {
+        fsio.adoptFileName('');
+        await drafts.abandonCurrent();
         controller.actions.refresh();
         const name = lanClient.projectPath?.split(/[\\/]/).filter(Boolean).pop() ?? '项目';
         toast.show(`已切换至服务端项目「${name}」`);
@@ -553,9 +571,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
     try {
       const result = await fsio.save();
       store.markSaved('file', undefined, result.savedRev);
-      await projectRegistry.upsert(store.project, result.dirHandle, {
+      const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
         id: fsio.projectId || undefined,
       });
+      if (entry.id && entry.id !== fsio.projectId) {
+        fsio.adoptProjectId?.(entry.id);
+      }
       await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;
@@ -604,9 +625,12 @@ export function installFeatures(controller: AppController): InstalledFeatures {
         forceAllAssets: true,
       });
       store.markSaved('file', undefined, result.savedRev);
-      await projectRegistry.upsert(store.project, result.dirHandle, {
+      const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
         id: fsio.projectId || undefined,
       });
+      if (entry.id && entry.id !== fsio.projectId) {
+        fsio.adoptProjectId?.(entry.id);
+      }
       await drafts.afterFileSave(result.savedRev);
       announceSave(result);
       return result;

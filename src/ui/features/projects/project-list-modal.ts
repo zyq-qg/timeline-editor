@@ -12,6 +12,7 @@ export interface ProjectListModalOptions {
   dialog: DialogApi;
   toast: ToastApi;
   getCurrentFolderName: () => string;
+  getCurrentProjectId?: () => string;
   onOpenDirectory: (handle: DirectoryHandleLike, entry?: ProjectRegistryEntry) => Promise<boolean>;
   onBrowseLocal: () => Promise<boolean>;
   onNewProject: () => Promise<void>;
@@ -32,6 +33,7 @@ export function createProjectListModal(opts: ProjectListModalOptions): ProjectLi
     dialog,
     toast,
     getCurrentFolderName,
+    getCurrentProjectId,
     onOpenDirectory,
     onBrowseLocal,
     onNewProject,
@@ -74,8 +76,11 @@ export function createProjectListModal(opts: ProjectListModalOptions): ProjectLi
       }
 
       const grid = h('div', { class: 'project-card-grid', role: 'list' });
+      const currentId = getCurrentProjectId?.() ?? '';
       for (const entry of filtered) {
-        const isCurrent = Boolean(currentName && currentName === entry.folderName);
+        const isCurrent = currentId
+          ? entry.id === currentId
+          : Boolean(currentName && currentName === entry.folderName);
         const locationLabel = entry.diskPath || entry.folderName;
         const card = h(
           'article',

@@ -12750,12 +12750,13 @@ ${annotation}` : annotation;
     };
   }
   function parseAppSettingsJson(jsonText) {
-    if (typeof jsonText !== "string" || !jsonText.trim()) {
+    const cleaned = typeof jsonText === "string" ? jsonText.replace(/^\uFEFF/, "") : "";
+    if (!cleaned.trim()) {
       throw new InvalidSettingsError("应用设置文件（settings.json）为空或内容无效");
     }
     let parsed;
     try {
-      parsed = JSON.parse(jsonText);
+      parsed = JSON.parse(cleaned);
     } catch {
       throw new InvalidSettingsError("应用设置文件（settings.json）不是有效的 JSON，已保留原文件未覆盖");
     }
@@ -23031,6 +23032,18 @@ ${annotation}` : annotation;
     const safe = safeFileName(dirName || "project");
     return `prj_${safe}`;
   }
+  async function isSameDirHandle(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (typeof a.isSameEntry === "function") {
+      try {
+        return await a.isSameEntry(b);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
   function createProjectFsio(opts) {
     const { store, assets, confirmOverwriteDirty, confirmOverwriteProject } = opts;
     let dirHandle = null;
@@ -23038,6 +23051,8 @@ ${annotation}` : annotation;
     let localBaseJson = "";
     let projectId = "";
     let sessionEpoch = 0;
+    let saveEpoch = 0;
+    let latestSavedTarget = null;
     const writtenAssets = /* @__PURE__ */ new Set();
     function getPickerWindow() {
       return typeof window !== "undefined" ? window : globalThis;
@@ -23136,6 +23151,7 @@ ${annotation}` : annotation;
         }
       }
       sessionEpoch++;
+      latestSavedTarget = null;
       assets.clear();
       writtenAssets.clear();
       let restored = 0;
@@ -23199,6 +23215,7 @@ ${annotation}` : annotation;
     async function writeProjectAssetsAndJson(target, project, jsonText, extraBytes, useIncrementalCache = false) {
       let skipped = 0;
       let writtenCount = 0;
+      const writtenSigs = [];
       const projectAssets = project.assets || {};
       for (const id of Object.keys(projectAssets)) {
         if (!hasOwn(projectAssets, id)) continue;
@@ -23220,20 +23237,19 @@ ${annotation}` : annotation;
           continue;
         }
         await writeFileAtRelPath(target, relPath, bytes);
-        if (useIncrementalCache) {
-          writtenAssets.add(sig);
-        }
+        writtenSigs.push(sig);
         writtenCount++;
       }
       const encoded = new TextEncoder().encode(jsonText);
       await writeFileAtRelPath(target, PROJECT_FILE_NAME, encoded);
-      return { skipped, writtenCount };
+      return { skipped, writtenCount, writtenSigs };
     }
     async function resolveSaveTarget(picked, ensureSubfolderIfNonEmpty) {
       if (!ensureSubfolderIfNonEmpty) return picked;
       const alreadyProject = await hasTimelineJson(picked);
       if (alreadyProject) {
-        if (picked !== dirHandle && confirmOverwriteProject) {
+        const isCurrent = await isSameDirHandle(picked, dirHandle);
+        if (!isCurrent && confirmOverwriteProject) {
           const ok = await confirmOverwriteProject(picked.name || "该文件夹");
           if (!ok) {
             throw new DOMException("用户取消覆盖已有项目", "AbortError");
@@ -23244,9 +23260,29 @@ ${annotation}` : annotation;
       const nonEmpty = await hasAnyEntry(picked);
       if (!nonEmpty) return picked;
       const baseName3 = safeFileName(store.project.meta.title || "未命名项目");
-      return await picked.getDirectoryHandle(baseName3, { create: true });
+      let existingSub = null;
+      try {
+        existingSub = await picked.getDirectoryHandle(baseName3, { create: false });
+      } catch {
+        existingSub = null;
+      }
+      if (existingSub && await hasTimelineJson(existingSub)) {
+        const isCurrent = await isSameDirHandle(existingSub, dirHandle);
+        if (!isCurrent && confirmOverwriteProject) {
+          const ok = await confirmOverwriteProject(baseName3);
+          if (!ok) {
+            throw new DOMException("用户取消覆盖已有项目", "AbortError");
+          }
+        }
+        return existingSub;
+      }
+      return existingSub ?? await picked.getDirectoryHandle(baseName3, { create: true });
     }
     async function saveToDirectory(target, saveOpts) {
+      const mySessionEpoch = sessionEpoch;
+      const mySaveEpoch = ++saveEpoch;
+      const prevDirHandle = dirHandle;
+      const prevProjectId = projectId;
       const writable = await ensureDirPermission(target, "readwrite");
       if (!writable) {
         throw new DOMException("未获得项目文件夹写入权限", "NotAllowedError");
@@ -23255,22 +23291,76 @@ ${annotation}` : annotation;
         target,
         saveOpts?.ensureSubfolderIfNonEmpty === true
       );
-      if (resolvedDir !== dirHandle || saveOpts?.forceAllAssets) {
-        writtenAssets.clear();
-      }
+      const samePrevDir = await isSameDirHandle(resolvedDir, prevDirHandle);
+      const useIncCache = mySessionEpoch === sessionEpoch && samePrevDir && !saveOpts?.forceAllAssets;
       const rev = store.rev;
       const jsonText = store.serialize();
       const project = JSON.parse(jsonText);
-      const { skipped, writtenCount } = await writeProjectAssetsAndJson(
+      if (mySessionEpoch === sessionEpoch && (!latestSavedTarget || latestSavedTarget.sessionEpoch !== sessionEpoch || mySaveEpoch >= latestSavedTarget.saveEpoch)) {
+        latestSavedTarget = {
+          dir: resolvedDir,
+          jsonText,
+          rev,
+          sessionEpoch: mySessionEpoch,
+          saveEpoch: mySaveEpoch
+        };
+      }
+      const { skipped, writtenCount, writtenSigs } = await writeProjectAssetsAndJson(
         resolvedDir,
         project,
         jsonText,
         null,
-        true
+        useIncCache
       );
+      if (mySessionEpoch !== sessionEpoch) {
+        return {
+          mode: "handle",
+          name: resolvedDir.name || safeFileName(project.meta.title),
+          skipped,
+          savedRev: rev,
+          baseJson: jsonText,
+          dirHandle: resolvedDir,
+          writtenAssets: writtenCount
+        };
+      }
+      if (mySaveEpoch < saveEpoch) {
+        if (latestSavedTarget && latestSavedTarget.sessionEpoch === sessionEpoch && await isSameDirHandle(latestSavedTarget.dir, resolvedDir)) {
+          await writeFileAtRelPath(
+            resolvedDir,
+            PROJECT_FILE_NAME,
+            new TextEncoder().encode(latestSavedTarget.jsonText)
+          ).catch(() => {
+          });
+        }
+        return {
+          mode: "handle",
+          name: resolvedDir.name || safeFileName(project.meta.title),
+          skipped,
+          savedRev: rev,
+          baseJson: jsonText,
+          dirHandle: resolvedDir,
+          writtenAssets: writtenCount
+        };
+      }
+      if (!samePrevDir || saveOpts?.forceAllAssets) {
+        writtenAssets.clear();
+      }
+      for (const sig of writtenSigs) {
+        writtenAssets.add(sig);
+      }
       dirHandle = resolvedDir;
       folderName = resolvedDir.name || safeFileName(project.meta.title);
-      projectId = projectId || stableProjectIdFromDir(folderName);
+      if (samePrevDir && prevProjectId) {
+        projectId = prevProjectId;
+      } else {
+        const baseId = stableProjectIdFromDir(folderName);
+        if (!samePrevDir && prevProjectId && baseId === prevProjectId) {
+          const suffix = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+          projectId = `${baseId}_${suffix}`;
+        } else {
+          projectId = baseId;
+        }
+      }
       localBaseJson = jsonText;
       return {
         mode: "handle",
@@ -23293,7 +23383,6 @@ ${annotation}` : annotation;
       if (!picked) {
         throw new DOMException("用户取消选择文件夹", "AbortError");
       }
-      projectId = "";
       return await saveToDirectory(picked, {
         ensureSubfolderIfNonEmpty: true,
         forceAllAssets: true
@@ -23356,6 +23445,7 @@ ${annotation}` : annotation;
     }
     function reset() {
       sessionEpoch++;
+      latestSavedTarget = null;
       dirHandle = null;
       folderName = "";
       localBaseJson = "";
@@ -23364,6 +23454,8 @@ ${annotation}` : annotation;
       assets.clear();
     }
     function adoptDirectory(handle, name, baseJson) {
+      sessionEpoch++;
+      latestSavedTarget = null;
       dirHandle = handle ?? null;
       folderName = name ?? handle?.name ?? "";
       projectId = folderName ? stableProjectIdFromDir(folderName) : "";
@@ -23373,12 +23465,17 @@ ${annotation}` : annotation;
       writtenAssets.clear();
     }
     function adoptFileName(name) {
+      sessionEpoch++;
+      latestSavedTarget = null;
       folderName = name ?? "";
-      if (!folderName) {
-        dirHandle = null;
-        projectId = "";
-        localBaseJson = "";
-        writtenAssets.clear();
+      dirHandle = null;
+      projectId = "";
+      localBaseJson = "";
+      writtenAssets.clear();
+    }
+    function adoptProjectId(id) {
+      if (id && id.trim()) {
+        projectId = id.trim();
       }
     }
     function setBase(json) {
@@ -23405,6 +23502,7 @@ ${annotation}` : annotation;
       reset,
       adoptDirectory,
       adoptFileName,
+      adoptProjectId,
       setBase,
       invalidateWrittenAssets,
       downloadBytes: downloadBytes2,
@@ -23798,9 +23896,50 @@ ${annotation}` : annotation;
       }
       return ok;
     }
+    async function readBackupFromFsDir(bkDir, stem) {
+      try {
+        const metaBytes = await readFileAtRelPath(bkDir, `${stem}.meta.json`);
+        const metaText = new TextDecoder("utf-8").decode(metaBytes).replace(/^\uFEFF/, "");
+        const meta = JSON.parse(metaText);
+        const jsonBytes = await readFileAtRelPath(bkDir, `${stem}.timeline.json`);
+        const jsonText = new TextDecoder("utf-8").decode(jsonBytes);
+        return normalizeBackupRecord({ ...meta, json: jsonText, bytes: jsonBytes });
+      } catch {
+        return null;
+      }
+    }
+    async function readBackupsFromFs(targetKey) {
+      const draftsRoot = await getReadableDraftsRoot();
+      if (!draftsRoot) return [];
+      let bkDir;
+      try {
+        bkDir = await draftsRoot.getDirectoryHandle(BACKUP_DIR_NAME, { create: false });
+      } catch {
+        return [];
+      }
+      if (targetKey) {
+        const direct = await readBackupFromFsDir(bkDir, safeDraftFolder(targetKey));
+        if (direct && direct.key === targetKey) return [direct];
+      }
+      if (typeof bkDir.entries !== "function") return [];
+      const out = [];
+      try {
+        for await (const [name] of bkDir.entries()) {
+          if (!name.endsWith(".meta.json")) continue;
+          const stem = name.slice(0, -".meta.json".length);
+          const rec = await readBackupFromFsDir(bkDir, stem);
+          if (!rec) continue;
+          if (!targetKey || rec.key === targetKey) {
+            out.push(rec);
+          }
+        }
+      } catch {
+      }
+      return out;
+    }
     async function putBackup(entry) {
       if (!entry) return false;
-      const slotKey = typeof entry.previousKey === "string" && entry.previousKey.trim() ? entry.previousKey.trim() : BACKUP_KEY;
+      const slotKey = typeof entry.previousKey === "string" && entry.previousKey.trim() ? entry.previousKey.trim() : typeof entry.fileName === "string" && entry.fileName.trim() ? `file_${safeDraftFolder(entry.fileName.trim())}` : BACKUP_KEY;
       const rawBytes = toUint8Array(entry.bytes);
       const json = typeof entry.json === "string" && entry.json ? entry.json : rawBytes.byteLength > 0 ? new TextDecoder("utf-8").decode(rawBytes) : "";
       const clean = {
@@ -23813,8 +23952,7 @@ ${annotation}` : annotation;
         previousRecord: normalizeDraftRecord(entry.previousRecord),
         previousKey: typeof entry.previousKey === "string" ? entry.previousKey : ""
       };
-      memBackups.set(slotKey, clean);
-      let ok = true;
+      let ok = false;
       if (isIndexedDbAvailable()) {
         try {
           const db = await getBackupDb();
@@ -23851,24 +23989,35 @@ ${annotation}` : annotation;
         } catch {
         }
       }
+      if (ok) {
+        memBackups.set(slotKey, clean);
+      } else {
+        memBackups.delete(slotKey);
+      }
       return ok;
     }
     async function getBackup(key) {
       if (key) {
-        const mem = memBackups.get(key) ?? null;
+        let best = memBackups.get(key) ?? null;
         if (isIndexedDbAvailable()) {
           try {
             const db = await getBackupDb();
             const raw = await db.get(BACKUP_STORE, key);
             const idbRec = normalizeBackupRecord(raw);
-            if (idbRec && (!mem || idbRec.at >= mem.at)) {
-              return { ...idbRec, handle: mem?.handle ?? idbRec.handle };
+            if (idbRec && (!best || idbRec.at >= best.at)) {
+              best = { ...idbRec, handle: best?.handle ?? idbRec.handle };
             }
           } catch (err) {
             warnOnce(err);
           }
         }
-        return mem;
+        const fsList2 = await readBackupsFromFs(key);
+        for (const fsRec of fsList2) {
+          if (!best || fsRec.at >= best.at) {
+            best = { ...fsRec, handle: best?.handle ?? fsRec.handle };
+          }
+        }
+        return best;
       }
       const map = /* @__PURE__ */ new Map();
       for (const [k, rec] of memBackups) map.set(k, rec);
@@ -23886,6 +24035,13 @@ ${annotation}` : annotation;
           }
         } catch (err) {
           warnOnce(err);
+        }
+      }
+      const fsList = await readBackupsFromFs();
+      for (const fsRec of fsList) {
+        const prev = map.get(fsRec.key);
+        if (!prev || fsRec.at >= prev.at) {
+          map.set(fsRec.key, { ...fsRec, handle: prev?.handle ?? fsRec.handle });
         }
       }
       const out = Array.from(map.values());
@@ -23912,12 +24068,14 @@ ${annotation}` : annotation;
         try {
           if (!key) {
             await draftsRoot.removeEntry(BACKUP_DIR_NAME, { recursive: true });
+            ok = true;
           } else {
             const bkDir = await draftsRoot.getDirectoryHandle(BACKUP_DIR_NAME, { create: false });
             await bkDir.removeEntry?.(`${safeDraftFolder(key)}.meta.json`).catch(() => {
             });
             await bkDir.removeEntry?.(`${safeDraftFolder(key)}.timeline.json`).catch(() => {
             });
+            ok = true;
           }
         } catch {
         }
@@ -23985,7 +24143,15 @@ ${annotation}` : annotation;
     return Boolean(document.querySelector('meta[name="tl-lan-server"]'));
   }
   function createLanClient(opts) {
-    const { store, onRemoteProject, onPeerCount, onAuthRequired, onSettingsUpdated, onKnowledgeUpdated } = opts;
+    const {
+      store,
+      onRemoteProject,
+      onPeerCount,
+      onAuthRequired,
+      onSettingsUpdated,
+      onKnowledgeUpdated,
+      onProjectSwitched
+    } = opts;
     let ws = null;
     let connected = false;
     let destroyed = false;
@@ -24112,6 +24278,7 @@ ${annotation}` : annotation;
         } else if (msg.type === "project-switched") {
           const remoteProj = normalizeProject(msg.project).project;
           const remoteRev = typeof msg.rev === "number" ? msg.rev : serverRev + 1;
+          onProjectSwitched?.();
           applyRemoteContent(remoteProj, remoteRev);
           if (sessionInfo) {
             sessionInfo = {
@@ -24243,6 +24410,7 @@ ${annotation}` : annotation;
       });
       if (!res.ok) return false;
       const data = await res.json();
+      onProjectSwitched?.();
       applyRemoteContent(normalizeProject(data.project).project, data.rev);
       if (sessionInfo) {
         sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: data.projectPath };
@@ -24267,9 +24435,15 @@ ${annotation}` : annotation;
       return true;
     }
     async function newServerProject() {
-      const res = await fetch("/api/projects/new", { method: "POST", credentials: "include" });
+      const res = await fetch("/api/projects/new", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: "{}"
+      });
       if (!res.ok) return false;
       const data = await res.json();
+      onProjectSwitched?.();
       applyRemoteContent(normalizeProject(data.project).project, data.rev);
       if (sessionInfo) {
         sessionInfo = { ...sessionInfo, rev: data.rev, projectPath: null };
@@ -26517,28 +26691,53 @@ ${annotation}` : annotation;
       return null;
     }
   }
+  function normalizeDiskPathKey(p) {
+    const cleaned = p.trim().replace(/[\\/]+/g, "/");
+    return /^[a-zA-Z]:/.test(cleaned) ? cleaned.toLowerCase() : cleaned;
+  }
+  async function isSameDirHandle2(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (typeof a.isSameEntry === "function") {
+      try {
+        return await a.isSameEntry(b);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
   function createProjectRegistry(opts) {
     const getRootDir = opts?.getRootDir ?? (() => null);
-    async function readRootFile() {
+    async function readRootFileDetailed() {
       const root = getRootDir();
-      if (!root) return null;
+      if (!root) return { status: "missing", entries: [] };
       const ok = await ensureDirPermission(root, "read");
-      if (!ok) return null;
+      if (!ok) return { status: "missing", entries: [] };
       try {
         const bytes = await readFileAtRelPath(root, PROJECTS_REGISTRY_FILE);
-        const parsed = JSON.parse(new TextDecoder("utf-8").decode(bytes));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const rawText = new TextDecoder("utf-8").decode(bytes).replace(/^\uFEFF/, "");
+        const parsed = JSON.parse(rawText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { status: "corrupt", entries: [] };
+        }
         const rawList = parsed.projects;
-        if (!Array.isArray(rawList)) return [];
+        if (!Array.isArray(rawList)) return { status: "ok", entries: [] };
         const out = [];
         for (const item of rawList) {
           const entry = normalizeEntry(item);
           if (entry) out.push(entry);
         }
-        return out;
-      } catch {
-        return null;
+        return { status: "ok", entries: out };
+      } catch (err) {
+        const name = err && typeof err === "object" && "name" in err ? String(err.name ?? "") : "";
+        if (name === "NotFoundError") return { status: "missing", entries: [] };
+        return { status: "corrupt", entries: [] };
       }
+    }
+    async function readRootFile() {
+      const res = await readRootFileDetailed();
+      return res.status === "ok" ? res.entries : null;
     }
     async function writeRootFile(entries) {
       const root = getRootDir();
@@ -26590,8 +26789,48 @@ ${annotation}` : annotation;
     async function upsert(project, dirHandle, upsertOpts) {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const folderName = dirHandle.name || project.meta.title || "未命名项目";
-      const id = upsertOpts?.id || `prj_${folderName}`;
-      const existingList = await idbGetAllEntries();
+      const diskRes = await readRootFileDetailed();
+      const idbEntries = await idbGetAllEntries();
+      const existingList = mergeEntries(diskRes.entries, idbEntries);
+      const normIncomingPath = upsertOpts?.diskPath ? normalizeDiskPathKey(upsertOpts.diskPath) : "";
+      let id = upsertOpts?.id?.trim() || "";
+      if (!id && normIncomingPath) {
+        const byPath = existingList.find(
+          (item) => item.diskPath && normalizeDiskPathKey(item.diskPath) === normIncomingPath
+        );
+        if (byPath) id = byPath.id;
+      }
+      if (!id) {
+        id = `prj_${folderName}`;
+      }
+      const existingById = existingList.find((item) => item.id === id) ?? null;
+      if (existingById) {
+        const pathConflict = Boolean(normIncomingPath && existingById.diskPath) && normalizeDiskPathKey(existingById.diskPath) !== normIncomingPath;
+        let handleConflict = false;
+        if (!pathConflict) {
+          const cachedHandle = await idbGetHandle(existingById.id);
+          if (cachedHandle && !await isSameDirHandle2(cachedHandle, dirHandle)) {
+            let matchedExistingId = "";
+            for (const candidate of existingList) {
+              if (candidate.folderName !== folderName || candidate.id === existingById.id) continue;
+              const ch = await idbGetHandle(candidate.id);
+              if (ch && await isSameDirHandle2(ch, dirHandle)) {
+                matchedExistingId = candidate.id;
+                break;
+              }
+            }
+            if (matchedExistingId) {
+              id = matchedExistingId;
+            } else {
+              handleConflict = true;
+            }
+          }
+        }
+        if (pathConflict || handleConflict) {
+          const suffix = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+          id = `${id}_${suffix}`;
+        }
+      }
       const existing = existingList.find((item) => item.id === id) ?? null;
       const entry = {
         id,
@@ -26607,8 +26846,12 @@ ${annotation}` : annotation;
       if (diskPath) entry.diskPath = diskPath;
       await idbPutEntry(entry);
       await idbPutHandle(id, dirHandle);
-      const next = mergeEntries(existingList, [entry]);
-      await writeRootFile(next);
+      if (diskRes.status !== "corrupt") {
+        const next = mergeEntries(existingList, [entry]);
+        await writeRootFile(next);
+      } else {
+        console.warn("[project-registry] projects.json 格式损坏，已保留原文件未覆盖");
+      }
       return entry;
     }
     async function remove(id) {
@@ -31315,6 +31558,7 @@ ${annotation}` : annotation;
       dialog,
       toast,
       getCurrentFolderName,
+      getCurrentProjectId,
       onOpenDirectory,
       onBrowseLocal,
       onNewProject
@@ -31344,8 +31588,9 @@ ${annotation}` : annotation;
           return;
         }
         const grid = h("div", { class: "project-card-grid", role: "list" });
+        const currentId = getCurrentProjectId?.() ?? "";
         for (const entry of filtered) {
-          const isCurrent = Boolean(currentName && currentName === entry.folderName);
+          const isCurrent = currentId ? entry.id === currentId : Boolean(currentName && currentName === entry.folderName);
           const locationLabel = entry.diskPath || entry.folderName;
           const card = h(
             "article",
@@ -32030,6 +32275,15 @@ ${annotation}` : annotation;
         emit();
         return settings;
       }
+      if (res.status === 409) {
+        const payload = await res.json().catch(() => ({}));
+        const msg = payload.error || CORRUPT_SAVE_MESSAGE;
+        status = "error";
+        invalidSettingsFile = true;
+        error = msg;
+        emit();
+        throw new InvalidSettingsError(msg);
+      }
       if (!res.ok) {
         throw new WorkspaceError("IO_ERROR", `从服务端读取 settings.json 失败（HTTP ${res.status}）`);
       }
@@ -32243,6 +32497,10 @@ ${annotation}` : annotation;
       return true;
     }
     async function performSaveSettings(mutatorOrNext) {
+      if (invalidSettingsFile && status === "error") {
+        toast.show(CORRUPT_SAVE_MESSAGE, { kind: "error" });
+        return false;
+      }
       if (serverManaged) {
         let next2;
         if (typeof mutatorOrNext === "function") {
@@ -32266,6 +32524,14 @@ ${annotation}` : annotation;
             headers: { "content-type": "application/json" },
             body: serializeAppSettings(next2)
           });
+          if (res.status === 409) {
+            invalidSettingsFile = true;
+            status = "error";
+            error = CORRUPT_SAVE_MESSAGE;
+            emit();
+            toast.show(CORRUPT_SAVE_MESSAGE, { kind: "error" });
+            return false;
+          }
           if (!res.ok) {
             toast.show("保存服务端设置失败，请检查协作连接与口令", { kind: "error" });
             return false;
@@ -32282,10 +32548,6 @@ ${annotation}` : annotation;
           toast.show(`保存服务端设置失败：${getErrorMessage(err)}`, { kind: "error" });
           return false;
         }
-      }
-      if (invalidSettingsFile && status === "error") {
-        toast.show(CORRUPT_SAVE_MESSAGE, { kind: "error" });
-        return false;
       }
       if (!handle) {
         toast.show(DENIED_SAVE_MESSAGE, { kind: "warn" });
@@ -35581,7 +35843,12 @@ ${annotation}` : annotation;
       try {
         const res = await fsio.save();
         store.markSaved("file", void 0, res.savedRev);
-        await projectRegistry.upsert(store.project, res.dirHandle, { id: fsio.projectId || void 0 });
+        const entry = await projectRegistry.upsert(store.project, res.dirHandle, {
+          id: fsio.projectId || void 0
+        });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
         await drafts.afterFileSave(res.savedRev);
       } catch {
         drafts.schedule();
@@ -35711,6 +35978,10 @@ ${annotation}` : annotation;
             controller.unfiledWorkbench?.render();
           }).catch(() => {
           });
+        },
+        onProjectSwitched: () => {
+          fsio.adoptFileName("");
+          void drafts.abandonCurrent();
         }
       });
       const collabModal = createCollabModal({ client: lanClient, dialog, toast });
@@ -35785,9 +36056,12 @@ ${annotation}` : annotation;
           await ensureDirPermission(dirHandle, "read");
         }
         const result = await fsio.openDirectory(dirHandle);
-        await projectRegistry.upsert(result.project, dirHandle, {
+        const entry = await projectRegistry.upsert(result.project, dirHandle, {
           id: fsio.projectId || void 0
         });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
         await drafts.abandonCurrent();
         controller.actions.refresh();
         announceLoad(result);
@@ -35811,9 +36085,12 @@ ${annotation}` : annotation;
         }
         const result = await fsio.open();
         if (!result || !result.dirHandle) return null;
-        await projectRegistry.upsert(result.project, result.dirHandle, {
+        const entry = await projectRegistry.upsert(result.project, result.dirHandle, {
           id: fsio.projectId || void 0
         });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
         await drafts.abandonCurrent();
         controller.actions.refresh();
         announceLoad(result);
@@ -35832,6 +36109,7 @@ ${annotation}` : annotation;
       dialog,
       toast,
       getCurrentFolderName: () => fsio.fileName,
+      getCurrentProjectId: () => fsio.projectId,
       onOpenDirectory: async (handle) => await openDirectoryFlow(handle) !== null,
       onBrowseLocal: async () => await browseAndOpenProject() !== null,
       onNewProject: () => controller.actions.newProject()
@@ -35846,6 +36124,8 @@ ${annotation}` : annotation;
           confirmDiscard: () => controller.actions.confirmDiscard("打开别的项目")
         });
         if (ok) {
+          fsio.adoptFileName("");
+          await drafts.abandonCurrent();
           controller.actions.refresh();
           const name = lanClient.projectPath?.split(/[\\/]/).filter(Boolean).pop() ?? "项目";
           toast.show(`已切换至服务端项目「${name}」`);
@@ -35888,9 +36168,12 @@ ${annotation}` : annotation;
       try {
         const result = await fsio.save();
         store.markSaved("file", void 0, result.savedRev);
-        await projectRegistry.upsert(store.project, result.dirHandle, {
+        const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
           id: fsio.projectId || void 0
         });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
         await drafts.afterFileSave(result.savedRev);
         announceSave(result);
         return result;
@@ -35938,9 +36221,12 @@ ${annotation}` : annotation;
           forceAllAssets: true
         });
         store.markSaved("file", void 0, result.savedRev);
-        await projectRegistry.upsert(store.project, result.dirHandle, {
+        const entry = await projectRegistry.upsert(store.project, result.dirHandle, {
           id: fsio.projectId || void 0
         });
+        if (entry.id && entry.id !== fsio.projectId) {
+          fsio.adoptProjectId?.(entry.id);
+        }
         await drafts.afterFileSave(result.savedRev);
         announceSave(result);
         return result;

@@ -376,13 +376,14 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
  * 绝不吞错回退为默认值，供 workspace 层识别并避免覆盖用户的坏文件。
  */
 export function parseAppSettingsJson(jsonText: string): AppSettings {
-  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+  const cleaned = typeof jsonText === 'string' ? jsonText.replace(/^\uFEFF/, '') : '';
+  if (!cleaned.trim()) {
     throw new InvalidSettingsError('应用设置文件（settings.json）为空或内容无效');
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = JSON.parse(cleaned);
   } catch {
     throw new InvalidSettingsError('应用设置文件（settings.json）不是有效的 JSON，已保留原文件未覆盖');
   }

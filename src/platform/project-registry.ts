@@ -230,32 +230,66 @@ async function idbGetHandle(id: string): Promise<DirectoryHandleLike | null> {
   }
 }
 
+function normalizeDiskPathKey(p: string): string {
+  const cleaned = p.trim().replace(/[\\/]+/g, '/');
+  return /^[a-zA-Z]:/.test(cleaned) ? cleaned.toLowerCase() : cleaned;
+}
+
+async function isSameDirHandle(
+  a: DirectoryHandleLike | null | undefined,
+  b: DirectoryHandleLike | null | undefined
+): Promise<boolean> {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (typeof a.isSameEntry === 'function') {
+    try {
+      return await a.isSameEntry(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** 创建根目录 projects.json 项目注册表与本地句柄缓存控制器 */
 export function createProjectRegistry(opts?: {
   getRootDir?: () => DirectoryHandleLike | null;
 }): ProjectRegistryApi {
   const getRootDir = opts?.getRootDir ?? (() => null);
 
-  async function readRootFile(): Promise<ProjectRegistryEntry[] | null> {
+  async function readRootFileDetailed(): Promise<{
+    status: 'missing' | 'ok' | 'corrupt';
+    entries: ProjectRegistryEntry[];
+  }> {
     const root = getRootDir();
-    if (!root) return null;
+    if (!root) return { status: 'missing', entries: [] };
     const ok = await ensureDirPermission(root, 'read');
-    if (!ok) return null;
+    if (!ok) return { status: 'missing', entries: [] };
     try {
       const bytes = await readFileAtRelPath(root, PROJECTS_REGISTRY_FILE);
-      const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes)) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const rawText = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(rawText) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { status: 'corrupt', entries: [] };
+      }
       const rawList = (parsed as Record<string, unknown>).projects;
-      if (!Array.isArray(rawList)) return [];
+      if (!Array.isArray(rawList)) return { status: 'ok', entries: [] };
       const out: ProjectRegistryEntry[] = [];
       for (const item of rawList) {
         const entry = normalizeEntry(item);
         if (entry) out.push(entry);
       }
-      return out;
-    } catch {
-      return null;
+      return { status: 'ok', entries: out };
+    } catch (err) {
+      const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+      if (name === 'NotFoundError') return { status: 'missing', entries: [] };
+      return { status: 'corrupt', entries: [] };
     }
+  }
+
+  async function readRootFile(): Promise<ProjectRegistryEntry[] | null> {
+    const res = await readRootFileDetailed();
+    return res.status === 'ok' ? res.entries : null;
   }
 
   async function writeRootFile(entries: ProjectRegistryEntry[]): Promise<boolean> {
@@ -320,10 +354,58 @@ export function createProjectRegistry(opts?: {
   ): Promise<ProjectRegistryEntry> {
     const now = new Date().toISOString();
     const folderName = dirHandle.name || project.meta.title || '未命名项目';
-    const id = upsertOpts?.id || `prj_${folderName}`;
-    const existingList = await idbGetAllEntries();
-    const existing = existingList.find((item) => item.id === id) ?? null;
+    const diskRes = await readRootFileDetailed();
+    const idbEntries = await idbGetAllEntries();
+    const existingList = mergeEntries(diskRes.entries, idbEntries);
 
+    const normIncomingPath = upsertOpts?.diskPath ? normalizeDiskPathKey(upsertOpts.diskPath) : '';
+    let id = upsertOpts?.id?.trim() || '';
+
+    if (!id && normIncomingPath) {
+      const byPath = existingList.find(
+        (item) => item.diskPath && normalizeDiskPathKey(item.diskPath) === normIncomingPath
+      );
+      if (byPath) id = byPath.id;
+    }
+
+    if (!id) {
+      id = `prj_${folderName}`;
+    }
+
+    // 同名不同目录句柄消歧（H15）
+    const existingById = existingList.find((item) => item.id === id) ?? null;
+    if (existingById) {
+      const pathConflict =
+        Boolean(normIncomingPath && existingById.diskPath) &&
+        normalizeDiskPathKey(existingById.diskPath!) !== normIncomingPath;
+      let handleConflict = false;
+      if (!pathConflict) {
+        const cachedHandle = await idbGetHandle(existingById.id);
+        if (cachedHandle && !(await isSameDirHandle(cachedHandle, dirHandle))) {
+          // 若同一目录名已对应不同的缓存句柄，尝试查找是否已登记过该句柄
+          let matchedExistingId = '';
+          for (const candidate of existingList) {
+            if (candidate.folderName !== folderName || candidate.id === existingById.id) continue;
+            const ch = await idbGetHandle(candidate.id);
+            if (ch && (await isSameDirHandle(ch, dirHandle))) {
+              matchedExistingId = candidate.id;
+              break;
+            }
+          }
+          if (matchedExistingId) {
+            id = matchedExistingId;
+          } else {
+            handleConflict = true;
+          }
+        }
+      }
+      if (pathConflict || handleConflict) {
+        const suffix = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+        id = `${id}_${suffix}`;
+      }
+    }
+
+    const existing = existingList.find((item) => item.id === id) ?? null;
     const entry: ProjectRegistryEntry = {
       id,
       title: project.meta.title || folderName,
@@ -340,8 +422,12 @@ export function createProjectRegistry(opts?: {
     await idbPutEntry(entry);
     await idbPutHandle(id, dirHandle);
 
-    const next = mergeEntries(existingList, [entry]);
-    await writeRootFile(next);
+    if (diskRes.status !== 'corrupt') {
+      const next = mergeEntries(existingList, [entry]);
+      await writeRootFile(next);
+    } else {
+      console.warn('[project-registry] projects.json 格式损坏，已保留原文件未覆盖');
+    }
     return entry;
   }
 
